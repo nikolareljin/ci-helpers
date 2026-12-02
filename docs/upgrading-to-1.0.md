@@ -230,8 +230,8 @@ Change: remove `Tests<suffix>` from the required checks.
 | `ci.yml`, `pr-gate.yml`, `release-build.yml`, `flutter-release.yml` | `flutter_channel` | `master` or `main` |
 | `unity.yml` | editor version | no `UNITY_EDITOR_IMAGE_<version>` line in `toolchain-pins.env` |
 
-An empty `flutter_version` with `flutter_channel: stable` installs the pinned
-Flutter 3.47.9. PHP presets default `runner` to `ubuntu-24.04`. `unity.yml`'s
+An empty `flutter_version` with `flutter_channel: stable` installs the Flutter
+release pinned in `toolchain-pins.env`. PHP presets default `runner` to `ubuntu-24.04`. `unity.yml`'s
 `cache` input has no effect.
 
 See the [CHANGELOG](https://github.com/nikolareljin/ci-helpers/blob/main/CHANGELOG.md) 1.0.0 section for every change.
