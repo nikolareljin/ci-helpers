@@ -71,7 +71,7 @@ PAGES_FLAGS: dict[str, re.Pattern | None] = {
     "--commit-dirty": None,
     "--skip-caching": None,
 }
-# The wrangler config keys (4.154.0) the deploy copy may hold. Each names
+# The wrangler config keys (4.168.0) the deploy copy may hold. Each names
 # data: a binding, a route, a setting. Left out on purpose: keys that run a
 # command (containers, cloudchamber), read a file outside the bundle and the
 # assets (site, wasm_modules, text_blobs, data_blobs, base_dir, tsconfig,

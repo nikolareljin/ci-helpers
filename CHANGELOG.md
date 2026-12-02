@@ -1,5 +1,23 @@
 ## Unreleased
 
+### Changed
+
+- **Pin bumps**, each checked against upstream (tag commit, release sha256 or image index digest) and at least 7 days old:
+
+  | Pin | Old | New |
+  |---|---|---|
+  | `github/codeql-action` (`init`, `analyze`, `upload-sarif`; `codeql-scan.yml`, `trivy-scan.yml`, `.github/actions/trivy-scan`) | v4.39.3 | v4.39.4 (`1bd86f2fdb4b86187fa4059f16f31a3202acc9ea`) |
+  | Flutter, the release an empty `flutter_version` installs on `stable` | 3.47.9 | 3.50.1 |
+  | BuildKit image (`BUILDKIT_IMAGE`) | v0.34.2 | v0.35.1 |
+  | Composer | 2.11.1 | 2.11.3 |
+  | fastlane (`scripts/fastlane/Gemfile` and `Gemfile.lock`) | 2.241.2 | 2.242.0 |
+  | tauri-cli | 2.12.4 | 2.12.6 |
+  | wrangler (`scripts/wrangler` lockfile; adds 43 transitive packages, all integrity-pinned) | 4.154.0 | 4.168.0 |
+  | mkdocs-material (docs site only) | 9.7.7 | 9.8.2 |
+  | pymdown-extensions (docs site only) | 12.0.1 | 13.1.2 |
+
+  wrangler 4.168.0 adds no top-level config key, so the deploy allowlist in `scripts/cloudflare_wrangler.py` is unchanged. New `scripts/check_toolchain_lockfiles.py` fails when `toolchain-pins.env` and the fastlane or wrangler lockfiles disagree; the installers refuse that too, but only inside a caller's release or deploy job. Test: `tests/toolchain_lockfiles_test.sh`, run by `workflow-yaml-check.yml`.
+
 ## 2026-11-25 — v1.0.9
 
 ### Changed

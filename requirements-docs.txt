@@ -11,5 +11,5 @@
 # non-markdown file inside docs_dir verbatim into the built site, so a
 # docs/requirements.txt would be published and search-indexed.
 mkdocs==1.6.1
-mkdocs-material==9.7.7
-pymdown-extensions==12.0.1
+mkdocs-material==9.8.2
+pymdown-extensions==13.1.2

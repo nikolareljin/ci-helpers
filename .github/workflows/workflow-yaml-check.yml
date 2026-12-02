@@ -150,6 +150,12 @@ jobs:
         shell: bash
         run: python3 scripts/check_supply_chain_pins.py
 
+      # The fastlane and wrangler installers refuse a lockfile that does not
+      # match toolchain-pins.env, but only in a caller's release or deploy job.
+      - name: Toolchain lockfiles match toolchain-pins.env
+        shell: bash
+        run: bash tests/toolchain_lockfiles_test.sh
+
       # One commit per action repository: Dependabot bumps each file and
       # sub-action in its own PR, so a partial merge splits the pin.
       - name: Action pin consistency check reports what it must
