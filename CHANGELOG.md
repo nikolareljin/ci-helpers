@@ -11,14 +11,11 @@
   | BuildKit image (`BUILDKIT_IMAGE`) | v0.34.2 | v0.35.1 |
   | Composer | 2.11.1 | 2.11.3 |
   | fastlane (`scripts/fastlane/Gemfile` and `Gemfile.lock`) | 2.241.2 | 2.242.0 |
-  | tauri-cli | 2.12.4 | 2.12.6 |
-  | wrangler (`scripts/wrangler` lockfile; adds 43 transitive packages, all integrity-pinned) | 4.154.0 | 4.168.0 |
   | mkdocs-material (docs site only) | 9.7.7 | 9.8.2 |
   | pymdown-extensions (docs site only) | 12.0.1 | 13.1.2 |
-  | `ws` under wrangler's miniflare (npm `overrides` in `scripts/wrangler/package.json`; GHSA-37g9-w4hg-h9qr) | 8.21.0 | 8.23.0 |
   | actionlint image (`workflow-yaml-check.yml`) | 1.7.7 | 1.7.12 |
 
-  wrangler 4.168.0 adds no top-level config key, so the deploy allowlist in `scripts/cloudflare_wrangler.py` is unchanged. New `scripts/check_toolchain_lockfiles.py` fails when `toolchain-pins.env` and the fastlane or wrangler lockfiles disagree; the installers refuse that too, but only inside a caller's release or deploy job. Test: `tests/toolchain_lockfiles_test.sh`, run by `workflow-yaml-check.yml`.
+  New `scripts/check_toolchain_lockfiles.py` fails when `toolchain-pins.env` and the fastlane or wrangler lockfiles disagree; the installers refuse that too, but only inside a caller's release or deploy job. Test: `tests/toolchain_lockfiles_test.sh`, run by `workflow-yaml-check.yml`.
 
 - **Pin bumps inside the 7-day cooldown**, approved by the owner; Bundler 4.1.1 (2026-11-25) is the one past it. Each digest was checked against upstream and a local download:
 
@@ -27,11 +24,12 @@
   | Bundler (`BUNDLER_VERSION`, `BUNDLER_GEM_SHA256`, `scripts/fastlane/Gemfile.lock`) | 2.7.2 | 4.1.1 | 2026-11-25 |
   | `actions/setup-node` (28 pins in 22 workflows) | v7.1.0 | v7.2.0 (`8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce`) | 2026-12-02 |
   | Trivy (`scanner-pins.env`, four sha256 values) | 0.76.2 | 0.77.0 | 2026-12-01 |
-  | wrangler (`scripts/wrangler` lockfile: workerd 1.20261201.1, miniflare 5.20261201.0-beta, ws 8.23.1) | 4.168.0 | 4.171.0 | 2026-12-03 |
-  | tauri-cli (the updater signer) | 2.12.6 | 2.13.0 | 2026-11-28 |
+  | wrangler (`scripts/wrangler` lockfile; adds 43 transitive packages, all integrity-pinned) | 4.154.0 | 4.171.0 | 2026-12-03 |
+  | `ws` under wrangler's miniflare (GHSA-37g9-w4hg-h9qr) | 8.21.0 | 8.23.1 | 2026-11-27 |
+  | tauri-cli (the updater signer) | 2.12.4 | 2.13.0 | 2026-11-28 |
 
   - Bundler 4 writes its own version and sha256 into the lockfile's `CHECKSUMS` and indents `BUNDLED WITH` by two spaces. `scripts/install_fastlane.sh` and `scripts/check_toolchain_lockfiles.py` require that `bundler` line to equal `BUNDLER_VERSION` and `BUNDLER_GEM_SHA256`; a lockfile without it is refused. No removed Bundler flag was in use: the install is configured through `BUNDLE_*` variables. The locked gems are unchanged.
-  - wrangler 4.169.0 adds the `oidc_tokens` and `realtimekit` bindings. Both name data only, so both are on the deploy allowlist in `scripts/cloudflare_wrangler.py`. The `ws` override in `scripts/wrangler/package.json` is removed: miniflare now depends on ws 8.23.1 itself. From 4.171.0 wrangler uploads source maps by default only when `observability` is on; set `upload_source_maps = true` to keep them otherwise.
+  - wrangler 4.169.0 adds the `oidc_tokens` and `realtimekit` bindings. Both name data only, so both are on the deploy allowlist in `scripts/cloudflare_wrangler.py`; 4.169.0 to 4.171.0 add no other top-level config key. `scripts/wrangler/package.json` has no `ws` override: miniflare depends on ws 8.23.1 itself. From 4.171.0 wrangler uploads source maps by default only when `observability` is on; set `upload_source_maps = true` to keep them otherwise.
   - tauri-cli 2.13.0 needs Rust 1.92 or later; the signer jobs build it with `stable`. Its `signer sign` command is unchanged.
   - setup-node 7.2.0 adds an `allow-alpha` input (default `false`) and leaves prereleases out of the `latest`, `current` and `node` aliases. Trivy 0.77.0 lists no breaking change; a `.trivyignore` that cannot be read now fails the scan.
 
