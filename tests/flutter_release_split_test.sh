@@ -226,7 +226,9 @@ if run_asc; then bad "an archive with an escaping symlink was used"; elif grep -
 
 # ---------------------------------------------------------------- install_fastlane.sh
 # Stub curl serves a fake bundler.gem; the test pins its sha256. Stub ruby
-# plays gem and bundle. The real checksum check is Bundler's (2.6+).
+# plays gem and bundle. The real checksum check is Bundler's (2.6+). The lock
+# copy's CHECKSUMS line for bundler (Bundler 4 writes one) carries the fake
+# digest, as the pins do.
 gb="$work/gembin"; cb="$work/curlbin"; mkdir -p "$gb" "$cb"
 printf 'fake bundler gem' > "$work/bundler.gem"
 fake_sha="$(sha256sum "$work/bundler.gem" | cut -d' ' -f1)"
@@ -246,7 +248,11 @@ EOF
 fv="$(awk -F= '$1 == "FASTLANE_VERSION" { print $2 }' "$root/toolchain-pins.env")"
 bv="$(awk -F= '$1 == "BUNDLER_VERSION" { print $2 }' "$root/toolchain-pins.env")"
 mkpins() { printf 'FASTLANE_VERSION=%s\nBUNDLER_VERSION=%s\nBUNDLER_GEM_SHA256=%s\n' "$fv" "$bv" "${1:-$fake_sha}" > "$work/pins.env"; }
-lockcopy() { rm -rf "$work/lock" && mkdir "$work/lock" && cp "$root/scripts/fastlane/Gemfile" "$root/scripts/fastlane/Gemfile.lock" "$work/lock/"; }
+lockcopy() {  # lockcopy [BUNDLER_SHA256]
+  rm -rf "$work/lock" && mkdir "$work/lock" && cp "$root/scripts/fastlane/Gemfile" "$root/scripts/fastlane/Gemfile.lock" "$work/lock/"
+  sed -E "s/^(  bundler \\([^)]*\\) sha256=)[0-9a-f]{64}\$/\\1${1:-$fake_sha}/" "$work/lock/Gemfile.lock" > "$work/lock/l" && mv "$work/lock/l" "$work/lock/Gemfile.lock"
+  grep -q "^  bundler ($bv) sha256=${1:-$fake_sha}\$" "$work/lock/Gemfile.lock" || { bad "the shipped lockfile has no CHECKSUMS line for bundler $bv"; return 1; }
+}
 inst() {  # inst GEMS_NAME: run with the test pins and lock copy
   : > "$work/gem.log"
   env -i PATH="$cb:/usr/bin:/bin" RUBY_BIN="$gb" GEMS="$work/$1" TOOLCHAIN_PINS="$work/pins.env" FASTLANE_LOCK_DIR="$work/lock" \
@@ -256,7 +262,7 @@ mkpins; lockcopy
 if inst fl && [[ "$(tail -1 "$work/inst.out")" == "gems=$work/fl" ]] \
     && grep -q "^ruby $gb/gem install --local .*bundler.gem -N --install-dir $work/fl/bundler" "$work/gem.log" \
     && grep -q "^ruby $work/fl/bundler/bin/bundle _${bv}_ install --jobs 4 cwd-entries=0 frozen=true gemfile=$work/fl/app/Gemfile$" "$work/gem.log" \
-    && cmp -s "$work/fl/app/Gemfile.lock" "$root/scripts/fastlane/Gemfile.lock"; then
+    && cmp -s "$work/fl/app/Gemfile.lock" "$work/lock/Gemfile.lock"; then
   ok "install_fastlane: checked bundler, frozen bundle install of the library lockfile from an empty directory"
 else
   bad "install_fastlane"; cat "$work/inst.out" "$work/gem.log"
@@ -280,18 +286,27 @@ irefuse "a GIT section" 's = "GIT\n  remote: https://github.com/x/y\n  revision:
 irefuse "a locked gem with no checksum" 's = s.replace("  specs:\n", "  specs:\n    unlocked-extra (9.9.9)\n", 1)'
 irefuse "a checksum that is not 64 hex" 's = re.sub(r"sha256=[0-9a-f]{64}", "sha256=abc", s, count=1)'
 irefuse "a checksum line with no sha256" 's = re.sub(r" sha256=[0-9a-f]{64}", "", s, count=1)'
+irefuse "a bundler checksum that is not BUNDLER_GEM_SHA256" 's = re.sub(r"^(  bundler \([^)]*\) sha256=)[0-9a-f]{64}$", r"\g<1>" + "1" * 64, s, flags=re.M)'
+irefuse "a bundler checksum for another version" 's = re.sub(r"^  bundler \([^)]*\) sha256=", "  bundler (0.0.1) sha256=", s, flags=re.M)'
+irefuse "no bundler checksum" 's = re.sub(r"^  bundler \([^)]*\) sha256=[0-9a-f]{64}\n", "", s, flags=re.M)'
+irefuse "two bundler checksums" 's = re.sub(r"^(  bundler \([^)]*\) sha256=[0-9a-f]{64}\n)", r"\1\1", s, flags=re.M)'
+irefuse "BUNDLED WITH another version" 's = re.sub(r"(BUNDLED WITH\n +)\S+", r"\g<1>0.0.1", s)'
 irefuse "another fastlane version" 's = re.sub(r"^    fastlane \([^)]*\)$", "    fastlane (0.0.1)", s, flags=re.M)'
 mkpins; lockcopy; printf 'source "https://rubygems.org"\n\ngem "fastlane", ">= 0"' > "$work/lock/Gemfile"
 if inst g1; then bad "an unpinned Gemfile was accepted"; else ok "install_fastlane refuses a Gemfile that does not pin FASTLANE_VERSION"; fi
-mkpins "$(printf '%064d' 0)"; lockcopy
-if inst g2; then bad "a bundler.gem with another sha256 was installed"; elif grep -q 'gem install' "$work/gem.log"; then bad "bundler was installed before its digest matched"; else ok "install_fastlane refuses a bundler.gem whose sha256 differs"; fi
+# Pins and lockfile agree on a digest the downloaded bundler.gem does not have.
+mkpins "$(printf '%064d' 0)"; lockcopy "$(printf '%064d' 0)"
+if inst g2; then bad "a bundler.gem with another sha256 was installed"; elif ! grep -q '^curl ' "$work/gem.log"; then bad "refused before the download: the bundler.gem digest check did not run"; elif grep -q 'gem install' "$work/gem.log"; then bad "bundler was installed before its digest matched"; else ok "install_fastlane refuses a bundler.gem whose sha256 differs"; fi
 mkpins; lockcopy; mkdir -p "$work/exists"
 rc=0; inst exists || rc=$?
 [[ "$rc" == 2 ]] && ok "install_fastlane refuses an existing GEMS" || bad "install_fastlane over an existing GEMS exited $rc"
-# The shipped lockfile: rubygems.org only, one sha256 per locked gem.
+# The shipped lockfile: rubygems.org only, one sha256 per locked gem, and
+# Bundler's own CHECKSUMS line equal to the pins.
 specs="$(awk '/^GEM$/{f=1;next} /^[A-Z]/{f=0} f && /^    [^ ]/{print $1, $2}' "$root/scripts/fastlane/Gemfile.lock" | sort -u)"
-sums="$(awk '/^CHECKSUMS$/{f=1;next} /^$/{f=0} f && / sha256=[0-9a-f]{64}$/{print $1, $2}' "$root/scripts/fastlane/Gemfile.lock" | sort -u)"
+sums="$(awk '/^CHECKSUMS$/{f=1;next} /^$/{f=0} f && $1 != "bundler" && / sha256=[0-9a-f]{64}$/{print $1, $2}' "$root/scripts/fastlane/Gemfile.lock" | sort -u)"
 [[ -n "$specs" && "$specs" == "$sums" ]] && ok "scripts/fastlane/Gemfile.lock has a sha256 for each of its $(wc -l <<< "$specs") gems" || bad "scripts/fastlane/Gemfile.lock lacks checksums"
+bsha="$(awk -F= '$1 == "BUNDLER_GEM_SHA256" { print $2 }' "$root/toolchain-pins.env")"
+grep -qxF "  bundler ($bv) sha256=$bsha" "$root/scripts/fastlane/Gemfile.lock" && ok "scripts/fastlane/Gemfile.lock names bundler $bv with BUNDLER_GEM_SHA256" || bad "scripts/fastlane/Gemfile.lock has no 'bundler ($bv) sha256=<BUNDLER_GEM_SHA256>' line"
 
 # ---------------------------------------------------------------- the workflow
 python3 - "$root/.github/workflows/flutter-release.yml" "$work" > "$work/wf.out" 2>&1 <<'PY' || { bad "workflow:"; cat "$work/wf.out"; }

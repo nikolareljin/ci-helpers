@@ -8,7 +8,9 @@
 #              source, have no GIT or PATH section, and carry one sha256 per
 #              locked gem, and the Gemfile must pin FASTLANE_VERSION.
 #              Bundler is BUNDLER_VERSION from rubygems.org, checked against
-#              BUNDLER_GEM_SHA256 before `gem install --local`. Nothing of
+#              BUNDLER_GEM_SHA256 before `gem install --local`; the
+#              lockfile's own CHECKSUMS line for bundler must name the same
+#              version and digest. Nothing of
 #              the caller's is read: the install runs in an empty directory
 #              from a private copy of the Gemfile. Run it in a step that
 #              holds no secret: locked gems with native extensions build here.
@@ -57,10 +59,15 @@ sums="$(awk '/^CHECKSUMS$/{f=1;next} /^$/{f=0} f' "$lock")"
 if grep -qvE '^  [A-Za-z0-9_.-]+ \([0-9A-Za-z._-]+\) sha256=[0-9a-f]{64}$' <<< "$sums"; then
   fail "a CHECKSUMS line is not '<gem> (<version>) sha256=<64 hex>'."
 fi
-summed="$(awk '{print $1, $2}' <<< "$sums" | sort -u)"
+# Bundler 4 lists itself in CHECKSUMS; it is no locked gem. That line must be
+# the pinned version and the digest the download below is checked against.
+bsum="$(grep -E '^  bundler \(' <<< "$sums")" || true
+[[ -n "$bsum" ]] || fail "the lockfile has no CHECKSUMS line for bundler; Bundler 4 writes one. Rewrite the lock with Bundler $bversion."
+[[ "$bsum" == "  bundler ($bversion) sha256=$bsha" ]] || fail "the lockfile's CHECKSUMS line for bundler is '${bsum#  }', not 'bundler ($bversion) sha256=$bsha' (BUNDLER_VERSION and BUNDLER_GEM_SHA256)."
+summed="$(grep -vE '^  bundler \(' <<< "$sums" | awk '{print $1, $2}' | sort -u)"
 [[ "$specs" == "$summed" ]] || fail "the locked gems and the CHECKSUMS entries differ (a gem without a sha256)."
 grep -qE "^    fastlane \($version\)$" "$lock" || fail "the lockfile does not lock fastlane $version."
-grep -A1 -E '^BUNDLED WITH$' "$lock" | grep -qE "^   $bversion$" || fail "the lockfile was not written by Bundler $bversion."
+grep -A1 -E '^BUNDLED WITH$' "$lock" | grep -qE "^ +$bversion$" || fail "the lockfile was not written by Bundler $bversion."
 
 mkdir -p "$GEMS/app" "$GEMS/bundler" "$GEMS/bundle"
 chmod 700 "$GEMS"

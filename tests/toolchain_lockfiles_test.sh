@@ -40,6 +40,8 @@ fresh; sed -i 's/^FASTLANE_VERSION=.*/FASTLANE_VERSION=0.0.1/' "$work/t/toolchai
 expect "fastlane pin ahead of Gemfile" 1 "Gemfile does not pin fastlane 0.0.1"
 fresh; sed -i 's/^BUNDLER_VERSION=.*/BUNDLER_VERSION=0.0.1/' "$work/t/toolchain-pins.env"
 expect "bundler pin ahead of lockfile" 1 "BUNDLED WITH"
+fresh; sed -i 's/^BUNDLER_GEM_SHA256=.*/BUNDLER_GEM_SHA256=0000000000000000000000000000000000000000000000000000000000000000/' "$work/t/toolchain-pins.env"
+expect "bundler digest pin differs from the lockfile's" 1 "CHECKSUMS has ['bundler ("
 fresh; sed -i 's/^WRANGLER_VERSION=.*/WRANGLER_VERSION=0.0.1/' "$work/t/toolchain-pins.env"
 expect "wrangler pin ahead of package.json" 1 "package.json does not pin wrangler 0.0.1"
 
@@ -48,6 +50,8 @@ fresh; sed -i 's/^gem "fastlane", ".*"$/gem "fastlane", "0.0.1"/' "$work/t/scrip
 expect "Gemfile ahead of pin" 1 "Gemfile does not pin fastlane"
 fresh; sed -i '/^CHECKSUMS$/,$ { /^  fastlane (/d }' "$work/t/scripts/fastlane/Gemfile.lock"
 expect "no fastlane checksum" 1 "CHECKSUMS has no sha256"
+fresh; sed -i '/^  bundler (/d' "$work/t/scripts/fastlane/Gemfile.lock"
+expect "no bundler checksum" 1 "CHECKSUMS has no bundler line"
 fresh; python3 - "$work/t/scripts/wrangler/package-lock.json" <<'EOF'
 import json, sys
 p = sys.argv[1]; d = json.load(open(p))

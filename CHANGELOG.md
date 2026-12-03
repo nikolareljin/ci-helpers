@@ -20,6 +20,21 @@
 
   wrangler 4.168.0 adds no top-level config key, so the deploy allowlist in `scripts/cloudflare_wrangler.py` is unchanged. New `scripts/check_toolchain_lockfiles.py` fails when `toolchain-pins.env` and the fastlane or wrangler lockfiles disagree; the installers refuse that too, but only inside a caller's release or deploy job. Test: `tests/toolchain_lockfiles_test.sh`, run by `workflow-yaml-check.yml`.
 
+- **Pin bumps inside the 7-day cooldown**, approved by the owner; Bundler 4.1.1 (2026-11-25) is the one past it. Each digest was checked against upstream and a local download:
+
+  | Pin | Old | New | Released |
+  |---|---|---|---|
+  | Bundler (`BUNDLER_VERSION`, `BUNDLER_GEM_SHA256`, `scripts/fastlane/Gemfile.lock`) | 2.7.2 | 4.1.1 | 2026-11-25 |
+  | `actions/setup-node` (28 pins in 22 workflows) | v7.1.0 | v7.2.0 (`8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce`) | 2026-12-02 |
+  | Trivy (`scanner-pins.env`, four sha256 values) | 0.76.2 | 0.77.0 | 2026-12-01 |
+  | wrangler (`scripts/wrangler` lockfile: workerd 1.20261201.1, miniflare 5.20261201.0-beta, ws 8.23.1) | 4.168.0 | 4.171.0 | 2026-12-03 |
+  | tauri-cli (the updater signer) | 2.12.6 | 2.13.0 | 2026-11-28 |
+
+  - Bundler 4 writes its own version and sha256 into the lockfile's `CHECKSUMS` and indents `BUNDLED WITH` by two spaces. `scripts/install_fastlane.sh` and `scripts/check_toolchain_lockfiles.py` require that `bundler` line to equal `BUNDLER_VERSION` and `BUNDLER_GEM_SHA256`; a lockfile without it is refused. No removed Bundler flag was in use: the install is configured through `BUNDLE_*` variables. The locked gems are unchanged.
+  - wrangler 4.169.0 adds the `oidc_tokens` and `realtimekit` bindings. Both name data only, so both are on the deploy allowlist in `scripts/cloudflare_wrangler.py`. The `ws` override in `scripts/wrangler/package.json` is removed: miniflare now depends on ws 8.23.1 itself. From 4.171.0 wrangler uploads source maps by default only when `observability` is on; set `upload_source_maps = true` to keep them otherwise.
+  - tauri-cli 2.13.0 needs Rust 1.92 or later; the signer jobs build it with `stable`. Its `signer sign` command is unchanged.
+  - setup-node 7.2.0 adds an `allow-alpha` input (default `false`) and leaves prereleases out of the `latest`, `current` and `node` aliases. Trivy 0.77.0 lists no breaking change; a `.trivyignore` that cannot be read now fails the scan.
+
 - **fastlane bundle (`scripts/fastlane/Gemfile.lock`)**: addressable 2.9.2 -> 2.10.0, which fixes 14 advisories against <= 2.9.2 (GHSA-cwmp-x65r-27fv, GHSA-qg8x-qm93-fw27 and others). Same lock, also patch and minor: aws-partitions 1.1305.0 -> 1.1312.0, aws-sdk-core 3.268.0 -> 3.272.0, aws-sdk-kms 1.143.0 -> 1.145.0, aws-sdk-s3 1.242.0 -> 1.245.2, domain_name 0.7.20261031 -> 0.7.20261117, googleauth 1.17.7 -> 1.17.8, jwt 3.3.0 -> 3.3.1, naturally 2.3.0 -> 2.4.0. Each is at least 7 days old; written by Bundler 2.7.2 with `--add-checksums`, sha256 checked against rubygems.org.
 
 ## 2026-11-25 — v1.0.9

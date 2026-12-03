@@ -2103,9 +2103,9 @@ jobs:
           severity: CRITICAL,HIGH
           # The vulnerability-only flags the action always sends, so this leg
           # reproduces what a caller setting `scanners: misconfig` gets.
-          # Measured with trivy 0.74.0 and 0.76.2: they make no difference to
-          # a misconfiguration scan, and this is what keeps that true rather
-          # than assumed.
+          # Measured with trivy 0.74.0, 0.76.2 and 0.77.0: they make no
+          # difference to a misconfiguration scan, and this is what keeps
+          # that true rather than assumed.
           vuln_type: os,library
           ignore_unfixed: "true"
           fail_on_findings: "true"

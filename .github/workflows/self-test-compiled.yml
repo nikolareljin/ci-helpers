@@ -1111,6 +1111,28 @@ jobs:
           gem list -i fastlane -v "$FASTLANE_VERSION" >/dev/null || { echo "::error::fastlane $FASTLANE_VERSION is not installed"; gem list fastlane; exit 1; }
           fastlane --version
           echo "ruby $CHOSEN and fastlane $FASTLANE_VERSION reach later steps"
+      # What the flutter-release upload jobs run: the pinned Bundler, checked
+      # against its sha256, installs fastlane from the library's lockfile,
+      # frozen, and `bundle exec` runs it. The upload jobs run on Linux and
+      # macOS only.
+      - name: The pinned Bundler installs the locked fastlane and runs it
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          RUBY_BIN: ${{ steps.ruby.outputs.ruby_bin }}
+          FASTLANE_VERSION: ${{ steps.ruby.outputs.fastlane_version }}
+        run: |
+          set -euo pipefail
+          export GEMS="$RUNNER_TEMP/fastlane-gems"
+          bash scripts/install_fastlane.sh
+          bundler="$(awk -F= '$1 == "BUNDLER_VERSION" { print $2 }' toolchain-pins.env)"
+          GEM_HOME="$GEMS/bundler" GEM_PATH="$GEMS/bundler" "$RUBY_BIN/ruby" "$GEMS/bundler/bin/bundle" --version | tee "$RUNNER_TEMP/bundler-version.log"
+          grep -qF "$bundler" "$RUNNER_TEMP/bundler-version.log" || { echo "::error::the installed Bundler is not $bundler"; exit 1; }
+          # shellcheck source=scripts/fastlane_run.sh
+          source scripts/fastlane_run.sh
+          fastlane_run --version | tee "$RUNNER_TEMP/fastlane-version.log"
+          grep -q "^fastlane $FASTLANE_VERSION\$" "$RUNNER_TEMP/fastlane-version.log" || { echo "::error::bundle exec fastlane is not $FASTLANE_VERSION"; exit 1; }
+          cmp "$GEMS/app/Gemfile.lock" scripts/fastlane/Gemfile.lock || { echo "::error::the frozen install rewrote the lockfile"; exit 1; }
       - name: A version the cache lacks is refused with the list
         shell: bash
         run: |

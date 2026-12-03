@@ -619,7 +619,7 @@ jobs:
       # (scripts/check_cache_trust.py).
       - name: Setup Node
         if: ${{ inputs.node_version != '' }}
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0 @ 2026-10-16
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 @ 2026-12-03
         with:
           node-version: ${{ inputs.node_version }}
           # Off by name: setup-node 5 caches the package manager's store on its
@@ -800,7 +800,7 @@ jobs:
       # (the pinned wrangler needs Node 22 or later). No package cache.
       - name: Setup Node for wrangler
         if: ${{ needs.resolve.outputs.command != 'pages deploy' }}
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0 @ 2026-10-16
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 @ 2026-12-03
         with:
           node-version: "24"
           cache: ""
@@ -1234,7 +1234,7 @@ jobs:
 
       # Node for wrangler, chosen by the library. No package cache.
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0 @ 2026-10-16
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 @ 2026-12-03
         with:
           node-version: "24"
           cache: ""
