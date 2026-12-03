@@ -20,6 +20,8 @@
 
   wrangler 4.168.0 adds no top-level config key, so the deploy allowlist in `scripts/cloudflare_wrangler.py` is unchanged. New `scripts/check_toolchain_lockfiles.py` fails when `toolchain-pins.env` and the fastlane or wrangler lockfiles disagree; the installers refuse that too, but only inside a caller's release or deploy job. Test: `tests/toolchain_lockfiles_test.sh`, run by `workflow-yaml-check.yml`.
 
+- **fastlane bundle (`scripts/fastlane/Gemfile.lock`)**: addressable 2.9.2 -> 2.10.0, which fixes 14 advisories against <= 2.9.2 (GHSA-cwmp-x65r-27fv, GHSA-qg8x-qm93-fw27 and others). Same lock, also patch and minor: aws-partitions 1.1305.0 -> 1.1312.0, aws-sdk-core 3.268.0 -> 3.272.0, aws-sdk-kms 1.143.0 -> 1.145.0, aws-sdk-s3 1.242.0 -> 1.245.2, domain_name 0.7.20261031 -> 0.7.20261117, googleauth 1.17.7 -> 1.17.8, jwt 3.3.0 -> 3.3.1, naturally 2.3.0 -> 2.4.0. Each is at least 7 days old; written by Bundler 2.7.2 with `--add-checksums`, sha256 checked against rubygems.org.
+
 ## 2026-11-25 — v1.0.9
 
 ### Changed
