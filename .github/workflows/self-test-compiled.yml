@@ -1106,6 +1106,7 @@ jobs:
           ruby -v
           [[ "$CHOSEN" == "$WANT".* || "$CHOSEN" == "$WANT" ]] || { echo "::error::chose $CHOSEN for $WANT"; exit 1; }
           [[ "$(ruby -e 'print RUBY_VERSION')" == "$CHOSEN" ]] || { echo "::error::ruby -v is not $CHOSEN"; ruby -v; exit 1; }
+          gem --version
           bundle -v
           [[ "$FASTLANE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::fastlane_version output is '$FASTLANE_VERSION'"; exit 1; }
           echo "ruby $CHOSEN reaches later steps"
