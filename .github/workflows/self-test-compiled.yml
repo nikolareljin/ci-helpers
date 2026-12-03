@@ -1066,7 +1066,8 @@ jobs:
   # deploys: a Ruby from the runner's tool cache, nothing downloaded. The
   # default ruby_version of that workflow must resolve on the hosted images
   # the deploys run on, ruby and bundle must reach the next step, the pinned
-  # fastlane must install under it, and a version the cache lacks must be
+  # fastlane must install under it from the library's lockfile (Linux and
+  # macOS, where the upload jobs run), and a version the cache lacks must be
   # refused with the list.
   ruby-setup-on-every-os:
     strategy:
@@ -1107,10 +1108,25 @@ jobs:
           [[ "$(ruby -e 'print RUBY_VERSION')" == "$CHOSEN" ]] || { echo "::error::ruby -v is not $CHOSEN"; ruby -v; exit 1; }
           bundle -v
           [[ "$FASTLANE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::fastlane_version output is '$FASTLANE_VERSION'"; exit 1; }
-          gem install fastlane -N -v "$FASTLANE_VERSION"
-          gem list -i fastlane -v "$FASTLANE_VERSION" >/dev/null || { echo "::error::fastlane $FASTLANE_VERSION is not installed"; gem list fastlane; exit 1; }
-          fastlane --version
-          echo "ruby $CHOSEN and fastlane $FASTLANE_VERSION reach later steps"
+          echo "ruby $CHOSEN reaches later steps"
+      # The install the upload jobs run: scripts/install_fastlane.sh, frozen,
+      # from scripts/fastlane/Gemfile.lock. Those jobs are sh steps with /bin
+      # paths, and the script takes a POSIX RUBY_BIN, so not on Windows.
+      - name: The pinned fastlane installs from the library's lockfile and runs
+        if: ${{ runner.os != 'Windows' }}
+        shell: bash
+        env:
+          RUBY_BIN: ${{ steps.ruby.outputs.ruby_bin }}
+          FASTLANE_VERSION: ${{ steps.ruby.outputs.fastlane_version }}
+        run: |
+          set -euo pipefail
+          export GEMS="$RUNNER_TEMP/fastlane-gems"
+          bash scripts/install_fastlane.sh
+          # shellcheck source=scripts/fastlane_run.sh
+          . scripts/fastlane_run.sh
+          out="$(fastlane_run --version)" || { echo "::error::the installed fastlane does not run"; printf '%s\n' "$out"; exit 1; }
+          grep -qxF "fastlane $FASTLANE_VERSION" <<<"$out" || { echo "::error::fastlane --version is not $FASTLANE_VERSION"; printf '%s\n' "$out"; exit 1; }
+          echo "fastlane $FASTLANE_VERSION from the lockfile runs under the cached Ruby"
       - name: A version the cache lacks is refused with the list
         shell: bash
         run: |
