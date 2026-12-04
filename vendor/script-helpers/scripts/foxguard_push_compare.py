@@ -4,6 +4,8 @@ USAGE: foxguard_push_compare.py --level <critical|high|medium|low>
        --tip <tip.json> [--base <base.json> ...] [--base-unscanned <list> ...]
        [--base-absent <list> ...] [--allow-unscanned] [--base-incomplete]
        foxguard_push_compare.py --names <list>
+       foxguard_push_compare.py --config-baseline <config>
+       foxguard_push_compare.py --config-rules <config> [--config-key <key>]
 
 Reads foxguard JSON reports (`foxguard --format json`), each a file or a
 directory of them. A tip finding is new
@@ -27,11 +29,23 @@ or \\uNNNN, and a finding with no rule has "-" for <rule>.
 --names reads the changed paths instead, one per line, and compares nothing:
 foxguard takes no argument that is not UTF-8. Each path that is not UTF-8 is
 printed, its other bytes as \\xNN.
+--config-baseline prints scan.baseline of a foxguard config, a path relative
+to the config's directory, or nothing: none set, one that leaves that
+directory, or a config it cannot read. Without PyYAML only block-style YAML
+is read; anything else exits 2.
+--config-rules prints scan.rules the same way, except that an absolute path
+is printed as it is, one that leaves the directory exits 5, and the
+directory itself is ".". --config-key reads scan.sca_db or scan.sca_cache
+instead. A value that is not a string exits 2: foxguard reads a number,
+a boolean or a date as a path; so does a config, or a scan:, that is
+not a mapping.
 
 Exit codes: 0 nothing blocks; 3 a new finding at or above --level; 2 a report
     could not be read, or anything else went wrong (never read as a pass).
     With --names: 0 every path is UTF-8; 4 one is not; 2 the list could not
-    be read.
+    be read. With --config-baseline: 0, or 2 the file could not be read.
+    With --config-rules: as --config-baseline, or 5 the path leaves the
+    config's directory.
 """
 
 import argparse
@@ -141,6 +155,117 @@ def check_names(path):
     return 4 if bad else 0
 
 
+def scan_value(text, key):
+    # scan.<key> as foxguard reads it, or None.
+    try:
+        import yaml
+    except ImportError:
+        yaml = None
+    if yaml is not None:
+        try:
+            data = yaml.safe_load(text)
+        except yaml.YAMLError as exc:
+            raise Unreadable(exc) from exc
+        # foxguard fails on these; say why here rather than after the scan.
+        if data is not None and not isinstance(data, dict):
+            raise Unreadable("the config is not a mapping")
+        scan = data.get("scan") if data else None
+        if scan is not None and not isinstance(scan, dict):
+            raise Unreadable(f"scan is not a mapping: {scan!r}")
+        value = scan.get(key) if scan else None
+        if value is None or isinstance(value, str):
+            return value
+        # foxguard reads a number, a boolean or a date as a path ("123",
+        # "2024-01-01"), and PyYAML does not spell them as foxguard does.
+        raise Unreadable(f"scan.{key} is not a string: {value!r}")
+    # Without PyYAML: block style only ("scan:" then "  <key>: <path>").
+    # Anything else raises: a scan.rules read as unset would leave foxguard
+    # to read the rules from the pushed files.
+    # seen: "<key>:" was read; found: its value, None when it has none.
+    in_scan, indent, seen, found = False, None, False, None
+    for line in text.splitlines():
+        if line[: len(line) - len(line.lstrip())].count("\t"):
+            raise Unreadable("a tab in the indentation")
+        body = re.sub(r"(^|\s)#.*$", "", line).rstrip()
+        if not body.strip():
+            continue
+        lead = len(body) - len(body.lstrip(" "))
+        if seen:
+            # A value continued on the lines below "<key>:".
+            if lead > indent:
+                raise Unreadable(body)
+            return found
+        if lead == 0:
+            if body in ("---", "..."):
+                in_scan, indent = False, None
+                continue
+            if not re.fullmatch(r"[A-Za-z_][\w-]*:(\s.*)?", body) or (body.split(":", 1)[0] == "scan" and body != "scan:"):
+                raise Unreadable(body)
+            in_scan, indent = body == "scan:", None
+            continue
+        if not in_scan:
+            continue
+        if indent is None:
+            indent = lead
+        if lead != indent:
+            continue
+        if not re.match(r"[A-Za-z_-]", body.strip()):
+            raise Unreadable(body)
+        match = re.fullmatch(re.escape(key) + r"\s*:(?:\s+(.*))?", body.strip())
+        if match:
+            value = (match.group(1) or "").strip()
+            seen = True
+            if value[:1] in ("'", '"'):
+                if len(value) < 2 or value[-1] != value[0]:
+                    raise Unreadable(body)
+                # '' is a path to foxguard: the config's directory.
+                found = value[1:-1]
+            elif value[:1] in tuple("|>&*!{[%@`"):
+                raise Unreadable(body)
+            elif value in ("", "~", "null", "Null", "NULL"):
+                found = None
+            else:
+                found = value
+    return found
+
+
+class OutsideError(Exception):
+    pass
+
+
+class Unreadable(Exception):
+    pass
+
+
+def config_path(path, key):
+    # scan.<key> of the config, relative to its directory, or "". An
+    # absolute path, or one that leaves the directory, raises OutsideError.
+    with Path(path).open(encoding="utf-8") as handle:
+        value = scan_value(handle.read(), key)
+    if value is None:
+        return ""
+    if "\n" in value or "\t" in value or value.startswith("/"):
+        raise OutsideError(value)
+    parts = []
+    for part in value.split("/"):
+        if part == "..":
+            if not parts:
+                raise OutsideError(value)
+            parts.pop()
+        elif part not in ("", "."):
+            parts.append(part)
+    # "." is the config's directory itself, not unset.
+    return "/".join(parts) or "."
+
+
+def config_baseline(path):
+    # The baseline the config names, relative to its directory, or "".
+    try:
+        return config_path(path, "baseline")
+    except OutsideError:
+        return ""
+
+
 def clean(text):
     return " ".join(str(text or "").split())
 
@@ -148,6 +273,9 @@ def clean(text):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--names")
+    parser.add_argument("--config-baseline")
+    parser.add_argument("--config-rules")
+    parser.add_argument("--config-key", choices=("rules", "sca_db", "sca_cache"))
     parser.add_argument("--level", choices=sorted(RANK))
     parser.add_argument("--tip")
     # Kept in command-line order: each --base-unscanned and --base-absent
@@ -163,6 +291,35 @@ def main():
     # print and the push; left to the platform, each line would end in a
     # carriage return.
     sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+    if args.config_baseline is not None:
+        if args.names is not None or args.config_rules is not None or args.config_key or args.level or args.tip or args.reports or args.allow_unscanned or args.base_incomplete:
+            parser.error("--config-baseline takes no other argument")
+        try:
+            value = config_baseline(args.config_baseline)
+        except (OSError, UnicodeDecodeError, Unreadable) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        if value:
+            print(value)
+        return 0
+    if args.config_rules is not None:
+        if args.names is not None or args.config_baseline is not None or args.level or args.tip or args.reports or args.allow_unscanned or args.base_incomplete:
+            parser.error("--config-rules takes no other argument")
+        try:
+            value = config_path(args.config_rules, args.config_key or "rules")
+        except (OSError, UnicodeDecodeError, Unreadable) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        except OutsideError as exc:
+            value = str(exc)
+            if not value.startswith("/") or "\n" in value or "\t" in value:
+                print(f"error: scan.{args.config_key or 'rules'} leaves the config's directory: {value!r}", file=sys.stderr)
+                return 5
+        if value:
+            print(value)
+        return 0
+    if args.config_key:
+        parser.error("--config-key takes --config-rules")
     if args.names is not None:
         if args.level or args.tip or args.reports or args.allow_unscanned or args.base_incomplete:
             parser.error("--names takes no other argument")

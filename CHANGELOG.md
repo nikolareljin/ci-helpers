@@ -2,6 +2,7 @@
 
 ### Changed
 
+- **script-helpers 0.67.4 -> 0.67.6** (`df47f0f`): `vendor/script-helpers` and the 16 workflow `ref:` pins. Brings the foxguard push gate fixes (the remote config's paths apply; a tab or newline in a path name is named; a `gradlew` that foxguard cannot parse is named, not refused) and the `signing_secrets.sh` wrong-password report for a .p12 without a MAC. `tests/foxguard_parse_test.sh` scans a copy of the tracked files: the gate now writes its config into the scanned tree as `.git`, so it refuses a checkout.
 - **Pin bumps**, each checked against upstream (tag commit, release sha256 or image index digest) and at least 7 days old:
 
   | Pin | Old | New |
