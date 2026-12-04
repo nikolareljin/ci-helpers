@@ -17,8 +17,14 @@
   | pymdown-extensions (docs site only) | 12.0.1 | 13.1.2 |
   | `ws` under wrangler's miniflare (npm `overrides` in `scripts/wrangler/package.json`; GHSA-37g9-w4hg-h9qr) | 8.21.0 | 8.23.0 |
   | actionlint image (`workflow-yaml-check.yml`) | 1.7.7 | 1.7.12 |
+  | zizmor image (`scripts/check_zizmor.sh`) | 1.16.3 | 1.33.1 |
 
   wrangler 4.168.0 adds no top-level config key, so the deploy allowlist in `scripts/cloudflare_wrangler.py` is unchanged. New `scripts/check_toolchain_lockfiles.py` fails when `toolchain-pins.env` and the fastlane or wrangler lockfiles disagree; the installers refuse that too, but only inside a caller's release or deploy job. Test: `tests/toolchain_lockfiles_test.sh`, run by `workflow-yaml-check.yml`.
+
+- **zizmor 1.33.1 findings.** The new release reports 327 findings: 96 `template-injection` on `inputs.<name>_command` (the existing exception), 230 `self-repository` and 1 `adhoc-packages`.
+  - `adhoc-packages`: the `ruby-setup-on-every-os` self-test ran `gem install fastlane`. It now runs `scripts/install_fastlane.sh` (frozen, from `scripts/fastlane/Gemfile.lock`) and `fastlane --version` on Linux and macOS, as the upload jobs do; the Windows leg checks Ruby and Bundler only, since that script takes a POSIX `RUBY_BIN`.
+  - `self-repository` (`uses: $/...` in place of `uses: ./...`) is switched off in the new `.github/zizmor.yml`: actionlint 1.7.12, the newest release, rejects `$/` and checks the inputs of a local reusable workflow call only when it is written `./`.
+  - `scripts/check_zizmor.sh` reads the report's `verbatim_path` (was `given_path`). Test: `tests/check_zizmor_test.sh` plants a `./` action, which fails without the config and passes with it, and checks the config silences no other audit.
 
 - **fastlane bundle (`scripts/fastlane/Gemfile.lock`)**: addressable 2.9.2 -> 2.10.0, which fixes 14 advisories against <= 2.9.2 (GHSA-cwmp-x65r-27fv, GHSA-qg8x-qm93-fw27 and others). Same lock, also patch and minor: aws-partitions 1.1305.0 -> 1.1312.0, aws-sdk-core 3.268.0 -> 3.272.0, aws-sdk-kms 1.143.0 -> 1.145.0, aws-sdk-s3 1.242.0 -> 1.245.2, domain_name 0.7.20261031 -> 0.7.20261117, googleauth 1.17.7 -> 1.17.8, jwt 3.3.0 -> 3.3.1, naturally 2.3.0 -> 2.4.0. Each is at least 7 days old; written by Bundler 2.7.2 with `--add-checksums`, sha256 checked against rubygems.org.
 

@@ -1,0 +1,9 @@
+# Read by scripts/check_zizmor.sh. Every audit runs unless listed here; a
+# single deliberate finding takes a `# zizmor: ignore[<audit>]` comment in
+# the workflow instead.
+rules:
+  # `uses: $/...` in place of `uses: ./...`. actionlint 1.7.12, the newest
+  # release, rejects `$/` in a step and in a job, and checks the inputs and
+  # secrets of a local reusable workflow call only when it is written `./`.
+  self-repository:
+    disable: true

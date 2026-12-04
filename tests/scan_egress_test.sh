@@ -434,7 +434,7 @@ jobs:
       - uses: nikolareljin/ci-helpers/.github/actions/gitleaks-scan@0000000000000000000000000000000000000000
       - run: |
           # docker run snyk/snyk:docker was the old form
-          docker run --rm ghcr.io/zizmorcore/zizmor@sha256:f09cee55087d54e7a162fc255ffe82ef942f68e683f967c8a6471ffe35e7ec64 --offline .
+          docker run --rm ghcr.io/zizmorcore/zizmor@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516 --offline .
           "$TRIVY_BIN" --cache-dir c --disable-telemetry --skip-version-check \
             fs --offline-scan .
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

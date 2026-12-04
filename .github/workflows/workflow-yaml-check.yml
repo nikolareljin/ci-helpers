@@ -482,7 +482,8 @@ jobs:
     # Every zizmor finding fails, among them a checkout that keeps its token,
     # a job with no permissions block and a text input spliced into a script.
     # The one exception is inputs.<name>_command, shell code by design; a
-    # deliberate finding carries a zizmor ignore comment with its reason.
+    # deliberate finding carries a zizmor ignore comment with its reason, and
+    # .github/zizmor.yml switches off the one audit actionlint rules out.
     # Pinned by image digest.
     name: zizmor
     runs-on: ubuntu-latest

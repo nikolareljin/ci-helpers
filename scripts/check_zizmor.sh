@@ -5,7 +5,8 @@
 #              inputs.<name>_command, an input that is shell code by design.
 #              A finding that is deliberate carries a
 #              `# zizmor: ignore[<audit>]` comment with its reason, which
-#              zizmor honours.
+#              zizmor honours. An audit whose fix another gate rejects is
+#              switched off in .github/zizmor.yml, with its reason.
 # USAGE: ./scripts/check_zizmor.sh [path ...]
 # PARAMETERS:
 #   path ...    Files or directories to audit (default: .github).
@@ -17,8 +18,11 @@
 # ----------------------------------------------------
 set -euo pipefail
 
-# zizmor 1.16.3, by digest: a tag can be repointed, a digest cannot.
-ZIZMOR_IMAGE="ghcr.io/zizmorcore/zizmor@sha256:f09cee55087d54e7a162fc255ffe82ef942f68e683f967c8a6471ffe35e7ec64"
+# zizmor 1.33.1, by digest: a tag can be repointed, a digest cannot.
+# https://github.com/zizmorcore/zizmor/releases/tag/v1.33.1 (2026-11-22)
+# The index digest of ghcr.io/zizmorcore/zizmor:1.33.1; the image's
+# revision label is the tag's commit.
+ZIZMOR_IMAGE="ghcr.io/zizmorcore/zizmor@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516"
 
 paths=()
 while [[ $# -gt 0 ]]; do
@@ -45,7 +49,7 @@ for f in findings:
     # Every finding has a Primary location; the first one stands in if not.
     loc = next((l for l in f["locations"] if l["symbolic"].get("kind") == "Primary"),
                f["locations"][0])
-    path = loc["symbolic"]["key"]["Local"]["given_path"]
+    path = loc["symbolic"]["key"]["Local"]["verbatim_path"]
     span = loc["concrete"]["location"]["offset_span"]
     with open(path, "rb") as fh:
         text = fh.read()[span["start"]:span["end"]].decode()
