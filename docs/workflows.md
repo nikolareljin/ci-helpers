@@ -2676,12 +2676,9 @@ Key design notes:
   `toolchain-pins.env` (`TAURI_CLI_VERSION`) with `cargo install --locked`,
   the version the signer jobs use. That version needs Rust 1.92 or later:
   a `rust_toolchain` older than that fails at `Install Tauri CLI`.
-- `build-linux` uploads `.AppImage`, `.deb` and `.rpm` files at the top of
-  `tauri-linux-artifacts`. When the bundle targets include `pacman` (it is
-  part of `all`), the archive, its `PKGBUILD` and `.SRCINFO` are under
-  `pacman/` in the same artifact. `release` uploads the files at the top of
-  each artifact, so the pacman files are not release assets. Set
-  `bundle > targets` in `tauri.conf.json` to leave a target out.
+- `build-linux` uploads the `.AppImage`, `.deb` and `.rpm` files that
+  `cargo tauri build` writes, as `tauri-linux-artifacts`. `bundle > targets`
+  in `tauri.conf.json` chooses which of the three are built.
 - The build jobs run the app's own npm and cargo scripts, which can change
   files, `PATH` or `GITHUB_ENV` for the rest of their job, so no secret
   reaches them. They build with `--config` turning off the bundler's own

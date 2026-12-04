@@ -3054,18 +3054,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p out
-          bundle="${WORK_DIR}/src-tauri/target/release/bundle"
-          find "$bundle" \
+          find "${WORK_DIR}/src-tauri/target/release/bundle" \
             -type f \( -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' \) \
             -exec cp {} out/ \;
-          # tauri-cli 2.13.0 adds the pacman target to `all`: an archive with
-          # its PKGBUILD and .SRCINFO beside it, which name the archive by
-          # file name. They stay together in out/pacman/.
-          if [[ -d "$bundle/pacman" ]]; then
-            mkdir -p out/pacman
-            find "$bundle/pacman" -maxdepth 1 -type f -exec cp {} out/pacman/ \;
-          fi
-          ls -laR out/
+          ls -la out/
 
       - name: Reserve trusted publication action directory
         id: ci_publication_prepare

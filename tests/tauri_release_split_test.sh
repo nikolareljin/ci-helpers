@@ -496,34 +496,18 @@ x" 'x$(id)' "tauri-other-build-1-1-0123456789abcdef"; do
 done
 
 # ---------------------------------------------------------------- build-linux collect
-# The step's own run block against a bundle tree shaped like tauri-cli 2.13.0
-# leaves one (bundle/pacman/<name>.tar.gz, PKGBUILD, .SRCINFO and a staging
-# directory beside them), and against one with no pacman bundle.
-mkbundle() {  # mkbundle DIR [pacman]
-  rm -rf "$1"; local b="$1/app/src-tauri/target/release/bundle"
-  mkdir -p "$b/deb/My App_1.0.0_amd64/data" "$b/rpm" "$b/appimage"
-  echo d > "$b/deb/My App_1.0.0_amd64.deb"; echo r > "$b/rpm/My App-1.0.0-1.x86_64.rpm"; echo a > "$b/appimage/My App_1.0.0_amd64.AppImage"
-  echo no > "$b/deb/My App_1.0.0_amd64/data/app.tar.gz"
-  if [[ "${2:-}" == pacman ]]; then
-    mkdir -p "$b/pacman/My App_1.0.0_x86_64/usr/bin"
-    echo p > "$b/pacman/My App_1.0.0_x86_64.tar.gz"; echo k > "$b/pacman/PKGBUILD"; echo s > "$b/pacman/.SRCINFO"
-    echo no > "$b/pacman/My App_1.0.0_x86_64/usr/bin/app"
-  fi
-}
-collected() { (cd "$1/out" && find . -type f | LC_ALL=C sort | tr '\n' '|'); }
-base_out='./My App-1.0.0-1.x86_64.rpm|./My App_1.0.0_amd64.AppImage|./My App_1.0.0_amd64.deb|'
-mkbundle "$work/lx" pacman
+# The step's own run block against a bundle tree shaped like the one
+# tauri-cli 2.13.0 leaves for `targets: all` (deb, rpm and appimage, each
+# with a staging directory beside the installer).
+b="$work/lx/app/src-tauri/target/release/bundle"
+mkdir -p "$b/deb/Probe App_1.0.0_amd64/data" "$b/rpm" "$b/appimage/Probe App.AppDir"
+echo d > "$b/deb/Probe App_1.0.0_amd64.deb"; echo r > "$b/rpm/Probe App-1.0.0-1.x86_64.rpm"; echo a > "$b/appimage/Probe App_1.0.0_amd64.AppImage"
+echo no > "$b/deb/Probe App_1.0.0_amd64/data/data.tar.gz"; echo no > "$b/appimage/Probe App.AppDir/AppRun"
 if (cd "$work/lx" && WORK_DIR=app bash -euo pipefail "$work/collect.sh" >/dev/null 2>&1) \
-    && [[ "$(collected "$work/lx")" == "${base_out}./pacman/.SRCINFO|./pacman/My App_1.0.0_x86_64.tar.gz|./pacman/PKGBUILD|" ]]; then
-  ok "build-linux collects the installers, and the pacman archive with its PKGBUILD and .SRCINFO in out/pacman/"
+    && [[ "$(cd "$work/lx/out" && find . -type f | LC_ALL=C sort | tr '\n' '|')" == './Probe App-1.0.0-1.x86_64.rpm|./Probe App_1.0.0_amd64.AppImage|./Probe App_1.0.0_amd64.deb|' ]]; then
+  ok "build-linux collects the .AppImage, .deb and .rpm installers and nothing else"
 else
-  bad "build-linux collected '$(collected "$work/lx" 2>/dev/null)'"
-fi
-mkbundle "$work/lx"
-if (cd "$work/lx" && WORK_DIR=app bash -euo pipefail "$work/collect.sh" >/dev/null 2>&1) && [[ "$(collected "$work/lx")" == "$base_out" ]]; then
-  ok "build-linux with no pacman bundle collects the three installers only"
-else
-  bad "build-linux without pacman collected '$(collected "$work/lx" 2>/dev/null)'"
+  bad "build-linux collected '$(cd "$work/lx/out" 2>/dev/null && find . -type f | LC_ALL=C sort | tr '\n' '|')'"
 fi
 
 exit "$fail"
