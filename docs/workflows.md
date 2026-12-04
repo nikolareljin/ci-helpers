@@ -2672,6 +2672,13 @@ Key design notes:
 - macOS builds a **universal binary** (`aarch64 + x86_64`); both rustup targets
   must be added, as `universal-apple-darwin` is a Tauri synthetic target, not
   a native rustup triple.
+- The three build jobs install `tauri-cli` at the version in the library's
+  `toolchain-pins.env` (`TAURI_CLI_VERSION`) with `cargo install --locked`,
+  the version the signer jobs use. That version needs Rust 1.92 or later:
+  a `rust_toolchain` older than that fails at `Install Tauri CLI`.
+- `build-linux` uploads the `.AppImage`, `.deb` and `.rpm` files that
+  `cargo tauri build` writes, as `tauri-linux-artifacts`. `bundle > targets`
+  in `tauri.conf.json` chooses which of the three are built.
 - The build jobs run the app's own npm and cargo scripts, which can change
   files, `PATH` or `GITHUB_ENV` for the rest of their job, so no secret
   reaches them. They build with `--config` turning off the bundler's own
@@ -2728,7 +2735,7 @@ Inputs (selected):
 |-------|---------|-------------|
 | `runner` | `ubuntu-24.04` | Linux runner for `build-linux`. |
 | `version` | `""` | Patches `tauri.conf.json` + `Cargo.toml` |
-| `rust_toolchain` | `stable` | Rust toolchain |
+| `rust_toolchain` | `stable` | Rust toolchain; 1.92 or later, which the pinned `tauri-cli` needs |
 | `node_version` | `""` | Optional Node.js version |
 | `working_directory` | `"."` | Repo-relative project root |
 | `tauri_conf_path` | `src-tauri/tauri.conf.json` | Relative to working_directory |

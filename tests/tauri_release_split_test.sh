@@ -377,7 +377,7 @@ rc=0; env -i PATH="$work/cargo:/usr/bin:/bin" ROOT="$work/signer2" TOOLCHAIN_PIN
 [[ "$rc" == 2 ]] && ok "install_tauri_signer refuses a pin that is not X.Y.Z" || bad "a range pin exited $rc"
 
 # ---------------------------------------------------------------- the workflow
-if python3 - "$root/.github/workflows/tauri-release.yml" > "$work/wf.out" 2>&1 <<'PY'
+if python3 - "$root/.github/workflows/tauri-release.yml" "$work/collect.sh" > "$work/wf.out" 2>&1 <<'PY'
 import re, sys, yaml
 wf = yaml.safe_load(open(sys.argv[1]))
 jobs = wf["jobs"]
@@ -435,6 +435,25 @@ for j, job in jobs.items():
     for s in job.get("steps") or []:
         if str(s.get("uses", "")).startswith("azure/artifact-signing-action@") and j != "sign-windows":
             problems.append(f"the Azure action runs in {j}")
+# The build jobs install the tauri-cli pinned in toolchain-pins.env, as the
+# signer jobs do: no version range.
+for b in ("build-macos", "build-windows", "build-linux"):
+    steps = jobs[b]["steps"]
+    rust = [s for s in steps if s.get("id") == "rust"]
+    if len(rust) != 1 or 'TAURI_CLI_VERSION' not in rust[0]["run"] or 'echo "tauri_cli_version=$tauri_cli" >> "$GITHUB_OUTPUT"' not in rust[0]["run"]:
+        problems.append(f"{b} does not read TAURI_CLI_VERSION from the pins file")
+    inst = [s for s in steps if re.search(r"cargo install\s+tauri-cli", str(s.get("run") or ""))]
+    if len(inst) != 1:
+        problems.append(f"{b} has {len(inst)} tauri-cli installs")
+        continue
+    if (inst[0].get("env") or {}).get("TAURI_CLI_VERSION") != "${{ steps.rust.outputs.tauri_cli_version }}":
+        problems.append(f"{b} does not take the tauri-cli version from the Setup Rust step")
+    if 'cargo install tauri-cli --version "=$TAURI_CLI_VERSION" --locked' not in inst[0]["run"]:
+        problems.append(f"{b} does not install exactly the pinned tauri-cli with --locked")
+    if steps.index(rust[0]) > steps.index(inst[0]):
+        problems.append(f"{b} installs tauri-cli before the pin is read")
+collect = [s for s in jobs["build-linux"]["steps"] if s.get("name") == "Collect Linux installers"]
+open(sys.argv[2], "w").write(collect[0]["run"] if len(collect) == 1 else "exit 97\n")
 if set(jobs["release"]["needs"]) != {"sign-macos", "sign-windows", "build-linux"}:
     problems.append(f"release needs {jobs['release']['needs']}")
 for p in problems:
@@ -473,7 +492,22 @@ for j in macos windows; do
 x" 'x$(id)' "tauri-other-build-1-1-0123456789abcdef"; do
     if ARTIFACT="$a" MANIFEST=x bash "$work/sign-$j.check.sh" >/dev/null 2>&1; then bad "sign-$j accepted artifact name '$a'"; else ok "sign-$j refuses artifact name '${a//$'\n'/\\n}'"; fi
   done
-  if ARTIFACT="tauri-$j-build-1-1-0123456789abcdef" MANIFEST= bash "$work/sign-$j.check.sh" >/dev/null 2>&1; then bad "sign-$j accepted an empty manifest"; else ok "sign-$j refuses an empty manifest"; fi
+  if ARTIFACT="tauri-$j-build-1-1-0123456789abcdef" MANIFEST='' bash "$work/sign-$j.check.sh" >/dev/null 2>&1; then bad "sign-$j accepted an empty manifest"; else ok "sign-$j refuses an empty manifest"; fi
 done
+
+# ---------------------------------------------------------------- build-linux collect
+# The step's own run block against a bundle tree shaped like the one
+# tauri-cli 2.13.0 leaves for `targets: all` (deb, rpm and appimage, each
+# with a staging directory beside the installer).
+b="$work/lx/app/src-tauri/target/release/bundle"
+mkdir -p "$b/deb/Probe App_1.0.0_amd64/data" "$b/rpm" "$b/appimage/Probe App.AppDir"
+echo d > "$b/deb/Probe App_1.0.0_amd64.deb"; echo r > "$b/rpm/Probe App-1.0.0-1.x86_64.rpm"; echo a > "$b/appimage/Probe App_1.0.0_amd64.AppImage"
+echo no > "$b/deb/Probe App_1.0.0_amd64/data/data.tar.gz"; echo no > "$b/appimage/Probe App.AppDir/AppRun"
+if (cd "$work/lx" && WORK_DIR=app bash -euo pipefail "$work/collect.sh" >/dev/null 2>&1) \
+    && [[ "$(cd "$work/lx/out" && find . -type f | LC_ALL=C sort | tr '\n' '|')" == './Probe App-1.0.0-1.x86_64.rpm|./Probe App_1.0.0_amd64.AppImage|./Probe App_1.0.0_amd64.deb|' ]]; then
+  ok "build-linux collects the .AppImage, .deb and .rpm installers and nothing else"
+else
+  bad "build-linux collected '$(cd "$work/lx/out" 2>/dev/null && find . -type f | LC_ALL=C sort | tr '\n' '|')'"
+fi
 
 exit "$fail"

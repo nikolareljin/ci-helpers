@@ -1123,6 +1123,12 @@ jobs:
           set -euo pipefail
           export GEMS="$RUNNER_TEMP/fastlane-gems"
           bash scripts/install_fastlane.sh
+          # The Bundler that ran is the pinned one, and frozen means the
+          # lockfile it installed from is the library's, byte for byte.
+          bundler="$(awk -F= '$1 == "BUNDLER_VERSION" { print $2 }' toolchain-pins.env)"
+          got="$(GEM_HOME="$GEMS/bundler" GEM_PATH="$GEMS/bundler" "$RUBY_BIN/ruby" "$GEMS/bundler/bin/bundle" --version)"
+          [[ -n "$bundler" && "$got" == *"$bundler"* ]] || { echo "::error::the installed Bundler is '$got', not $bundler"; exit 1; }
+          cmp "$GEMS/app/Gemfile.lock" scripts/fastlane/Gemfile.lock || { echo "::error::the install rewrote the lockfile"; exit 1; }
           # shellcheck source=scripts/fastlane_run.sh
           . scripts/fastlane_run.sh
           out="$(fastlane_run --version)" || { echo "::error::the installed fastlane does not run"; printf '%s\n' "$out"; exit 1; }

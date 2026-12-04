@@ -11,15 +11,29 @@
   | BuildKit image (`BUILDKIT_IMAGE`) | v0.34.2 | v0.35.1 |
   | Composer | 2.11.1 | 2.11.3 |
   | fastlane (`scripts/fastlane/Gemfile` and `Gemfile.lock`) | 2.241.2 | 2.242.0 |
-  | tauri-cli | 2.12.4 | 2.12.6 |
-  | wrangler (`scripts/wrangler` lockfile; adds 43 transitive packages, all integrity-pinned) | 4.154.0 | 4.168.0 |
   | mkdocs-material (docs site only) | 9.7.7 | 9.8.2 |
   | pymdown-extensions (docs site only) | 12.0.1 | 13.1.2 |
-  | `ws` under wrangler's miniflare (npm `overrides` in `scripts/wrangler/package.json`; GHSA-37g9-w4hg-h9qr) | 8.21.0 | 8.23.0 |
   | actionlint image (`workflow-yaml-check.yml`) | 1.7.7 | 1.7.12 |
   | zizmor image (`scripts/check_zizmor.sh`) | 1.16.3 | 1.33.1 |
 
-  wrangler 4.168.0 adds no top-level config key, so the deploy allowlist in `scripts/cloudflare_wrangler.py` is unchanged. New `scripts/check_toolchain_lockfiles.py` fails when `toolchain-pins.env` and the fastlane or wrangler lockfiles disagree; the installers refuse that too, but only inside a caller's release or deploy job. Test: `tests/toolchain_lockfiles_test.sh`, run by `workflow-yaml-check.yml`.
+  New `scripts/check_toolchain_lockfiles.py` fails when `toolchain-pins.env` and the fastlane or wrangler lockfiles disagree; the installers refuse that too, but only inside a caller's release or deploy job. Test: `tests/toolchain_lockfiles_test.sh`, run by `workflow-yaml-check.yml`.
+
+- **Pin bumps inside the 7-day cooldown**, approved by the owner; Bundler 4.1.1 (2026-11-25) is the one past it. Each digest was checked against upstream and a local download:
+
+  | Pin | Old | New | Released |
+  |---|---|---|---|
+  | Bundler (`BUNDLER_VERSION`, `BUNDLER_GEM_SHA256`, `scripts/fastlane/Gemfile.lock`) | 2.7.2 | 4.1.1 | 2026-11-25 |
+  | `actions/setup-node` (28 pins in 22 workflows) | v7.1.0 | v7.2.0 (`8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce`) | 2026-12-02 |
+  | Trivy (`scanner-pins.env`, four sha256 values) | 0.76.2 | 0.77.0 | 2026-12-01 |
+  | wrangler (`scripts/wrangler` lockfile; adds 43 transitive packages, all integrity-pinned) | 4.154.0 | 4.171.0 | 2026-12-03 |
+  | `ws` under wrangler's miniflare (GHSA-37g9-w4hg-h9qr) | 8.21.0 | 8.23.1 | 2026-11-27 |
+  | tauri-cli (`tauri-release.yml`: the build jobs and the updater signer) | 2.12.4 | 2.13.0 | 2026-11-28 |
+
+  - Bundler 4 writes its own version and sha256 into the lockfile's `CHECKSUMS` and indents `BUNDLED WITH` by two spaces. `scripts/install_fastlane.sh` and `scripts/check_toolchain_lockfiles.py` require that `bundler` line to equal `BUNDLER_VERSION` and `BUNDLER_GEM_SHA256`; a lockfile without it is refused. No removed Bundler flag was in use: the install is configured through `BUNDLE_*` variables. The locked gems are unchanged. The `ruby-setup-on-every-os` self-test also checks that the Bundler that ran is `BUNDLER_VERSION` and that the install left the lockfile as it was.
+  - wrangler 4.169.0 adds the `oidc_tokens` and `realtimekit` config keys. Neither is on the deploy allowlist in `scripts/cloudflare_wrangler.py`, so a deploy config that sets one is refused, as it is for `dependencies_instrumentation`, `k2`, `previews` and `vpc_networks`; the comment above `ALLOWED_KEYS` names all six. `scripts/wrangler/package.json` has no `ws` override: miniflare depends on ws 8.23.1 itself. From 4.171.0 wrangler uploads source maps by default only when `observability` is on; set `upload_source_maps = true` to keep them otherwise.
+  - **`tauri-release.yml` builds with the pinned tauri-cli.** `build-macos`, `build-windows` and `build-linux` ran `cargo install tauri-cli --version '^2.0'`, the newest 2.x of the day; they now install `TAURI_CLI_VERSION` from `toolchain-pins.env` with `--locked`, the version the signer jobs use. tauri-cli 2.13.0 needs **Rust 1.92 or later**: a caller whose `rust_toolchain` is older fails at `Install Tauri CLI` and has to raise it (the default, `stable`, is new enough). Its `signer sign` command is unchanged.
+  - The Linux outputs are unchanged. The tauri-cli 2.13.0 release notes describe a `pacman` bundle target, but the published CLI does not build one: `targets: all` gives `.deb`, `.rpm` and `.AppImage`, `--bundles` accepts those three only, and `pacman` in `bundle > targets` is rejected.
+  - setup-node 7.2.0 adds an `allow-alpha` input (default `false`) and leaves prereleases out of the `latest`, `current` and `node` aliases. Trivy 0.77.0 lists no breaking change; a `.trivyignore` that cannot be read now fails the scan.
 
 - **zizmor 1.33.1 findings.** The new release reports 327 findings: 96 `template-injection` on `inputs.<name>_command` (the existing exception), 230 `self-repository` and 1 `adhoc-packages`.
   - `adhoc-packages`: the `ruby-setup-on-every-os` self-test ran `gem install fastlane`. It now runs `scripts/install_fastlane.sh` (frozen, from `scripts/fastlane/Gemfile.lock`) and `fastlane --version` on Linux and macOS, as the upload jobs do; the Windows leg checks Ruby and Bundler only, since that script takes a POSIX `RUBY_BIN`.

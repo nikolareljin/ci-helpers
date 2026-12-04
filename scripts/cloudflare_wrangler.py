@@ -25,7 +25,8 @@ account Checks CLOUDFLARE_ACCOUNT_ID is 32 hex characters, without printing it.
 bundle  Checks that the trailing `//# sourceMappingURL=` comment of each
         regular file under DIR (the one wrangler reads) names a
         file under DIR; wrangler reads that file and uploads it when
-        upload_source_maps is set. Refuses a symlink under DIR.
+        upload_source_maps is set or, with the key unset, when
+        observability is on. Refuses a symlink under DIR.
 
 Exit 0 on success, 1 on a refusal, 2 on a usage error.
 """
@@ -71,12 +72,14 @@ PAGES_FLAGS: dict[str, re.Pattern | None] = {
     "--commit-dirty": None,
     "--skip-caching": None,
 }
-# The wrangler config keys (4.168.0) the deploy copy may hold. Each names
+# The wrangler config keys (4.171.0) the deploy copy may hold. Each names
 # data: a binding, a route, a setting. Left out on purpose: keys that run a
 # command (containers, cloudchamber), read a file outside the bundle and the
 # assets (site, wasm_modules, text_blobs, data_blobs, base_dir, tsconfig,
 # alias, python_modules, rules: it can make any bundle file a module whose
 # source map comment wrangler follows), or belong to another lane (pages_build_output_dir).
+# Also left out, not reviewed for this list: oidc_tokens, realtimekit,
+# dependencies_instrumentation, k2, previews, vpc_networks.
 # Anything not listed, including a key a later wrangler adds, is refused.
 ALLOWED_KEYS = frozenset((
     "$schema", "name", "main", "account_id", "compatibility_date", "compatibility_flags",

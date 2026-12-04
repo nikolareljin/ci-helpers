@@ -12,7 +12,8 @@ fails here first.
 Checked:
   fastlane  scripts/fastlane/Gemfile pins FASTLANE_VERSION; Gemfile.lock
             resolves it, depends on it exactly, carries a sha256 for it in
-            CHECKSUMS, and is BUNDLED WITH BUNDLER_VERSION.
+            CHECKSUMS, is BUNDLED WITH BUNDLER_VERSION, and its CHECKSUMS
+            line for bundler is BUNDLER_VERSION with BUNDLER_GEM_SHA256.
   wrangler  scripts/wrangler/package.json and package-lock.json (root
             dependency and node_modules/wrangler) pin WRANGLER_VERSION from
             the registry tarball of that version.
@@ -60,6 +61,11 @@ def check_fastlane(root: Path, pins: dict[str, str]) -> list[str]:
     if not bundler or not m or m.group(1) != bundler:
         got = m.group(1) if m else "nothing"
         out.append(f"Gemfile.lock is BUNDLED WITH {got}, toolchain-pins.env pins BUNDLER_VERSION={bundler or 'nothing'}")
+    # Bundler 4 writes its own version and sha256 into CHECKSUMS.
+    want = f"bundler ({bundler}) sha256={pins.get('BUNDLER_GEM_SHA256', '')}"
+    got_sums = re.findall(r"^  (bundler \(.*)$", lock, re.M)
+    if got_sums != [want]:
+        out.append(f"Gemfile.lock CHECKSUMS has {got_sums or 'no bundler line'}, toolchain-pins.env pins '{want}'")
     return out
 
 

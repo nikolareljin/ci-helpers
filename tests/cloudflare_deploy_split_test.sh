@@ -173,6 +173,15 @@ for dir in "/proc/self" "../.." "../outside" "."; do
   if cfg "${base/directory = \"public\"/directory = \"$dir\"}" >/dev/null; then bad "config accepted assets directory $dir"; fi
 done
 [[ $fail == 0 ]] && ok "config: refused keys and an assets directory outside the tree are refused"
+# Keys wrangler has that are not on the allowlist stay refused, at the top
+# level and in an environment.
+for extra in $'[[oidc_tokens]]\nbinding = "TOK"\naudience = "https://id.example"' $'[[realtimekit]]\nbinding = "RTK"\napp_id = "abc"' \
+             $'[[env.staging.oidc_tokens]]\nbinding = "TOK"\naudience = "https://id.example"' $'[[env.staging.realtimekit]]\nbinding = "RTK"\napp_id = "abc"' \
+             $'[dependencies_instrumentation]\nenabled = true' $'[k2]\nx = 1' $'[previews]\nx = 1' $'[[vpc_networks]]\nbinding = "N"'; do
+  out="$(cfg "$base"$'\n'"$extra")" && bad "config accepted: $extra"
+  [[ "$out" == *"not on the allowlist"* ]] || bad "config refused '$extra' for another reason: $out"
+done
+[[ $fail == 0 ]] && ok "config: oidc_tokens, realtimekit, dependencies_instrumentation, k2, previews and vpc_networks are refused"
 # An allowlist of keys: an unknown key, unsafe.capnp (wrangler runs capnp or
 # reads compiled_schema from any path) and pages_build_output_dir are refused.
 for extra in $'made_up_key = 1\n[assets]' $'[unsafe.capnp]\ncompiled_schema = "/proc/self/environ"' \
