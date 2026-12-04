@@ -42,7 +42,14 @@ source "$root/vendor/script-helpers/scripts/security_hooks.sh" || exit 1
 
 git -C "$root" ls-files > "$work/files" || exit 1
 printf '{}\n' > "$work/config"
-if ! sec_foxguard_scan "$fox" "$work/config" "$root" "$work/out" "$work/files"; then
+# sec_foxguard_scan writes the config into the tree as `.git`, so it scans a
+# copy of the tracked files (as the hook does), never the checkout itself.
+mkdir "$work/tree" || exit 1
+if ! (cd "$root" && git ls-files -z | tar --null -T - -cf -) | tar -xf - -C "$work/tree"; then
+  echo "FAIL the tracked files could not be copied" >&2
+  exit 1
+fi
+if ! sec_foxguard_scan "$fox" "$work/config" "$work/tree" "$work/out" "$work/files"; then
   echo "FAIL the foxguard scan failed" >&2
   exit 1
 fi

@@ -305,11 +305,15 @@ pkcs12_open() {
   fi
   # A file without a MAC opens with any password, so a failure below is
   # reported as one, not as a missing key.
+  # A wrong password decrypts to garbage; when its padding happens to be
+  # valid there is no "bad decrypt", only an ASN.1 decode error.
   p12_fail() {
-    if grep -qi -E 'mac verify|bad decrypt|wrong password' "$err"; then
+    if grep -qi -E 'mac verify|bad decrypt|wrong password' "$err" \
+      || { grep -qi -E 'mac is absent|mac absent' "$err" \
+        && grep -qi -E 'decode error|asn1 encoding routines' "$err"; }; then
       log_error "$opt does not open: wrong $pwname"
     else
-      log_error "openssl cannot read $opt: $(head -n 1 -- "$err")"
+      log_error "openssl cannot read $opt: $(grep -m 1 -v -i '^warning' -- "$err" || head -n 1 -- "$err")"
     fi
     exit 2
   }

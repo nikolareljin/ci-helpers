@@ -271,6 +271,33 @@ sec_changed_files() {
   done < <(sec_revs "$1" "${2:-}") | LC_ALL=C sort -u
 }
 
+# sec_changed_odd_files <refs-file> <remote-name>: the paths that
+# sec_changed_files skips (a tab or newline in the name) and a pushed ref still
+# has at its tip, each ended by a NUL, once each.
+sec_changed_odd_files() {
+  local revs tip f
+  while IFS= read -r revs; do
+    case "$revs" in
+      *..*) tip="${revs##*..}" ;;
+      *)    tip="${revs%% *}" ;;
+    esac
+    # shellcheck disable=SC2086
+    git log -z --name-only --format= --diff-filter=ACMR $revs 2>/dev/null \
+      | while IFS= read -r -d '' f; do
+          # A name may itself begin with a newline: never strip one.
+          case "$f" in *$'\t'*|*$'\n'*) ;; *) continue ;; esac
+          if git cat-file -e "$tip:$f" 2>/dev/null; then printf '%s\0' "$f"; fi
+        done
+  done < <(sec_revs "$1" "${2:-}") | LC_ALL=C sort -z -u
+}
+
+# sec_foxguard_ctl_name <path>: <path> on one line, a tab shown as \t and a
+# newline as \n, for sec_foxguard_show.
+sec_foxguard_ctl_name() {
+  local p="${1//$'\t'/\\t}"
+  printf '%s\n' "${p//$'\n'/\\n}"
+}
+
 # sec_push_head_line <remote-name>: for a push that came with no ref lines,
 # one ref line for HEAD when it has commits the remote's tracking refs lack;
 # nothing when it has none. git sends no lines when every ref is up to date or
@@ -595,10 +622,11 @@ sec_foxguard_left_out() {
 # does not read there is named and counted: one it drops as noise (a noise
 # path such as a/build/x.py, a noise name such as x.min.js), one whose
 # extension it reads in lower case only (app.PY), a parse error, a file that
-# is too large. A file type it does not know is not named.
+# is too large, a script it does not read for its name (bin/deploy,
+# "#!/usr/bin/env bash"). A file type it does not know is not named.
 sec_foxguard_warn() {
   local refs="$1" remote="${2:-}" cmd f out rc frc=0 shown=0 failed=0 r base="" issues=0 hit=0 k
-  local probes="" unread=0 x e lx mr p pout prc n=0 why cr=$'\r'
+  local probes="" unread=0 x e lx mr p pout prc n=0 why cr=$'\r' sx
   if ! cmd="$(sec_foxguard_cmd)"; then
     if ! sec_foxguard_platform_ok; then
       sec_loud "the foxguard scan did NOT run: foxguard has no binary for $(uname -s) $(uname -m)."
@@ -615,7 +643,18 @@ sec_foxguard_warn() {
   while IFS= read -r f; do
     [[ -f "$f" ]] && files+=("$f")
   done < <(sec_changed_files "$refs" "$remote" | cut -f2- | LC_ALL=C sort -u)
-  [[ ${#files[@]} -gt 0 ]] || return 0
+  # A name with a tab or newline cannot be given to foxguard: named, counted.
+  local odd=()
+  while IFS= read -r -d '' f; do odd+=("$f"); done < <(sec_changed_odd_files "$refs" "$remote")
+  local total=$(( ${#files[@]} + ${#odd[@]} ))
+  for f in ${odd[@]+"${odd[@]}"}; do
+    unread=$((unread + 1))
+    printf '%s (tab or newline in the name)\n' "$(sec_foxguard_ctl_name "$f")" | sec_foxguard_show '[pre-push] foxguard: not scanned: '
+  done
+  if [[ ${#files[@]} -eq 0 ]]; then
+    [[ "$unread" -gt 0 ]] && sec_loud "foxguard did NOT read $unread of $total changed file(s) (named above as not scanned)."
+    return 0
+  fi
   # Distinguish reported findings from scanner execution errors.
   for f in "${files[@]}"; do
     rc=0
@@ -656,6 +695,13 @@ sec_foxguard_warn() {
         fi
       fi
     fi
+    # A script by its first line (bin/deploy, "#!/usr/bin/env bash"), not read
+    # for its name: at off it is not copied, so it is named.
+    # One that cannot be read may be a script too: named, not let through.
+    if [[ "$why" == "unsupported extension" ]]; then
+      if ! sx="$(sec_foxguard_script_ext "$f" 2>/dev/null)"; then why="cannot read"
+      elif [[ -n "$sx" ]]; then why="script"; fi
+    fi
     # Not read, and not for a file type foxguard does not know: say so.
     if [[ -n "$why" && "$why" != "unsupported extension" ]]; then
       unread=$((unread + 1))
@@ -690,7 +736,7 @@ sec_foxguard_warn() {
   done
   if [[ -n "$probes" ]]; then rm -rf -- "$probes"; fi
   [[ "$failed" -gt 0 ]] && sec_loud "the foxguard scan did NOT run on $failed of ${#files[@]} file(s) (exit $frc)."
-  [[ "$unread" -gt 0 ]] && sec_loud "foxguard did NOT read $unread of ${#files[@]} changed file(s) (named above as not scanned)."
+  [[ "$unread" -gt 0 ]] && sec_loud "foxguard did NOT read $unread of $total changed file(s) (named above as not scanned)."
   if [[ "$shown" -gt 0 ]]; then
     sec_loud "foxguard: $issues finding(s) in $hit of ${#files[@]} changed file(s) (above). They do not block the push (security.foxguardBlock is off)."
     # The base for the report: the remote's commit of the first updated ref.
@@ -877,24 +923,153 @@ sec_foxguard_copy_name() {
   printf '%s\n' "${1//.min/._min}"
 }
 
-# sec_foxguard_scan_copy <cmd> <config> <file> <out> <n> <dirs> <name> <path>:
-# foxguard on a copy of <file> named <dirs><name> under <out>/<n>.d, its
-# report in <out>/<n>.json and its messages in <out>.one, the copy named
-# there by its real <path>. SEC_FOXGUARD_RC holds foxguard's exit status.
+# sec_foxguard_split_plain <line>: 0 when the line holds no quote, "\" or
+# "$", the characters env -S reads as more than a word break.
+sec_foxguard_split_plain() {
+  case "$1" in *[\\\$\"\']*) return 1 ;; esac
+  return 0
+}
+
+# sec_foxguard_script_ext <file>: the extension foxguard reads the language
+# of a script by, from its first line ("#!/usr/bin/env bash": sh), or
+# nothing: no "#!" line, or an interpreter foxguard has no rules for (zsh,
+# perl). The interpreter is the word after env and its options and
+# assignments ("#!/usr/bin/env -S python3 -u": py). -u, -C, -a, BSD -P and
+# -L take a word, alone or in a cluster ("-iu FOO"); -S with text attached
+# ("-Spython3", "--split-string=python3") splits that text. "?" for a "#!"
+# line whose interpreter it cannot tell: none named, or -S text with quotes,
+# "\" or "$", which env reads in ways this does not. Return 1, with a
+# message, for a file it cannot read: an unread file is not "no script".
+sec_foxguard_script_ext() {
+  local line w words skip=0 i c rest sw
+  if [[ ! -r "$1" ]] || ! { : < "$1"; } 2>/dev/null; then
+    printf 'error: cannot read %s\n' "$1" >&2
+    return 1
+  fi
+  # Read from stdin: a name that starts with a dash is no option of head.
+  # 256 bytes, and a NUL ends the line: the first line of a binary file is
+  # not read whole, and one that starts with a NUL is no script.
+  line="$({ LC_ALL=C head -c 256 < "$1"; } 2>/dev/null | LC_ALL=C tr '\000' '\n' | LC_ALL=C tr -d '\r' | LC_ALL=C sed -n 1p)" || line=""
+  case "$line" in '#!'*) ;; *) return 0 ;; esac
+  read -r -a words <<< "${line#??}" || true
+  i=0
+  while [[ "$i" -lt "${#words[@]}" ]]; do
+    w="${words[$i]}"; i=$((i + 1))
+    # The options and assignments of env: not the interpreter.
+    if [[ "$skip" -eq 1 ]]; then skip=0; continue; fi
+    rest=""
+    case "$w" in
+      --unset|--chdir|--argv0) skip=1; continue ;;
+      --split-string=*) rest="${w#*=}"; sec_foxguard_split_plain "$line" || { echo '?'; return 0; } ;;
+      -|--*) continue ;;
+      -?*)
+        w="${w#-}"
+        while [[ -n "$w" ]]; do
+          c="${w:0:1}"; w="${w:1}"
+          case "$c" in
+            u|C|P|a|L) [[ -n "$w" ]] || skip=1; w=""; break ;;
+            S) sec_foxguard_split_plain "$line" || { echo '?'; return 0; }; rest="$w"; w=""; break ;;
+          esac
+        done
+        [[ -n "$rest" ]] || continue
+        ;;
+      *=*) continue ;;
+    esac
+    if [[ -n "$rest" ]]; then
+      # The text of -S is words of the command line: read them next.
+      sw=(); read -r -a sw <<< "$rest" || true
+      while [[ "$i" -lt "${#words[@]}" ]]; do sw+=("${words[$i]}"); i=$((i + 1)); done
+      words=(); [[ "${#sw[@]}" -eq 0 ]] || words=("${sw[@]}"); i=0
+      continue
+    fi
+    w="${w##*/}"
+    [[ "$w" != env ]] || continue
+    case "$w" in
+      sh|bash|dash|ash) echo sh ;;
+      python|python[0-9]*|pypy|pypy[0-9]*) echo py ;;
+      ruby|ruby[0-9]*) echo rb ;;
+      node|nodejs) echo js ;;
+      php|php[0-9]*) echo php ;;
+    esac
+    return 0
+  done
+  echo '?'
+}
+
+# sec_foxguard_base_link <commit> <path>: print the first part of <path>
+# (itself or a directory above it) that is a symlink at <commit>. Return 1
+# when there is none. foxguard follows a link; git gives its target's name.
+sec_foxguard_base_link() {
+  local part="" rest="$2" mode
+  while [[ -n "$rest" ]]; do
+    part="${part:+$part/}${rest%%/*}"
+    [[ "$rest" == */* ]] && rest="${rest#*/}" || rest=""
+    [[ "$part" == . || "$part" == "${part%/.}/." ]] && continue
+    mode="$(git ls-tree --full-tree "$1" -- "$part" 2>/dev/null)"
+    if [[ "${mode%% *}" == 120000 ]]; then printf '%s\n' "$part"; return 0; fi
+  done
+  return 1
+}
+
+# sec_foxguard_base_rules <commit> <path> <out>: the regular files of <path>
+# (a file or a directory, "." for the whole tree) at <commit> written under
+# <out>/<path>. Return 1 when there are none, one is a symlink or a
+# submodule (foxguard would read what it points at, which this cannot
+# write), or one cannot be read or written.
+sec_foxguard_base_rules() {
+  local meta p mode type sha n=0 spec=("$2")
+  [[ "$2" != . ]] || spec=()
+  # Listed first: a listing cut short would drop rules without a word.
+  { mkdir -p "$3" && git ls-tree -r -z --full-tree "$1" -- ${spec[@]+"${spec[@]}"} > "$3.list"; } || return 1
+  while IFS= read -r -d '' meta; do
+    p="${meta#*$'\t'}"; meta="${meta%%$'\t'*}"
+    read -r mode type sha <<< "$meta"
+    [[ "$2" == . || "$p" == "$2" || "$p" == "$2/"* ]] || continue
+    [[ "$type" == blob && ( "$mode" == 100644 || "$mode" == 100755 ) ]] || return 1
+    { mkdir -p "$3/$(dirname -- "$p")" && git cat-file blob "$sha" > "$3/$p"; } || return 1
+    n=$((n + 1))
+  done < "$3.list"
+  [[ "$n" -gt 0 ]]
+}
+
+# sec_foxguard_scan_copy <cmd> <config> <file> <out> <n> <dirs> <name> <path>
+# <baseline> <fallback config> [<arg>...]: foxguard on a copy of <file> named
+# <dirs><name> under <out>/<n>.d, its report in <out>/<n>.json and its
+# messages in <out>.one, the copy named there by its real <path>. The copy
+# is a symlink to <file> (an absolute path): foxguard tells the language and
+# noise by the name it is given, and matches the paths of the config
+# (ignore_rules, baseline) against the file the link resolves to, so they
+# apply at the real path. Where ln -s copies instead (MSYS without native
+# symlinks), the copy is scanned with <fallback config>, whose directory
+# holds <out>: with <config>, a path of it outside foxguard's project root
+# fails the scan. Its paths then match nothing, as before. An empty
+# <baseline> gives none; each <arg> is passed to foxguard (--rules <path>
+# and the like, which replace the path of the config). SEC_FOXGUARD_RC
+# holds foxguard's exit status.
 # Return 1 when a write fails.
 sec_foxguard_scan_copy() {
+  local bl=() cfg="$2"
+  [[ -z "${9:-}" ]] || bl=(--baseline "$9")
+  bl+=("${@:11}")
   SEC_FOXGUARD_RC=0
   # The report of the run before is emptied: a rerun that writes none must
   # not be read as that one.
-  { mkdir -p "$4/$5.d/$6" && cat < "$3" > "$4/$5.d/$6$7" && : > "$4/$5.json"; } || return 1
+  { mkdir -p "$4/$5.d/$6" && [[ ! -e "$4/$5.d/$6$7" && ! -L "$4/$5.d/$6$7" ]] && ln -s -- "$3" "$4/$5.d/$6$7" && : > "$4/$5.json"; } || return 1
+  [[ -L "$4/$5.d/$6$7" ]] || cfg="${10}"
   # shellcheck disable=SC2086  # FOXGUARD_CMD may carry arguments
-  ( cd "$4/$5.d" && $1 --quiet --format json --output "$4/$5.json" --config "$2" -- "$6$7" ) </dev/null >/dev/null 2>"$4.two" || SEC_FOXGUARD_RC=$?
+  ( cd "$4/$5.d" && $1 --quiet --format json --output "$4/$5.json" --config "$cfg" ${bl[@]+"${bl[@]}"} -- "$6$7" ) </dev/null >/dev/null 2>"$4.two" || SEC_FOXGUARD_RC=$?
   sec_foxguard_skip_name "$6$7" "$8" "$4.two" "$4.one"
 }
 
-# sec_foxguard_scan <cmd> <config> <dir> <out> <list>: foxguard on each file
-# of <list> (paths relative to <dir>) present in <dir>, one report per file
-# in the directory <out>. One file at a time: a directory scan never reads
+# sec_foxguard_scan <cmd> <config> <dir> <out> <list> [<baseline> [<arg>...]]: foxguard
+# on each file of <list> (paths relative to <dir>) present in <dir>, one
+# report per file in the directory <out>. <config> is copied to <dir>/.git
+# (a path git never tracks, so no pushed file is there): foxguard reads the
+# paths of a config relative to its directory, so they then name the files
+# of <dir>. <baseline>, when given, is the only baseline foxguard reads, and
+# each <arg> is passed to foxguard: --rules, --sca-db and --sca-cache
+# replace the paths of the config, which would name pushed files.
+# One file at a time: a directory scan never reads
 # hidden paths, and foxguard drops a path it calls noise (vendor/,
 # node_modules/, build/ ...) without a word, so such a file is scanned again
 # as a copy and <out>/<n>.path keeps its real name. A copy keeps its
@@ -904,7 +1079,12 @@ sec_foxguard_scan_copy() {
 # directory alone nginx/build/apache.conf would be read as an Apache config). It keeps its name too, but for the part that is noise
 # (sec_foxguard_copy_name); <n>.<extension> is the name of last resort.
 # foxguard knows an extension in lower case only, and app.PY still runs: such
-# a file is scanned as a copy with the extension in lower case. Return 0
+# a file is scanned as a copy with the extension in lower case. A script it
+# does not read for its name (bin/deploy, tool.cgi) runs by its first line:
+# it is scanned as a copy named with the extension of that language
+# (sec_foxguard_script_ext). One that does not parse (a template:
+# entry.sh.j2; Gradle's gradlew) is listed in <out>.script instead, for the
+# caller to name. Return 0
 # scanned; 1 failed. Files it skipped for any reason but an unsupported
 # extension (parse error, too large, still noise) are listed in <out>.skipped,
 # each under its real path: the list says which base copies were never read.
@@ -915,8 +1095,11 @@ sec_foxguard_scan_copy() {
 # A list, a name or a message that cannot be written fails the scan: a short
 # <out>.skipped would read as "nothing skipped", and the file would pass unread.
 sec_foxguard_scan() {
-  local rc f x e lx s c mr known under=/d_ k=0
-  { mkdir -p "$4" && : > "$4.err" && : > "$4.skipped" && : > "$4.cxx"; } || return 1
+  local rc f x e lx s c mr known under=/d_ k=0 cfg="$3/.git" bl=()
+  [[ -z "${6:-}" ]] || bl=(--baseline "$6")
+  bl+=("${@:7}")
+  { mkdir -p "$4" && : > "$4.err" && : > "$4.skipped" && : > "$4.cxx" && : > "$4.script"; } || return 1
+  { [[ ! -e "$cfg" && ! -L "$cfg" ]] && cat < "$2" > "$cfg" && cmp -s "$2" "$cfg"; } || return 1
   while IFS= read -r f; do
     [[ -n "$f" && -f "$3/$f" ]] || continue
     k=$((k + 1)); rc=0; known=0
@@ -925,15 +1108,15 @@ sec_foxguard_scan() {
     case "$f" in */*) mr="${f%/*}"; mr=d_${mr//\//$under}/ ;; esac
     x="${f##*/}"; e="${x##*.}"
     # shellcheck disable=SC2086  # FOXGUARD_CMD may carry arguments
-    ( cd "$3" && $1 --quiet --format json --output "$4/$k.json" --config "$2" -- "$f" ) </dev/null >/dev/null 2>"$4.one" || rc=$?
+    ( cd "$3" && $1 --quiet --format json --output "$4/$k.json" --config "$cfg" ${bl[@]+"${bl[@]}"} -- "$f" ) </dev/null >/dev/null 2>"$4.one" || rc=$?
     if [[ "$rc" -le 1 ]] && sec_foxguard_noise "$4.one"; then
       known=1; printf '%s\n' "$f" > "$4/$k.path" || return 1
       c="$(sec_foxguard_copy_name "$x")" || return 1
-      sec_foxguard_scan_copy "$1" "$2" "$3/$f" "$4" "$k" "$mr" "$c" "$f" || return 1
+      sec_foxguard_scan_copy "$1" "$cfg" "$3/$f" "$4" "$k" "$mr" "$c" "$f" "${6:-}" "$2" "${@:7}" || return 1
       rc="$SEC_FOXGUARD_RC"
       if [[ "$rc" -le 1 ]] && sec_foxguard_noise "$4.one"; then
         # Still noise: a name foxguard drops that this hook does not know.
-        sec_foxguard_scan_copy "$1" "$2" "$3/$f" "$4" "$k" "$mr" "$k.$e" "$f" || return 1
+        sec_foxguard_scan_copy "$1" "$cfg" "$3/$f" "$4" "$k" "$mr" "$k.$e" "$f" "${6:-}" "$2" "${@:7}" || return 1
         rc="$SEC_FOXGUARD_RC"
       fi
     fi
@@ -944,12 +1127,12 @@ sec_foxguard_scan() {
       if [[ -n "$lx" && "$lx" != "$e" ]]; then
         printf '%s\n' "$f" > "$4/$k.path" || return 1
         c="$(sec_foxguard_copy_name "${x%.*}.$lx")" || return 1
-        sec_foxguard_scan_copy "$1" "$2" "$3/$f" "$4" "$k" "$mr" "$c" "$f" || return 1
+        sec_foxguard_scan_copy "$1" "$cfg" "$3/$f" "$4" "$k" "$mr" "$c" "$f" "${6:-}" "$2" "${@:7}" || return 1
         rc="$SEC_FOXGUARD_RC"
         if [[ "$rc" -le 1 ]] && sec_foxguard_noise "$4.one"; then known=1; fi
         # Not read under its own name (noise, or ".PY" with nothing in front).
         if [[ "$rc" -le 1 ]] && { sec_foxguard_noise "$4.one" || sec_foxguard_unsupported "$4.one"; }; then
-          sec_foxguard_scan_copy "$1" "$2" "$3/$f" "$4" "$k" "$mr" "$k.$lx" "$f" || return 1
+          sec_foxguard_scan_copy "$1" "$cfg" "$3/$f" "$4" "$k" "$mr" "$k.$lx" "$f" "${6:-}" "$2" "${@:7}" || return 1
           rc="$SEC_FOXGUARD_RC"
         fi
         # .C and .H are C to some and C++ to a compiler. One that parses as C
@@ -962,6 +1145,44 @@ sec_foxguard_scan() {
             s="$(LC_ALL=C awk '!/^warning: skipping .* \(parse error\)$/' "$4.one")" || return 1
             if [[ -n "$s" ]]; then printf '%s\n' "$s" > "$4.one" || return 1; else : > "$4.one" || return 1; fi
           fi
+        fi
+      fi
+    fi
+    # Not read for its name, and a script by its first line (bin/deploy,
+    # "#!/usr/bin/env bash"): it runs all the same. Scan a copy named with
+    # the extension of that language.
+    if [[ "$rc" -le 1 && "$known" -eq 0 ]] && sec_foxguard_unsupported "$4.one"; then
+      # One that cannot be read is a skip, never "no script".
+      if ! lx="$(sec_foxguard_script_ext "$3/$f" 2>/dev/null)"; then
+        printf 'warning: skipping %s (cannot read)\n' "$f" >> "$4.skipped" || return 1
+        lx=""
+      fi
+      # A "#!" line that names no interpreter it can tell: named, not passed.
+      if [[ "$lx" == "?" ]]; then
+        printf 'warning: skipping %s (interpreter not known)\n' "$f" >> "$4.script" || return 1
+        lx=""
+      fi
+      if [[ -n "$lx" ]]; then
+        known=1; printf '%s\n' "$f" > "$4/$k.path" || return 1
+        c="$(sec_foxguard_copy_name "$x")" || return 1
+        sec_foxguard_scan_copy "$1" "$cfg" "$3/$f" "$4" "$k" "$mr" "$c.$lx" "$f" "${6:-}" "$2" "${@:7}" || return 1
+        rc="$SEC_FOXGUARD_RC"
+        # Not read under its own name (noise this hook does not know).
+        if [[ "$rc" -le 1 ]] && { sec_foxguard_noise "$4.one" || sec_foxguard_unsupported "$4.one"; }; then
+          sec_foxguard_scan_copy "$1" "$cfg" "$3/$f" "$4" "$k" "$mr" "$k.$lx" "$f" "${6:-}" "$2" "${@:7}" || return 1
+          rc="$SEC_FOXGUARD_RC"
+        fi
+        # A script told by its first line that does not parse is a template
+        # as often as not (entry.sh.j2, run.erb), or shell foxguard cannot
+        # parse (Gradle's gradlew: "for arg do"): not a file to fix, so not
+        # a skip that refuses the push, but named. Only here (a file
+        # foxguard does not read for its name) and only a parse error: one
+        # that is too large or not UTF-8 is a skip like any other.
+        s="$(LC_ALL=C awk '/^warning: skipping .* \(parse error\)$/' "$4.one")" || return 1
+        if [[ -n "$s" ]]; then
+          printf '%s\n' "$s" >> "$4.script" || return 1
+          s="$(LC_ALL=C awk '!/^warning: skipping .* \(parse error\)$/' "$4.one")" || return 1
+          if [[ -n "$s" ]]; then printf '%s\n' "$s" > "$4.one" || return 1; else : > "$4.one" || return 1; fi
         fi
       fi
     fi
@@ -983,7 +1204,8 @@ sec_foxguard_scan() {
 # "<path at base><TAB><path at tip>" for each to <map>, so a renamed file is
 # compared with its old self. No <base>: every file of <tip>. Return 1 when git
 # or a write fails (a file left off the list is never scanned), 2 for a path
-# with a tab or newline (it cannot be named safely).
+# with a tab or newline at <tip> (it cannot be named safely; SEC_FOXGUARD_ODD
+# holds it). A file renamed away from such a name is compared as a new file.
 sec_foxguard_paths() {
   local st p old raw="$3.raw"
   if [[ -n "$1" ]]; then
@@ -1000,7 +1222,9 @@ sec_foxguard_paths() {
     else
       p="$st"; old="$st"
     fi
-    case "$p$old" in *$'\t'*|*$'\n'*) return 2 ;; esac
+    case "$p" in *$'\t'*|*$'\n'*) SEC_FOXGUARD_ODD="$p"; return 2 ;; esac
+    # Renamed away from such a name: the fix asked for. Compared as a new file.
+    case "$old" in *$'\t'*|*$'\n'*) old="$p" ;; esac
     printf '%s\n' "$p" >> "$3" || return 1
     printf '%s\t%s\n' "$old" "$p" >> "$4" || return 1
   done < "$raw"
@@ -1082,7 +1306,9 @@ sec_foxguard_block() (
         rc=0; sec_foxguard_paths "$b" "$lsha" "$d/files" "$d/map$i" || rc=$?
         case "$rc" in
           0) ;;
-          2) sec_foxguard_refuse "$level" "$lref changes a path with a tab or newline, which foxguard cannot be pointed at"; exit 1 ;;
+          2) sec_foxguard_ctl_name "$SEC_FOXGUARD_ODD" | sec_foxguard_show '[pre-push] foxguard: tab or newline: '
+             sec_foxguard_refuse "$level" "$lref changes a path with a tab or newline, which foxguard cannot be pointed at" \
+               "Rename each file named above"; exit 1 ;;
           *) sec_foxguard_refuse "$level" "git could not list the files $lref changes"; exit 1 ;;
         esac
       done < "$d/bases"
@@ -1090,7 +1316,9 @@ sec_foxguard_block() (
       rc=0; sec_foxguard_paths "" "$lsha" "$d/files" "$d/map0" || rc=$?
       case "$rc" in
         0) ;;
-        2) sec_foxguard_refuse "$level" "$lref has a path with a tab or newline, which foxguard cannot be pointed at"; exit 1 ;;
+        2) sec_foxguard_ctl_name "$SEC_FOXGUARD_ODD" | sec_foxguard_show '[pre-push] foxguard: tab or newline: '
+           sec_foxguard_refuse "$level" "$lref has a path with a tab or newline, which foxguard cannot be pointed at" \
+             "Rename each file named above"; exit 1 ;;
         *) sec_foxguard_refuse "$level" "git could not list the files of $lref"; exit 1 ;;
       esac
     fi
@@ -1131,6 +1359,10 @@ sec_foxguard_block() (
     : > "$d/config.base"; : > "$d/config.tip"
     cbase="$(sed -n 1p "$d/bases")"
     for name in .foxguard.yml .foxguard.yaml foxguard.yml foxguard.yaml; do
+      if [[ -n "$cbase" && ! -s "$d/config.base" ]] && link="$(sec_foxguard_base_link "$cbase" "$name")"; then
+        sec_foxguard_refuse "$level" "the foxguard config of the base is a symlink: $link" \
+          "Commit $name to the remote as a regular file"; exit 1
+      fi
       if [[ -n "$cbase" && ! -s "$d/config.base" && "$(git cat-file -t "$cbase:$name" 2>/dev/null)" == blob ]]; then
         # Half a config, or none, would judge the push by other rules.
         git cat-file blob "$cbase:$name" > "$d/config" \
@@ -1145,6 +1377,65 @@ sec_foxguard_block() (
           || { sec_foxguard_refuse "$level" "the foxguard config of $lref could not be read" "$tmpfix"; exit 1; }
       fi
     done
+    # The baseline that config names, from the same base, or an empty one.
+    # Given on the command line it is the only baseline foxguard reads, so
+    # one in the pushed files is never used.
+    yamlfix="Install PyYAML (python3 -m pip install pyyaml) or write the remote's foxguard config in block style, and check that $tmp_root is writable"
+    printf '{"version": 1, "entries": []}\n' > "$d/baseline" \
+      || { sec_foxguard_refuse "$level" "the foxguard baseline could not be written" "$tmpfix"; exit 1; }
+    if [[ -s "$d/config.base" ]]; then
+      bpath="$("$py" -I "$helper" --config-baseline "$d/config" < /dev/null)" \
+        || { sec_foxguard_refuse "$level" "the foxguard config of the base could not be read" "$yamlfix"; exit 1; }
+      # A symlink's blob is its target's name, not the baseline foxguard reads.
+      if [[ -n "$bpath" ]] && link="$(sec_foxguard_base_link "$cbase" "$bpath")"; then
+        sec_foxguard_refuse "$level" "the foxguard baseline of the base is a symlink: $link" \
+          "Commit scan.baseline of the remote's foxguard config to the remote as a regular file"; exit 1
+      fi
+      if [[ -n "$bpath" && "$(git cat-file -t "$cbase:$bpath" 2>/dev/null)" == blob ]]; then
+        git cat-file blob "$cbase:$bpath" > "$d/baseline" \
+          || { sec_foxguard_refuse "$level" "the foxguard baseline of the base could not be read" "$tmpfix"; exit 1; }
+      fi
+    fi
+    # scan.rules, scan.sca_db and scan.sca_cache, from the same base:
+    # foxguard reads them relative to the config, which sits in the scanned
+    # tree, so it would read pushed files. Each is given on the command
+    # line, which replaces the config's. Rules or a database the base
+    # does not have refuse the push; a cache it does not have starts empty.
+    xargs_fox=()
+    if [[ -s "$d/config.base" ]]; then
+      for key in rules sca_db sca_cache; do
+        rc=0; rpath="$("$py" -I "$helper" --config-rules "$d/config" --config-key "$key" < /dev/null)" || rc=$?
+        case "$rc" in
+          0) ;;
+          5) sec_foxguard_refuse "$level" "the foxguard config of the base could not be read: scan.$key leaves the repository" \
+               "Point scan.$key of the remote's foxguard config at a path in the repository"; exit 1 ;;
+          *) sec_foxguard_refuse "$level" "the foxguard config of the base could not be read" "$yamlfix"; exit 1 ;;
+        esac
+        case "$rpath" in
+          '') ;;
+          /*) xargs_fox+=("--${key//_/-}" "$rpath") ;;  # a path on this machine, read as before
+          *) if link="$(sec_foxguard_base_link "$cbase" "$rpath")"; then
+               sec_foxguard_refuse "$level" "the foxguard scan.$key of the base is a symlink: $link" \
+                 "Commit scan.$key of the remote's foxguard config to the remote as regular files"; exit 1
+             fi
+             xargs_fox+=("--${key//_/-}" "$d/$key/$rpath")
+             if ! sec_foxguard_base_rules "$cbase" "$rpath" "$d/$key"; then
+               # foxguard fails on rules or a database it cannot read;
+               # a cache it does not find is one it starts empty.
+               if [[ "$key" == rules ]]; then
+                 sec_foxguard_refuse "$level" "the foxguard rules of the base could not be read: $rpath" \
+                   "Commit scan.rules of the remote's foxguard config to the remote as regular files, or check that $tmp_root is writable"; exit 1
+               elif [[ "$key" == sca_db ]]; then
+                 sec_foxguard_refuse "$level" "the foxguard scan.sca_db of the base could not be read: $rpath" \
+                   "Commit scan.sca_db of the remote's foxguard config to the remote as regular files, or check that $tmp_root is writable"; exit 1
+               fi
+               # scan.sca_cache not committed, or not as regular files: none.
+               { rm -rf -- "${d:?}/${key:?}" && mkdir -p -- "$d/$key"; } \
+                 || { sec_foxguard_refuse "$level" "the foxguard scan.$key could not be written" "$tmpfix"; exit 1; }
+             fi ;;
+        esac
+      done
+    fi
     if ! cmp -s "$d/config.base" "$d/config.tip"; then
       sec_loud "this push changes the foxguard config; it takes effect only after it lands on the remote. This push is checked with the remote's config."
     fi
@@ -1156,7 +1447,7 @@ sec_foxguard_block() (
            "Rename one of them, or point TMPDIR at a case-sensitive file system and push again"; exit 1 ;;
       *) sec_foxguard_refuse "$level" "the pushed files could not be read" "$tmpfix"; exit 1 ;;
     esac
-    if ! sec_foxguard_scan "$cmd" "$d/config" "$d/tip" "$d/tip.json" "$d/files"; then
+    if ! sec_foxguard_scan "$cmd" "$d/config" "$d/tip" "$d/tip.json" "$d/files" "$d/baseline" ${xargs_fox[@]+"${xargs_fox[@]}"}; then
       sed -n 1,3p "$d/tip.json.err" | sec_foxguard_show '[pre-push] foxguard: '
       # foxguard failed, or a working file of the scan could not be written.
       sec_foxguard_refuse "$level" "the foxguard scan failed" \
@@ -1167,6 +1458,10 @@ sec_foxguard_block() (
     if [[ -s "$d/tip.json.cxx" ]]; then
       sec_foxguard_show '[pre-push] foxguard: not scanned: ' < "$d/tip.json.cxx"
       echo "[pre-push] foxguard: $(wc -l < "$d/tip.json.cxx" | tr -d ' ') .C or .H file(s) above do not parse as C and were not scanned: foxguard reads C, not C++." >&2
+    fi
+    if [[ -s "$d/tip.json.script" ]]; then
+      sec_foxguard_show '[pre-push] foxguard: not scanned: ' < "$d/tip.json.script"
+      echo "[pre-push] foxguard: $(wc -l < "$d/tip.json.script" | tr -d ' ') file(s) above start with \"#!\" and were not scanned: foxguard cannot parse them as that language (a template, perhaps), or they name no interpreter this gate can tell." >&2
     fi
     if [[ -s "$d/tip.json.skipped" ]]; then
       sec_foxguard_show '[pre-push] foxguard: ' < "$d/tip.json.skipped"
@@ -1185,9 +1480,10 @@ sec_foxguard_block() (
         echo "[pre-push] foxguard: the files of base ${b:0:12} could not be read; its findings count as new." >&2
         continue
       fi
-      # A base copy that is C++ was not read either: it vouches for nothing.
-      if sec_foxguard_scan "$cmd" "$d/config" "$d/base$i" "$d/base$i.json" "$d/files" \
-        && cat "$d/base$i.json.cxx" >> "$d/base$i.json.skipped"; then
+      # A base copy that is C++, or a script that did not parse, was not
+      # read either: it vouches for nothing.
+      if sec_foxguard_scan "$cmd" "$d/config" "$d/base$i" "$d/base$i.json" "$d/files" "$d/baseline" ${xargs_fox[@]+"${xargs_fox[@]}"} \
+        && cat "$d/base$i.json.cxx" "$d/base$i.json.script" >> "$d/base$i.json.skipped"; then
         set -- "$@" --base "$d/base$i.json"
         # A base copy foxguard could not read cannot say what was already
         # there: its findings at the tip block, unless the operator opts in.
