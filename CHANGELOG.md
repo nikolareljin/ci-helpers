@@ -14,6 +14,7 @@
   | mkdocs-material (docs site only) | 9.7.7 | 9.8.2 |
   | pymdown-extensions (docs site only) | 12.0.1 | 13.1.2 |
   | actionlint image (`workflow-yaml-check.yml`) | 1.7.7 | 1.7.12 |
+  | zizmor image (`scripts/check_zizmor.sh`) | 1.16.3 | 1.33.1 |
 
   New `scripts/check_toolchain_lockfiles.py` fails when `toolchain-pins.env` and the fastlane or wrangler lockfiles disagree; the installers refuse that too, but only inside a caller's release or deploy job. Test: `tests/toolchain_lockfiles_test.sh`, run by `workflow-yaml-check.yml`.
 
@@ -28,11 +29,16 @@
   | `ws` under wrangler's miniflare (GHSA-37g9-w4hg-h9qr) | 8.21.0 | 8.23.1 | 2026-11-27 |
   | tauri-cli (`tauri-release.yml`: the build jobs and the updater signer) | 2.12.4 | 2.13.0 | 2026-11-28 |
 
-  - Bundler 4 writes its own version and sha256 into the lockfile's `CHECKSUMS` and indents `BUNDLED WITH` by two spaces. `scripts/install_fastlane.sh` and `scripts/check_toolchain_lockfiles.py` require that `bundler` line to equal `BUNDLER_VERSION` and `BUNDLER_GEM_SHA256`; a lockfile without it is refused. No removed Bundler flag was in use: the install is configured through `BUNDLE_*` variables. The locked gems are unchanged.
+  - Bundler 4 writes its own version and sha256 into the lockfile's `CHECKSUMS` and indents `BUNDLED WITH` by two spaces. `scripts/install_fastlane.sh` and `scripts/check_toolchain_lockfiles.py` require that `bundler` line to equal `BUNDLER_VERSION` and `BUNDLER_GEM_SHA256`; a lockfile without it is refused. No removed Bundler flag was in use: the install is configured through `BUNDLE_*` variables. The locked gems are unchanged. The `ruby-setup-on-every-os` self-test also checks that the Bundler that ran is `BUNDLER_VERSION` and that the install left the lockfile as it was.
   - wrangler 4.169.0 adds the `oidc_tokens` and `realtimekit` config keys. Neither is on the deploy allowlist in `scripts/cloudflare_wrangler.py`, so a deploy config that sets one is refused, as it is for `dependencies_instrumentation`, `k2`, `previews` and `vpc_networks`; the comment above `ALLOWED_KEYS` names all six. `scripts/wrangler/package.json` has no `ws` override: miniflare depends on ws 8.23.1 itself. From 4.171.0 wrangler uploads source maps by default only when `observability` is on; set `upload_source_maps = true` to keep them otherwise.
   - **`tauri-release.yml` builds with the pinned tauri-cli.** `build-macos`, `build-windows` and `build-linux` ran `cargo install tauri-cli --version '^2.0'`, the newest 2.x of the day; they now install `TAURI_CLI_VERSION` from `toolchain-pins.env` with `--locked`, the version the signer jobs use. tauri-cli 2.13.0 needs **Rust 1.92 or later**: a caller whose `rust_toolchain` is older fails at `Install Tauri CLI` and has to raise it (the default, `stable`, is new enough). Its `signer sign` command is unchanged.
   - tauri-cli 2.13.0 adds a `pacman` bundle target and makes it part of `all`. `build-linux` puts the archive, `PKGBUILD` and `.SRCINFO` under `pacman/` in `tauri-linux-artifacts`. The `.AppImage`, `.deb` and `.rpm` files stay at the top, and `release` uploads top-level files only, so the release assets are the same as before. `--bundles` was not used to drop the target: it replaces the `bundle > targets` a caller set.
   - setup-node 7.2.0 adds an `allow-alpha` input (default `false`) and leaves prereleases out of the `latest`, `current` and `node` aliases. Trivy 0.77.0 lists no breaking change; a `.trivyignore` that cannot be read now fails the scan.
+
+- **zizmor 1.33.1 findings.** The new release reports 327 findings: 96 `template-injection` on `inputs.<name>_command` (the existing exception), 230 `self-repository` and 1 `adhoc-packages`.
+  - `adhoc-packages`: the `ruby-setup-on-every-os` self-test ran `gem install fastlane`. It now runs `scripts/install_fastlane.sh` (frozen, from `scripts/fastlane/Gemfile.lock`) and `fastlane --version` on Linux and macOS, as the upload jobs do; the Windows leg checks Ruby and Bundler only, since that script takes a POSIX `RUBY_BIN`.
+  - `self-repository` (`uses: $/...` in place of `uses: ./...`) is switched off in the new `.github/zizmor.yml`: actionlint 1.7.12, the newest release, rejects `$/` and checks the inputs of a local reusable workflow call only when it is written `./`.
+  - `scripts/check_zizmor.sh` reads the report's `verbatim_path` (was `given_path`). Test: `tests/check_zizmor_test.sh` plants a `./` action, which fails without the config and passes with it, and checks the config silences no other audit.
 
 - **fastlane bundle (`scripts/fastlane/Gemfile.lock`)**: addressable 2.9.2 -> 2.10.0, which fixes 14 advisories against <= 2.9.2 (GHSA-cwmp-x65r-27fv, GHSA-qg8x-qm93-fw27 and others). Same lock, also patch and minor: aws-partitions 1.1305.0 -> 1.1312.0, aws-sdk-core 3.268.0 -> 3.272.0, aws-sdk-kms 1.143.0 -> 1.145.0, aws-sdk-s3 1.242.0 -> 1.245.2, domain_name 0.7.20261031 -> 0.7.20261117, googleauth 1.17.7 -> 1.17.8, jwt 3.3.0 -> 3.3.1, naturally 2.3.0 -> 2.4.0. Each is at least 7 days old; written by Bundler 2.7.2 with `--add-checksums`, sha256 checked against rubygems.org.
 
