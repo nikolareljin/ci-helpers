@@ -492,7 +492,7 @@ for j in macos windows; do
 x" 'x$(id)' "tauri-other-build-1-1-0123456789abcdef"; do
     if ARTIFACT="$a" MANIFEST=x bash "$work/sign-$j.check.sh" >/dev/null 2>&1; then bad "sign-$j accepted artifact name '$a'"; else ok "sign-$j refuses artifact name '${a//$'\n'/\\n}'"; fi
   done
-  if ARTIFACT="tauri-$j-build-1-1-0123456789abcdef" MANIFEST= bash "$work/sign-$j.check.sh" >/dev/null 2>&1; then bad "sign-$j accepted an empty manifest"; else ok "sign-$j refuses an empty manifest"; fi
+  if ARTIFACT="tauri-$j-build-1-1-0123456789abcdef" MANIFEST='' bash "$work/sign-$j.check.sh" >/dev/null 2>&1; then bad "sign-$j accepted an empty manifest"; else ok "sign-$j refuses an empty manifest"; fi
 done
 
 # ---------------------------------------------------------------- build-linux collect
