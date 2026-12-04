@@ -377,7 +377,7 @@ rc=0; env -i PATH="$work/cargo:/usr/bin:/bin" ROOT="$work/signer2" TOOLCHAIN_PIN
 [[ "$rc" == 2 ]] && ok "install_tauri_signer refuses a pin that is not X.Y.Z" || bad "a range pin exited $rc"
 
 # ---------------------------------------------------------------- the workflow
-if python3 - "$root/.github/workflows/tauri-release.yml" > "$work/wf.out" 2>&1 <<'PY'
+if python3 - "$root/.github/workflows/tauri-release.yml" "$work/collect.sh" > "$work/wf.out" 2>&1 <<'PY'
 import re, sys, yaml
 wf = yaml.safe_load(open(sys.argv[1]))
 jobs = wf["jobs"]
@@ -435,6 +435,25 @@ for j, job in jobs.items():
     for s in job.get("steps") or []:
         if str(s.get("uses", "")).startswith("azure/artifact-signing-action@") and j != "sign-windows":
             problems.append(f"the Azure action runs in {j}")
+# The build jobs install the tauri-cli pinned in toolchain-pins.env, as the
+# signer jobs do: no version range.
+for b in ("build-macos", "build-windows", "build-linux"):
+    steps = jobs[b]["steps"]
+    rust = [s for s in steps if s.get("id") == "rust"]
+    if len(rust) != 1 or 'TAURI_CLI_VERSION' not in rust[0]["run"] or 'echo "tauri_cli_version=$tauri_cli" >> "$GITHUB_OUTPUT"' not in rust[0]["run"]:
+        problems.append(f"{b} does not read TAURI_CLI_VERSION from the pins file")
+    inst = [s for s in steps if re.search(r"cargo install\s+tauri-cli", str(s.get("run") or ""))]
+    if len(inst) != 1:
+        problems.append(f"{b} has {len(inst)} tauri-cli installs")
+        continue
+    if (inst[0].get("env") or {}).get("TAURI_CLI_VERSION") != "${{ steps.rust.outputs.tauri_cli_version }}":
+        problems.append(f"{b} does not take the tauri-cli version from the Setup Rust step")
+    if 'cargo install tauri-cli --version "=$TAURI_CLI_VERSION" --locked' not in inst[0]["run"]:
+        problems.append(f"{b} does not install exactly the pinned tauri-cli with --locked")
+    if steps.index(rust[0]) > steps.index(inst[0]):
+        problems.append(f"{b} installs tauri-cli before the pin is read")
+collect = [s for s in jobs["build-linux"]["steps"] if s.get("name") == "Collect Linux installers"]
+open(sys.argv[2], "w").write(collect[0]["run"] if len(collect) == 1 else "exit 97\n")
 if set(jobs["release"]["needs"]) != {"sign-macos", "sign-windows", "build-linux"}:
     problems.append(f"release needs {jobs['release']['needs']}")
 for p in problems:
@@ -475,5 +494,36 @@ x" 'x$(id)' "tauri-other-build-1-1-0123456789abcdef"; do
   done
   if ARTIFACT="tauri-$j-build-1-1-0123456789abcdef" MANIFEST= bash "$work/sign-$j.check.sh" >/dev/null 2>&1; then bad "sign-$j accepted an empty manifest"; else ok "sign-$j refuses an empty manifest"; fi
 done
+
+# ---------------------------------------------------------------- build-linux collect
+# The step's own run block against a bundle tree shaped like tauri-cli 2.13.0
+# leaves one (bundle/pacman/<name>.tar.gz, PKGBUILD, .SRCINFO and a staging
+# directory beside them), and against one with no pacman bundle.
+mkbundle() {  # mkbundle DIR [pacman]
+  rm -rf "$1"; local b="$1/app/src-tauri/target/release/bundle"
+  mkdir -p "$b/deb/My App_1.0.0_amd64/data" "$b/rpm" "$b/appimage"
+  echo d > "$b/deb/My App_1.0.0_amd64.deb"; echo r > "$b/rpm/My App-1.0.0-1.x86_64.rpm"; echo a > "$b/appimage/My App_1.0.0_amd64.AppImage"
+  echo no > "$b/deb/My App_1.0.0_amd64/data/app.tar.gz"
+  if [[ "${2:-}" == pacman ]]; then
+    mkdir -p "$b/pacman/My App_1.0.0_x86_64/usr/bin"
+    echo p > "$b/pacman/My App_1.0.0_x86_64.tar.gz"; echo k > "$b/pacman/PKGBUILD"; echo s > "$b/pacman/.SRCINFO"
+    echo no > "$b/pacman/My App_1.0.0_x86_64/usr/bin/app"
+  fi
+}
+collected() { (cd "$1/out" && find . -type f | LC_ALL=C sort | tr '\n' '|'); }
+base_out='./My App-1.0.0-1.x86_64.rpm|./My App_1.0.0_amd64.AppImage|./My App_1.0.0_amd64.deb|'
+mkbundle "$work/lx" pacman
+if (cd "$work/lx" && WORK_DIR=app bash -euo pipefail "$work/collect.sh" >/dev/null 2>&1) \
+    && [[ "$(collected "$work/lx")" == "${base_out}./pacman/.SRCINFO|./pacman/My App_1.0.0_x86_64.tar.gz|./pacman/PKGBUILD|" ]]; then
+  ok "build-linux collects the installers, and the pacman archive with its PKGBUILD and .SRCINFO in out/pacman/"
+else
+  bad "build-linux collected '$(collected "$work/lx" 2>/dev/null)'"
+fi
+mkbundle "$work/lx"
+if (cd "$work/lx" && WORK_DIR=app bash -euo pipefail "$work/collect.sh" >/dev/null 2>&1) && [[ "$(collected "$work/lx")" == "$base_out" ]]; then
+  ok "build-linux with no pacman bundle collects the three installers only"
+else
+  bad "build-linux without pacman collected '$(collected "$work/lx" 2>/dev/null)'"
+fi
 
 exit "$fail"

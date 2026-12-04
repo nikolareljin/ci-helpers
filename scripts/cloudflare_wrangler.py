@@ -78,6 +78,8 @@ PAGES_FLAGS: dict[str, re.Pattern | None] = {
 # assets (site, wasm_modules, text_blobs, data_blobs, base_dir, tsconfig,
 # alias, python_modules, rules: it can make any bundle file a module whose
 # source map comment wrangler follows), or belong to another lane (pages_build_output_dir).
+# Also left out, not reviewed for this list: oidc_tokens, realtimekit,
+# dependencies_instrumentation, k2, previews, vpc_networks.
 # Anything not listed, including a key a later wrangler adds, is refused.
 ALLOWED_KEYS = frozenset((
     "$schema", "name", "main", "account_id", "compatibility_date", "compatibility_flags",
@@ -86,7 +88,6 @@ ALLOWED_KEYS = frozenset((
     "agent_memory", "hyperdrive", "workflows", "secrets_store_secrets", "artifacts",
     "services", "analytics_engine_datasets", "ai", "images", "stream", "media",
     "version_metadata", "unsafe_hello_world", "flagship", "ratelimits", "worker_loaders",
-    "oidc_tokens", "realtimekit",
     "keep_vars", "addresses", "preserve_file_names",
     "workers_dev", "preview_urls", "route", "routes", "jsx_factory", "jsx_fragment",
     "migrations", "exports", "triggers", "build", "no_bundle", "minify",

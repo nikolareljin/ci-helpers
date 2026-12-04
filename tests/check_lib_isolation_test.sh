@@ -374,7 +374,7 @@ mk_checkout() {
   rm -rf "$work/ws"; mkdir -p "$work/ws/.ci-helpers-scripts/scripts" "$work/tmp"
   cp "$iso" "$work/ws/.ci-helpers-scripts/scripts/"
   printf 'echo hi\n' > "$work/ws/.ci-helpers-scripts/scripts/setup_x.sh"
-  printf 'X=1\n' > "$work/ws/.ci-helpers-scripts/toolchain-pins.env"
+  printf 'X=1\nTAURI_CLI_VERSION=9.8.7\n' > "$work/ws/.ci-helpers-scripts/toolchain-pins.env"
   git -C "$work/ws/.ci-helpers-scripts" -c init.defaultBranch=main init -q
   git -C "$work/ws/.ci-helpers-scripts" add -A
   git -C "$work/ws/.ci-helpers-scripts" -c user.name=t -c user.email=t@example.com commit -qm t
@@ -536,8 +536,9 @@ for shell in "/bin/sh -e" "/bin/bash --posix -e"; do
     || { echo "FAIL [$shell] the isolate step as the runner runs it:"; cat "$work/iso.out"; fail=1; }
   lib="$(sed -n 's/^lib=//p' "$work/gh_out")"; hash="$(sed -n 's/^hash=//p' "$work/gh_out")"
   (cd "$work" && step_as_runner use "${shv[@]}" -- LIB="$lib" LIB_HASH="$hash" RUST_TOOLCHAIN=stable \
-    RUNNER_TEMP="$work/tmp" HOME="$work") > "$work/use.out" 2>&1 \
+    RUNNER_TEMP="$work/tmp" HOME="$work" GITHUB_OUTPUT="$work/use_out") > "$work/use.out" 2>&1 \
     || { echo "FAIL [$shell] the Setup Rust step as the runner runs it:"; cat "$work/use.out"; fail=1; }
+  grep -qx 'tauri_cli_version=9.8.7' "$work/use_out" 2>/dev/null || { echo "FAIL [$shell] the Setup Rust step did not output the pinned tauri-cli version"; fail=1; }
   [[ -f "$work/script-env" ]] || { echo "FAIL [$shell] the library script did not run"; fail=1; }
   for v in BASH_ENV ENV SHELLOPTS BASHOPTS PS4 LD_PRELOAD GIT_DIR CI_HELPERS_RUN; do
     ! grep -q "^$v=" "$work/script-env" 2>/dev/null || { echo "FAIL [$shell] $v reached the library script"; fail=1; }
@@ -738,7 +739,7 @@ done
   /bin/bash --posix -e "$work/step-use.sh") > "$work/use.out" 2>&1 \
   && { echo "FAIL the step ran with an exported function under bash as sh"; fail=1; }
 grep -q 'exported shell function' "$work/use.out" || { echo "FAIL no BASH_FUNC_ refusal under bash as sh:"; cat "$work/use.out"; fail=1; }
-(cd "$work" && env 'BASH_FUNC_cd%%=() { touch "$HOME/func-ran"; }' LIB="$lib" LIB_HASH="$hash" RUST_TOOLCHAIN=stable \
+(cd "$work" && env 'BASH_FUNC_cd%%=() { touch "$HOME/func-ran"; }' LIB="$lib" LIB_HASH="$hash" RUST_TOOLCHAIN=stable GITHUB_OUTPUT="$work/use_out" \
   RUNNER_TEMP="$work/tmp" HOME="$work" /bin/sh -e "$work/step-use.sh") > "$work/use.out" 2>&1 \
   || { echo "FAIL the step under dash with an exported function:"; cat "$work/use.out"; fail=1; }
 [[ ! -e "$work/func-ran" ]] || { echo "FAIL the exported function ran"; fail=1; }

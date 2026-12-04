@@ -76,6 +76,15 @@ reset
 check "new installer is uploaded" 0
 cmp -s "$work/state/own/app/app.deb" "$work/run/tauri-linux-artifacts/app.deb" || { echo "FAIL not uploaded"; fail=1; }
 
+# The pacman bundle sits in a directory of the artifact; only files at the
+# top of an artifact are release assets.
+reset
+mkdir -p "$work/run/tauri-linux-artifacts/pacman"
+echo k > "$work/run/tauri-linux-artifacts/pacman/PKGBUILD"; echo p > "$work/run/tauri-linux-artifacts/pacman/app_1.0.0_x86_64.tar.gz"
+check "an artifact with a pacman directory uploads" 0
+[ "$(ls "$work/state/own/app" | tr '\n' ' ')" = "app.deb " ] || { echo "FAIL the release got: $(ls "$work/state/own/app" | tr '\n' ' ')"; fail=1; }
+reset
+
 cp "$work/run/tauri-linux-artifacts/app.deb" "$work/state/own/app/"
 : > "$work/state/calls"
 check "same sha256 passes" 0

@@ -364,6 +364,11 @@ jobs:
           . "$run_lib/scripts/lib_path.sh"
           export TOOLCHAIN_PINS="$run_lib/toolchain-pins.env"
           /bin/bash "$run_lib/scripts/setup_rust.sh"
+          # The tauri-cli this job builds with: the signer's pin, so one release
+          # is built and signed by one version.
+          tauri_cli="$(/usr/bin/awk -F= '$1 == "TAURI_CLI_VERSION" { print $2; exit }' "$TOOLCHAIN_PINS")"
+          [[ "$tauri_cli" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::TAURI_CLI_VERSION in toolchain-pins.env is '$tauri_cli', not X.Y.Z."; exit 1; }
+          echo "tauri_cli_version=$tauri_cli" >> "$GITHUB_OUTPUT"
           CI_HELPERS_RUN
           )"
 
@@ -410,11 +415,16 @@ jobs:
           set -euo pipefail
           bash -c "$BUILD_CMD"
 
+      # The version pinned in the library's toolchain-pins.env, with the
+      # lockfile it was published with. It needs Rust 1.92 or later.
       - name: Install Tauri CLI
         shell: bash
+        env:
+          TAURI_CLI_VERSION: ${{ steps.rust.outputs.tauri_cli_version }}
         run: |
           set -euo pipefail
-          cargo install tauri-cli --version '^2.0' --locked
+          [[ "$TAURI_CLI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::no pinned tauri-cli version from the Setup Rust step."; exit 1; }
+          cargo install tauri-cli --version "=$TAURI_CLI_VERSION" --locked
 
       # The .app only: the DMG and the updater bundle are made in sign-macos,
       # from the signed app. --config turns off the bundler's own signing and
@@ -1656,6 +1666,11 @@ jobs:
           . "$run_lib/scripts/lib_path.sh"
           export TOOLCHAIN_PINS="$run_lib/toolchain-pins.env"
           /bin/bash "$run_lib/scripts/setup_rust.sh"
+          # The tauri-cli this job builds with: the signer's pin, so one release
+          # is built and signed by one version.
+          tauri_cli="$(/usr/bin/awk -F= '$1 == "TAURI_CLI_VERSION" { print $2; exit }' "$TOOLCHAIN_PINS")"
+          [[ "$tauri_cli" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::TAURI_CLI_VERSION in toolchain-pins.env is '$tauri_cli', not X.Y.Z."; exit 1; }
+          echo "tauri_cli_version=$tauri_cli" >> "$GITHUB_OUTPUT"
           CI_HELPERS_RUN
           )"
 
@@ -1693,10 +1708,15 @@ jobs:
           set -euo pipefail
           bash -c "$BUILD_CMD"
 
+      # The version pinned in the library's toolchain-pins.env, with the
+      # lockfile it was published with. It needs Rust 1.92 or later.
       - name: Install Tauri CLI
+        env:
+          TAURI_CLI_VERSION: ${{ steps.rust.outputs.tauri_cli_version }}
         run: |
           set -euo pipefail
-          cargo install tauri-cli --version '^2.0' --locked
+          [[ "$TAURI_CLI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::no pinned tauri-cli version from the Setup Rust step."; exit 1; }
+          cargo install tauri-cli --version "=$TAURI_CLI_VERSION" --locked
 
       # Unsigned installers only: --config turns off the bundler's own
       # signing and updater signing, whatever tauri.conf.json says.
@@ -2954,6 +2974,11 @@ jobs:
           . "$run_lib/scripts/lib_path.sh"
           export TOOLCHAIN_PINS="$run_lib/toolchain-pins.env"
           /bin/bash "$run_lib/scripts/setup_rust.sh"
+          # The tauri-cli this job builds with: the signer's pin, so one release
+          # is built and signed by one version.
+          tauri_cli="$(/usr/bin/awk -F= '$1 == "TAURI_CLI_VERSION" { print $2; exit }' "$TOOLCHAIN_PINS")"
+          [[ "$tauri_cli" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::TAURI_CLI_VERSION in toolchain-pins.env is '$tauri_cli', not X.Y.Z."; exit 1; }
+          echo "tauri_cli_version=$tauri_cli" >> "$GITHUB_OUTPUT"
           CI_HELPERS_RUN
           )"
 
@@ -2993,11 +3018,16 @@ jobs:
           set -euo pipefail
           bash -c "$BUILD_CMD"
 
+      # The version pinned in the library's toolchain-pins.env, with the
+      # lockfile it was published with. It needs Rust 1.92 or later.
       - name: Install Tauri CLI
         shell: bash
+        env:
+          TAURI_CLI_VERSION: ${{ steps.rust.outputs.tauri_cli_version }}
         run: |
           set -euo pipefail
-          cargo install tauri-cli --version '^2.0' --locked
+          [[ "$TAURI_CLI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::no pinned tauri-cli version from the Setup Rust step."; exit 1; }
+          cargo install tauri-cli --version "=$TAURI_CLI_VERSION" --locked
 
       - name: Build Tauri app (Linux)
         shell: bash
@@ -3024,10 +3054,18 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p out
-          find "${WORK_DIR}/src-tauri/target/release/bundle" \
+          bundle="${WORK_DIR}/src-tauri/target/release/bundle"
+          find "$bundle" \
             -type f \( -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' \) \
             -exec cp {} out/ \;
-          ls -la out/
+          # tauri-cli 2.13.0 adds the pacman target to `all`: an archive with
+          # its PKGBUILD and .SRCINFO beside it, which name the archive by
+          # file name. They stay together in out/pacman/.
+          if [[ -d "$bundle/pacman" ]]; then
+            mkdir -p out/pacman
+            find "$bundle/pacman" -maxdepth 1 -type f -exec cp {} out/pacman/ \;
+          fi
+          ls -laR out/
 
       - name: Reserve trusted publication action directory
         id: ci_publication_prepare
