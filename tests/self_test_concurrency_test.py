@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""The self-test and own pull request check workflows cancel a superseded pull request run, and only that.
+"""Own pull request workflows cancel a superseded pull request run, and only that.
+
+Covers the self-test workflows and the repository's own pull request checks.
 
 Fails when one of these workflows has no concurrency block, keys its group on
 something shared by two pull requests or by a push run, or cancels outside
