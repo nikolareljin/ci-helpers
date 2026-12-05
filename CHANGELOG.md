@@ -1,5 +1,9 @@
 ## Unreleased
 
+### Changed
+
+- **Self-test workflows cancel superseded pull request runs**: `self-test.yml`, `self-test-compiled.yml` and `self-test-web.yml` get a concurrency group keyed on the pull request number, cancelling only on `pull_request`; push and dispatch runs key on `run_id`, so `main` is always checked. Test: `tests/self_test_concurrency_test.py`, run by `workflow-yaml-check.yml`.
+
 ## 2026-12-04 — v1.0.10
 
 ### Changed

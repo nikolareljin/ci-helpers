@@ -18,6 +18,13 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels that pull request's older run. Push and
+# dispatch runs key on run_id, so a run on main is never cancelled. The prefix
+# keeps this clear of the called presets' own `ci-helpers-*` groups.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   engine-inputs-gate-refuses-a-dropped-forward:
     runs-on: ubuntu-latest

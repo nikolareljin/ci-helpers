@@ -98,6 +98,10 @@ jobs:
         shell: bash
         run: python3 scripts/check_engine_inputs.py
 
+      - name: Self-test workflows cancel only superseded pull request runs
+        shell: bash
+        run: python3 tests/self_test_concurrency_test.py
+
       # The CHANGELOG is the release body. Two `## Unreleased` sections, or one
       # buried below a release, drop entries from the notes without failing
       # anything -- see scripts/check_changelog_structure.py.
