@@ -79,7 +79,7 @@ expect "section for a removed action" "documents \`data-safety-scan\`, which is 
 fresh; edit docs/actions.md "\`skip_dirs\`" "\`skip-dirs\`"
 expect "undocumented action input" "action trivy-scan: input \`skip_dirs\` is not documented"
 
-fresh; edit README.md "80 reusable workflows" "79 reusable workflows"
+fresh; edit README.md "81 reusable workflows" "79 reusable workflows"
 expect "README count drift" "README.md says 79 reusable workflows"
 
 fresh; edit docs/assets/hero.svg "28 stack presets" "22 stack presets"
