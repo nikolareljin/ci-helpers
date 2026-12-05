@@ -23,6 +23,13 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels that pull request's older run. Push and
+# dispatch runs key on run_id, so a run on main is never cancelled. The prefix
+# keeps this clear of the called presets' own `ci-helpers-*` groups.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # Overrides lint_command only. If installation still lived in that default,
   # the dependency would be missing and the import in the fixture would fail.
