@@ -1,0 +1,13 @@
+# Push to release branches without pull_request: not a duplicate.
+name: release
+on:
+  push:
+    branches: ["release/*"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo ok

@@ -2651,9 +2651,19 @@ jobs:
           [[ -n "$BUILDX_NAME" ]] && bash scripts/setup_buildx.sh --remove
           docker rm -f self-test-registry > /dev/null 2>&1 || true
 
+  # A correct caller passes, with a missing concurrency group made an error.
+  # tests/check_caller_workflows_test.sh covers the callers it must refuse.
+  workflow-lint-passes-a-correct-caller:
+    uses: ./.github/workflows/workflow-lint.yml
+    with:
+      workflows_path: tests/fixtures/workflow-lint/good
+      default_branch: main
+      concurrency: error
+
   assert-ran:
     needs:
       - release-tag-gate-defaults-can-pass
+      - workflow-lint-passes-a-correct-caller
       - release-tag-gate-decides-correctly
       - docker-defaults-can-pass
       - docker-scan-defaults-can-pass

@@ -1,0 +1,17 @@
+# Runs twice per push on a release branch with an open pull request.
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main, "release/*"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo ok

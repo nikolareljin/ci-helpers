@@ -722,6 +722,47 @@ jobs:
       severity: medium
 ```
 
+## workflow-lint.yml
+
+Workflow: `.github/workflows/workflow-lint.yml`
+
+Purpose: Lint the caller's own workflows. A reusable workflow cannot see the
+triggers of the workflow that calls it, so this runs in the caller's repository.
+
+Inputs:
+
+- `runner` (string, default `ubuntu-latest`) - Linux only: actionlint runs in Docker
+- `workflows_path` (string, default `.github/workflows`) - directory of workflow files, relative to the repository
+- `default_branch` (string, default `""`) - the one branch a `push` trigger may name beside `pull_request`; empty means the repository's default branch
+- `concurrency` (string, default `warn`) - `warn` or `error` for a `pull_request` workflow with no concurrency group
+
+Checks:
+
+- actionlint, pinned by image digest (`ACTIONLINT_IMAGE` in `toolchain-pins.env`), shellcheck at warning and above.
+- Error: a workflow on `pull_request` that also runs on `push` to any branch other than `default_branch` (a branch list, no branch filter, or `branches-ignore`). A push to a pull request branch starts it twice. A push limited to `tags` passes.
+- Warning, or error with `concurrency: error`: a workflow on `pull_request` with no workflow-level `concurrency` and a job without one.
+
+The trigger checks are `scripts/check_caller_workflows.py`; run it locally with
+`python3 scripts/check_caller_workflows.py [--default-branch main] [--concurrency error] .github/workflows`.
+
+Example:
+
+```yaml
+name: workflow-lint
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  lint:
+    uses: nikolareljin/ci-helpers/.github/workflows/workflow-lint.yml@production
+```
+
 ## gitleaks-new-findings.yml
 
 Workflow: `.github/workflows/gitleaks-new-findings.yml`

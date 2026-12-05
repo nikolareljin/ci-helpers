@@ -1,5 +1,9 @@
 ## Unreleased
 
+### Added
+
+- **`workflow-lint.yml`**: a reusable workflow that lints the caller's own workflows. It runs actionlint (image pinned by digest as `ACTIONLINT_IMAGE` in `toolchain-pins.env`, now also read by `workflow-yaml-check.yml`), fails a workflow on `pull_request` that also runs on `push` to a non-default branch, and warns on a `pull_request` workflow with no concurrency group (`concurrency: error` fails it). Checks: `scripts/check_caller_workflows.py`. Tests: `tests/check_caller_workflows_test.sh` and a self-test leg on `tests/fixtures/workflow-lint/good`.
+
 ## 2026-12-04 — v1.0.10
 
 ### Changed
