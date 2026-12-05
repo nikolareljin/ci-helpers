@@ -23,6 +23,12 @@ on:
 permissions:
   contents: read
 
+# Cancel a superseded pull request run only. Push runs key on run_id, so a run
+# on main is never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   vendor:
     name: vendored script-helpers

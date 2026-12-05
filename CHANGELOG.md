@@ -7,6 +7,7 @@
 ### Changed
 
 - **Self-test workflows cancel superseded pull request runs**: `self-test.yml`, `self-test-compiled.yml` and `self-test-web.yml` get a concurrency group keyed on the pull request number, cancelling only on `pull_request`; push and dispatch runs key on `run_id`, so `main` is always checked. Test: `tests/self_test_concurrency_test.py`, run by `workflow-yaml-check.yml`.
+- **Own pull request checks cancel superseded runs**: `docs-site-pr.yml`, `gitleaks-check.yml`, `vendor-check.yml` and `workflow-yaml-check.yml` get the same concurrency group; none is a reusable workflow and push runs on `main` key on `run_id`. `workflow-yaml-check.yml` now runs `scripts/check_caller_workflows.py --concurrency error` on `.github/workflows`. Test: `tests/self_test_concurrency_test.py` covers the four files and refuses a reusable workflow in its list.
 
 ## 2026-12-04 — v1.0.10
 
