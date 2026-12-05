@@ -1,0 +1,17 @@
+# Concurrency on every job instead of the workflow; push on tags only.
+name: per-job
+"on":
+  pull_request:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: a-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - run: echo ok

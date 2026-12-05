@@ -1,0 +1,184 @@
+name: workflow-lint
+#
+# Lints the caller's own workflows: actionlint, then the trigger checks of
+# scripts/check_caller_workflows.py. A reusable workflow cannot see the
+# triggers of the workflow that calls it, so a caller that runs every job twice
+# per push (pull_request plus push to a release branch) passes every preset.
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        default: ubuntu-latest
+      workflows_path:
+        description: Directory of workflow files to lint, relative to the repository root
+        type: string
+        default: .github/workflows
+      default_branch:
+        description: Branch a push trigger may name beside pull_request; empty means the repository's default branch
+        type: string
+        default: ""
+      concurrency:
+        description: "A pull_request workflow with no concurrency group: warn or error"
+        type: string
+        default: warn
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 10
+    steps:
+      # The caller's repository goes under `repo/`, beside the library checkout.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+          path: repo
+
+      # The checker and the actionlint pin, at the commit of this workflow file,
+      # copied out of the workspace and verified before anything runs from it.
+      - name: Check out ci-helpers scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-helpers-scripts
+          sparse-checkout: |
+            scripts
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Isolate ci-helpers scripts
+        id: ci_lib
+        shell: sh
+        env:
+          WF_SHA: ${{ job.workflow_sha }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 WF_SHA="$WF_SHA" RUNNER_TEMP="$RUNNER_TEMP" GITHUB_OUTPUT="$GITHUB_OUTPUT" /bin/bash --noprofile --norc .ci-helpers-scripts/scripts/lib_isolate.sh
+
+      # actionlint by image digest (ACTIONLINT_IMAGE in toolchain-pins.env),
+      # shellcheck at warning and above; then the trigger checks.
+      - name: Lint workflows
+        shell: sh
+        env:
+          LIB: ${{ steps.ci_lib.outputs.lib }}
+          LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
+          WORKFLOWS_PATH: ${{ inputs.workflows_path }}
+          DEFAULT_BRANCH: ${{ inputs.default_branch || github.event.repository.default_branch }}
+          CONCURRENCY: ${{ inputs.concurrency }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 STEP_PATH="$PATH" LIB="$LIB" LIB_HASH="$LIB_HASH" WORKFLOWS_PATH="$WORKFLOWS_PATH" DEFAULT_BRANCH="$DEFAULT_BRANCH" CONCURRENCY="$CONCURRENCY" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
+            /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
+          [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
+          [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
+          run_lib="$(/usr/bin/mktemp -d "$LIB.run.XXXXXX")"
+          trap '/bin/chmod -R u+w "$run_lib"; /bin/rm -rf -- "$run_lib"' EXIT
+          /bin/cp -RP "$LIB/." "$run_lib/"
+          [[ -z "$(cd "$run_lib" && /usr/bin/find . ! -type f ! -type d -print)" ]] || { echo "::error::the library copy holds something other than files and directories."; exit 1; }
+          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
+          now="$(cd "$run_lib" && export LC_ALL=C && { /usr/bin/find . -type d -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 /usr/bin/printf 'd %s\n'; /usr/bin/find . -type f -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 "${h[@]}"; } | "${h[@]}" | /usr/bin/cut -d' ' -f1)"
+          [[ "$now" == "$LIB_HASH" ]] || { echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }
+          . "$run_lib/scripts/lib_path.sh"
+          case "$WORKFLOWS_PATH" in
+            /*|..|../*|*/..|*/../*) echo "::error::workflows_path '$WORKFLOWS_PATH' must be a path inside the repository"; exit 1 ;;
+          esac
+          case "$CONCURRENCY" in
+            warn|error) ;;
+            *) echo "::error::concurrency is '$CONCURRENCY'; use warn or error"; exit 1 ;;
+          esac
+          repo="$GITHUB_WORKSPACE/repo"
+          [[ -d "$repo/$WORKFLOWS_PATH" ]] || { echo "::error::workflows_path '$WORKFLOWS_PATH' is not a directory"; exit 1; }
+          image="$(/usr/bin/awk -F= '$1 == "ACTIONLINT_IMAGE" { print $2; exit }' "$run_lib/toolchain-pins.env")"
+          [[ "$image" == *@sha256:* ]] || { echo "::error::ACTIONLINT_IMAGE is not pinned by digest"; exit 1; }
+          files=()
+          while IFS= read -r -d '' f; do files+=("${f#"$repo"/}"); done \
+            < <(/usr/bin/find "$repo/$WORKFLOWS_PATH" -maxdepth 1 -type f \( -name '*.yml' -o -name '*.yaml' \) -print0 | /usr/bin/sort -z)
+          [[ ${#files[@]} -gt 0 ]] || { echo "::error::no workflow files in '$WORKFLOWS_PATH'"; exit 1; }
+          rc=0
+          /usr/bin/docker run --rm -v "$repo":/repo -w /repo \
+            -e SHELLCHECK_OPTS="-S warning" \
+            "$image" -color=false "${files[@]}" || rc=1
+          # From the repository root, so annotations name repository paths.
+          (cd "$repo" && /usr/bin/python3 -I "$run_lib/scripts/check_caller_workflows.py" \
+            --default-branch "${DEFAULT_BRANCH:-main}" \
+            --concurrency "$CONCURRENCY" \
+            "$WORKFLOWS_PATH") || rc=1
+          exit "$rc"
+          CI_HELPERS_RUN
+          )"
+
+      # The copy is read-only; a self-hosted runner clears its _temp between
+      # jobs and needs it writable again.
+      - name: Release ci-helpers library copy
+        if: ${{ always() }}
+        shell: sh
+        env:
+          LIB_0: ${{ steps.ci_lib.outputs.lib }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          if [ -n "$LIB_0" ] && [ -d "$LIB_0" ]; then /bin/chmod -R u+w "$LIB_0"; /bin/rm -rf -- "$LIB_0"; fi

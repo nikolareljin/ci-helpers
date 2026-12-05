@@ -1,5 +1,9 @@
 ## Unreleased
 
+### Added
+
+- **`workflow-lint.yml`**: a reusable workflow that lints the caller's own workflows. It runs actionlint (image pinned by digest as `ACTIONLINT_IMAGE` in `toolchain-pins.env`, now also read by `workflow-yaml-check.yml`), fails a workflow on `pull_request` that also runs on `push` to a non-default branch, and warns on a `pull_request` workflow with no concurrency group (`concurrency: error` fails it). Checks: `scripts/check_caller_workflows.py`. Tests: `tests/check_caller_workflows_test.sh` and a self-test leg on `tests/fixtures/workflow-lint/good`.
+
 ### Changed
 
 - **Self-test workflows cancel superseded pull request runs**: `self-test.yml`, `self-test-compiled.yml` and `self-test-web.yml` get a concurrency group keyed on the pull request number, cancelling only on `pull_request`; push and dispatch runs key on `run_id`, so `main` is always checked. Test: `tests/self_test_concurrency_test.py`, run by `workflow-yaml-check.yml`.

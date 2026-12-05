@@ -98,6 +98,10 @@ jobs:
         shell: bash
         run: python3 scripts/check_engine_inputs.py
 
+      - name: workflow-lint passes a correct caller and refuses duplicate triggers
+        shell: bash
+        run: bash tests/check_caller_workflows_test.sh
+
       - name: Self-test workflows cancel only superseded pull request runs
         shell: bash
         run: python3 tests/self_test_concurrency_test.py
@@ -520,11 +524,14 @@ jobs:
       - name: Lint workflows
         # shellcheck at warning and above: an error or a warning in a run:
         # block is a bug, a style note is a review comment. The gate blocks
-        # on the former only.
+        # on the former only. The image is ACTIONLINT_IMAGE in toolchain-pins.env.
         run: |
+          set -euo pipefail
+          image="$(awk -F= '$1 == "ACTIONLINT_IMAGE" { print $2; exit }' toolchain-pins.env)"
+          [[ "$image" == *@sha256:* ]] || { echo "::error::ACTIONLINT_IMAGE is not pinned by digest"; exit 1; }
           docker run --rm -v "$PWD":/repo -w /repo \
             -e SHELLCHECK_OPTS="-S warning" \
-            rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 \
+            "$image" \
             -color=false
 
   # The same scripts under the bash a macOS runner really starts.

@@ -1,4 +1,4 @@
-![ci-helpers - shared GitHub Actions workflows for CI/CD. 80 reusable workflows, 28 stack presets, 14 actions.](docs/assets/hero.svg)
+![ci-helpers - shared GitHub Actions workflows for CI/CD. 81 reusable workflows, 28 stack presets, 14 actions.](docs/assets/hero.svg)
 
 [![Latest Release](https://img.shields.io/github/v/release/nikolareljin/ci-helpers?style=flat-square&logo=github&color=2ea44f&label=release)](https://github.com/nikolareljin/ci-helpers/releases/latest)
 [![License](https://img.shields.io/github/license/nikolareljin/ci-helpers?style=flat-square)](LICENSE)
@@ -101,6 +101,7 @@ jobs:
 - `.github/workflows/trivy-scan.yml`: reusable Trivy scan workflow
 - `.github/workflows/gitleaks-scan.yml`: reusable Gitleaks scan workflow
 - `.github/workflows/foxguard-scan.yml`: reusable Foxguard static-analysis workflow
+- `.github/workflows/workflow-lint.yml`: actionlint plus duplicate-trigger and concurrency checks for the caller's own workflows
 - `.github/workflows/gitleaks-new-findings.yml`: fail only on secrets the commits under review add
 - `.github/workflows/foxguard-new-findings.yml`: fail only on Foxguard findings the review adds
 - `.github/workflows/scan-new-findings.yml`: both of the above as parallel jobs; `tools` picks one or both
