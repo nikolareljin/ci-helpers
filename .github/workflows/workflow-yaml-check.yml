@@ -98,13 +98,13 @@ jobs:
         shell: bash
         run: python3 scripts/check_engine_inputs.py
 
-      # The CHANGELOG is the release body. Two `## Unreleased` sections, or one
-      # buried below a release, drop entries from the notes without failing
-      # anything -- see scripts/check_changelog_structure.py.
       - name: workflow-lint passes a correct caller and refuses duplicate triggers
         shell: bash
         run: bash tests/check_caller_workflows_test.sh
 
+      # The CHANGELOG is the release body. Two `## Unreleased` sections, or one
+      # buried below a release, drop entries from the notes without failing
+      # anything -- see scripts/check_changelog_structure.py.
       - name: CHANGELOG structure
         shell: bash
         run: python3 scripts/check_changelog_structure.py
