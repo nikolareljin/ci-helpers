@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""The self-test workflows cancel a superseded pull request run, and only that.
+"""The self-test and own pull request check workflows cancel a superseded pull request run, and only that.
 
-Fails when a self-test workflow has no concurrency block, keys its group on
+Fails when one of these workflows has no concurrency block, keys its group on
 something shared by two pull requests or by a push run, or cancels outside
 pull_request.
 """
@@ -11,7 +11,15 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-FILES = ["self-test.yml", "self-test-compiled.yml", "self-test-web.yml"]
+FILES = [
+    "self-test.yml",
+    "self-test-compiled.yml",
+    "self-test-web.yml",
+    "docs-site-pr.yml",
+    "gitleaks-check.yml",
+    "vendor-check.yml",
+    "workflow-yaml-check.yml",
+]
 GROUP = (
     "${{ github.workflow }}-${{ github.event_name == 'pull_request' "
     "&& github.event.pull_request.number || github.run_id }}"
@@ -29,6 +37,10 @@ def check(path: Path) -> list[str]:
         errors.append(f"{path.name}: group is {conc.get('group')!r}, want {GROUP!r}")
     if conc.get("cancel-in-progress") != CANCEL:
         errors.append(f"{path.name}: cancel-in-progress is {conc.get('cancel-in-progress')!r}, want {CANCEL!r}")
+    # A reusable workflow's github.workflow is the caller's name, so a
+    # workflow-level group here would share and cancel the caller's runs.
+    if "workflow_call" in (doc.get("on", doc.get(True)) or {}):
+        errors.append(f"{path.name}: is a reusable workflow; use job-level concurrency")
     # PyYAML reads the bare key `on` as True.
     triggers = doc.get("on", doc.get(True)) or {}
     push = triggers.get("push") or {}
@@ -44,7 +56,7 @@ def main() -> int:
     for e in errors:
         print(f"FAIL: {e}")
     if not errors:
-        print(f"ok: {len(FILES)} self-test workflows cancel only superseded pull request runs")
+        print(f"ok: {len(FILES)} workflows cancel only superseded pull request runs")
     return 1 if errors else 0
 
 
