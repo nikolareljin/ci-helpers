@@ -2,6 +2,8 @@
 
 ### Added
 
+- **`wp-build.yml` `verify_dist`** (boolean, default `false`): checks the built payload with script-helpers' `ci_wp_verify_dist.sh` (forbidden entries, dotfiles, symlinks, strays, required files, Version vs Stable tag, size with a hard stop at `dist_max_size_kb`, `.pot` strings, secrets) and uploads the manifest with the zip. Inputs pass through as `dist_*`; `dist_rule_levels` becomes `WP_GUARDS_RULE_LEVELS`. Test: `tests/wp_verify_dist_test.sh`.
+- **`wp-dist-guard.yml`**: a reusable workflow for pull requests that calls `wp-build.yml` with `zip` and `verify_dist` on and uploads the zip and its manifest.
 - **`workflow-lint.yml`**: a reusable workflow that lints the caller's own workflows. It runs actionlint (image pinned by digest as `ACTIONLINT_IMAGE` in `toolchain-pins.env`, now also read by `workflow-yaml-check.yml`), fails a workflow on `pull_request` that also runs on `push` to a non-default branch, and warns on a `pull_request` workflow with no concurrency group (`concurrency: error` fails it). Checks: `scripts/check_caller_workflows.py`. Tests: `tests/check_caller_workflows_test.sh` and a self-test leg on `tests/fixtures/workflow-lint/good`.
 
 ### Changed
