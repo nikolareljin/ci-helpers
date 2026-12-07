@@ -1,11 +1,12 @@
 # SCRIPT: setup-hooks.ps1
 # DESCRIPTION: Run the Bash hook setup command through Git Bash from PowerShell.
-# USAGE: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\setup-hooks.ps1 [setup-hooks options]
+# USAGE: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\setup-hooks.ps1 [setup-hooks options | --print-bash]
 # PARAMETERS: Arguments are passed unchanged to scripts/setup-hooks.sh.
+#   --print-bash  Print the bash this script would run (Git Bash on Windows) and exit; nothing else runs.
 # EXIT_CODES:
-#   0  The Bash setup command completed successfully.
+#   0  The Bash setup command completed successfully, or --print-bash printed the path.
 #   *  Any other code is scripts/setup-hooks.sh's own, passed through unchanged.
-#   2  Also returned when Git Bash was not found on Windows.
+#   2  Also returned when Git Bash was not found on Windows, or --print-bash came with other arguments.
 # EXAMPLE: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\setup-hooks.ps1 --doctor
 # ----------------------------------------------------
 <#
@@ -19,10 +20,14 @@
   folders) and hands over. Without Git Bash it stops with exit 2 and says what
   to install.
 
+  --print-bash prints that bash path and exits 0, so a tool that runs
+  setup-hooks.sh itself uses the same lookup instead of a copy of it.
+
 .EXAMPLE
   git config --global script-helpers.owners <user-or-org>
   pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\setup-hooks.ps1 --all
   pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\setup-hooks.ps1 --doctor
+  pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\setup-hooks.ps1 --print-bash
 #>
 $ErrorActionPreference = 'Stop'
 
@@ -55,6 +60,11 @@ function Find-GitBash {
     return $null
 }
 
+$printBash = ($args -contains '--print-bash')
+if ($printBash -and $args.Count -ne 1) {
+    Write-Host '[setup-hooks] ERROR: --print-bash takes no other arguments.' -ForegroundColor Red
+    exit 2
+}
 $onWindows = ($env:OS -eq 'Windows_NT')
 $script = Join-Path $PSScriptRoot 'setup-hooks.sh'
 if ($onWindows) {
@@ -68,6 +78,15 @@ if ($onWindows) {
     $script = $script -replace '\\', '/'
 } else {
     $bash = 'bash'
+    if ($printBash) {
+        $cmd = Get-Command bash -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $cmd) { Write-Host '[setup-hooks] ERROR: bash was not found on PATH.' -ForegroundColor Red; exit 2 }
+        $bash = $cmd.Source
+    }
+}
+if ($printBash) {
+    Write-Output $bash
+    exit 0
 }
 & $bash $script @args
 exit $LASTEXITCODE

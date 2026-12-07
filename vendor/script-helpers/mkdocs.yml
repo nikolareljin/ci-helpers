@@ -201,6 +201,7 @@ nav:
           - foxguard: modules/foxguard.md
           - gitleaks: modules/gitleaks.md
           - scanner: modules/scanner.md
+          - guards: modules/guards.md
       - Media and services:
           - svg: modules/svg.md
           - webshot: modules/webshot.md

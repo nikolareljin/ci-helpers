@@ -66,6 +66,11 @@
 # With --db-image the database runs in Docker and is removed on exit, which is
 # what makes this usable locally. In CI the database usually already exists, so
 # the default starts nothing.
+#
+# The plugin is untrusted input, and so is a checkout no pin vouches for. What
+# the test command, git and cp print goes through guards_run_untrusted
+# (lib/guards.sh), live and on stderr, and a tag name from upstream through
+# guards_clean_e, so none of it runs as a GitHub workflow command.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -73,7 +78,7 @@ SCRIPT_HELPERS_DIR="${SCRIPT_HELPERS_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 
 # shellcheck source=/dev/null
 source "${SCRIPT_HELPERS_DIR}/helpers.sh"
-shlib_import logging help docker ci_stack fetch trap_stack
+shlib_import logging help docker ci_stack fetch trap_stack guards
 
 usage() { show_help "${BASH_SOURCE[0]}"; }
 
@@ -313,7 +318,8 @@ else
       log_info "'${wp_version}' is ${wp_tag}, the newest tag pinned in ${wp_pins}."
     elif [[ "$allow_unpinned_wp" == "true" ]]; then
       wp_tag="$(resolve_wp_tag "$wp_version")"
-      log_warn "'${wp_version}' matches no pinned tag; ${wp_tag} comes from upstream (--allow-unpinned-wp true)."
+      # Cleaned: this is the answer of an API, printed before it is checked.
+      log_warn "'${wp_version}' matches no pinned tag; $(guards_clean_e "$wp_tag") comes from upstream (--allow-unpinned-wp true)."
     else
       log_error "'${wp_version}' matches no tag in ${wp_pins}, so nothing can be checked out and checked."
       log_error "Add the release there (tag<TAB>commit), name a full X.Y.Z with --wp-commit <sha>, or pass --allow-unpinned-wp true."
@@ -326,7 +332,7 @@ else
   # wordpress-develop release tags are X.Y.Z. Anything else, from the version
   # API or the tags API, is not handed to git as a ref name.
   if [[ ! "$wp_tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    log_error "'${wp_tag}' is not a release tag (X.Y.Z); refusing to clone it."
+    log_error "'$(guards_clean_e "$wp_tag")' is not a release tag (X.Y.Z); refusing to clone it."
     exit 1
   fi
   log_info "WordPress under test: ${wp_tag} (requested '${wp_version}')"
@@ -368,7 +374,7 @@ else
   # degrades to always-true there rather than to always-false.
   trap 'if [[ ${BASHPID-$$} == "$$" ]]; then rm -rf -- "$tmp"; cleanup; fi' EXIT
   root="${tmp}/wordpress-develop"
-  if ! git clone -q --depth 1 --branch "$wp_tag" -c advice.detachedHead=false \
+  if ! guards_run_untrusted git git clone -q --depth 1 --branch "$wp_tag" -c advice.detachedHead=false \
       https://github.com/WordPress/wordpress-develop.git "$root"; then
     log_error "Could not clone wordpress-develop at tag ${wp_tag}."
     exit 1
@@ -390,14 +396,14 @@ else
     exit 1
   fi
 
-  cp -R -- "${root}/tests/phpunit/." "${wp_tests_dir}/"
-  cp -R -- "${root}/src/." "${wp_core_dir}/"
+  guards_run_untrusted cp cp -R -- "${root}/tests/phpunit/." "${wp_tests_dir}/"
+  guards_run_untrusted cp cp -R -- "${root}/src/." "${wp_core_dir}/"
 
   # Written from the sample, so a constant added upstream is carried rather
   # than dropped. Values arrive as environment and are escaped for a PHP
   # single-quoted string: the sample writes them between single quotes, so a
   # password containing one ends the string early and the config stops parsing.
-  cp -- "${root}/wp-tests-config-sample.php" "${wp_tests_dir}/wp-tests-config.php"
+  guards_run_untrusted cp cp -- "${root}/wp-tests-config-sample.php" "${wp_tests_dir}/wp-tests-config.php"
   WP_CORE_DIR="$config_core_dir" \
   WP_DB_NAME="$db_name" \
   WP_DB_USER="$db_user" \
@@ -439,12 +445,14 @@ export WP_CORE_DIR="$wp_core_dir"
 export WP_TESTS_CONFIG_FILE_PATH="${wp_tests_dir}/wp-tests-config.php"
 export WP_MULTISITE="$multisite"
 
-log_info "Running: ${test_command}"
+# The tests print what the plugin makes them print. guards_run_untrusted shows
+# it live rather than after the run: a suite that hangs shows the last test it
+# reached. The exit code is the test command's.
+host_tests() { cd "$workdir"; eval "$test_command"; }   # runs in a subshell
+
+log_info "Running: $(guards_typed_e "$test_command")"
 if [[ -z "$php_image" ]]; then
-  (
-    cd "$workdir"
-    eval "$test_command"
-  )
+  guards_run_untrusted phpunit host_tests
 else
   abs_workdir="$(cd "$workdir" && pwd -P)"
   # As the invoking user, not root. PHPUnit writes .phpunit.cache into the
@@ -470,5 +478,5 @@ else
   [[ -n "$db_network" ]] && docker_args+=(--network "$db_network")
   # bash -c, not -lc: a login shell sources /etc/profile and replaces PATH with
   # a default built for a shell session. See ci_go.sh.
-  "${docker_args[@]}" "$php_image" bash -c "$test_command"
+  guards_run_untrusted phpunit "${docker_args[@]}" "$php_image" bash -c "$test_command"
 fi

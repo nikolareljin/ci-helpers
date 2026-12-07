@@ -56,7 +56,17 @@ SCRIPT_HELPERS_DIR="${SCRIPT_HELPERS_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 
 # shellcheck source=/dev/null
 source "$SCRIPT_HELPERS_DIR/helpers.sh"
-shlib_import help logging ci_defaults ci_stack
+shlib_import help logging ci_defaults ci_stack guards
+
+# step <prefix> <command> <runner...>; logs the command as typed and runs it
+# through guards_run_untrusted (lib/guards.sh): what pip and the project's
+# tests print goes to stderr with the prefix, and no line of it is a GitHub
+# workflow command.
+step() {
+  local prefix="$1" cmd="$2"; shift 2
+  log_info "$(guards_typed_e "$cmd")"
+  guards_run_untrusted "$prefix" "$@" "$cmd"
+}
 
 WORKDIR="."
 NO_INSTALL=false
@@ -260,8 +270,7 @@ if [[ "$USE_DOCKER" == "true" ]]; then
   for step in "${CMDS[@]}"; do
     FULL_CMD="${FULL_CMD:+$FULL_CMD && }$step"
   done
-  log_info "$FULL_CMD"
-  "${DOCKER_CMD[@]}" "$FULL_CMD"
+  step python "$FULL_CMD" "${DOCKER_CMD[@]}"
 else
   if ! command -v python >/dev/null 2>&1; then
     log_error "python is required on PATH."
@@ -270,33 +279,30 @@ else
   pushd "$WORKDIR" >/dev/null
   if [[ "$NO_INSTALL" == "false" ]]; then
     if [[ -n "$PIP_CMD" ]]; then
-      log_info "$PIP_CMD"
-      bash -lc "$PIP_CMD"
+      step pip "$PIP_CMD" bash -lc
     else
       log_info "python -m pip install --upgrade pip"
-      python -m pip install --upgrade pip
+      guards_run_untrusted pip python -m pip install --upgrade pip
       for req in ${REQ_FILES[@]+"${REQ_FILES[@]}"}; do
         install_cmd="python -m pip install -r \"$req\""
         if [[ -n "$CONSTRAINTS_FILE" ]]; then
           install_cmd+=" -c \"$CONSTRAINTS_FILE\""
         fi
-        log_info "$install_cmd"
-        bash -lc "$install_cmd"
+        step pip "$install_cmd" bash -lc
       done
       if [[ -n "$EXTRA_INSTALL" ]]; then
-        log_info "python -m pip install $EXTRA_INSTALL"
+        log_info "$(guards_typed_e "python -m pip install $EXTRA_INSTALL")"
         # shellcheck disable=SC2086 # Intentional: EXTRA_INSTALL contains space-separated package names.
-        python -m pip install $EXTRA_INSTALL
+        guards_run_untrusted pip python -m pip install $EXTRA_INSTALL
       fi
     fi
   fi
-  log_info "$TEST_CMD"
   # env, not an inline NAME=value prefix, so a value containing a space or a
   # quote is passed as one argument rather than re-parsed by the shell.
   if (( ${#EXTRA_ENV[@]} )); then
-    env "${EXTRA_ENV[@]}" bash -lc "$TEST_CMD"
+    step test "$TEST_CMD" env "${EXTRA_ENV[@]}" bash -lc
   else
-    bash -lc "$TEST_CMD"
+    step test "$TEST_CMD" bash -lc
   fi
   popd >/dev/null
 fi

@@ -29,7 +29,16 @@ SCRIPT_HELPERS_DIR="${SCRIPT_HELPERS_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 
 # shellcheck source=/dev/null
 source "$SCRIPT_HELPERS_DIR/helpers.sh"
-shlib_import help logging ci_defaults
+shlib_import help logging ci_defaults guards
+
+# step <prefix> <command> <runner...>; logs the command as typed and runs it
+# through guards_run_untrusted (lib/guards.sh): what the project's tools print
+# goes to stderr with the prefix, and no line of it is a GitHub workflow command.
+step() {
+  local prefix="$1" cmd="$2"; shift 2
+  log_info "$(guards_typed_e "$cmd")"
+  guards_run_untrusted "$prefix" "$@" "$cmd"
+}
 
 WORKDIR="."
 SKIP_ANALYZE=false
@@ -105,16 +114,13 @@ if [[ "$USE_DOCKER" == "true" ]]; then
   # Measured 2026-09-22 against ghcr.io/cirruslabs/flutter:3.38.8: the toolchain resolves under -c.
   DOCKER_CMD+=("$IMAGE" bash -c)
   if [[ "$SKIP_ANALYZE" == "false" ]]; then
-    log_info "flutter analyze"
-    "${DOCKER_CMD[@]}" "flutter analyze"
+    step analyze "flutter analyze" "${DOCKER_CMD[@]}"
   fi
   if [[ "$SKIP_TEST" == "false" ]]; then
-    log_info "flutter test"
-    "${DOCKER_CMD[@]}" "flutter test"
+    step test "flutter test" "${DOCKER_CMD[@]}"
   fi
   if [[ "$SKIP_BUILD" == "false" ]]; then
-    log_info "$BUILD_CMD"
-    "${DOCKER_CMD[@]}" "$BUILD_CMD"
+    step build "$BUILD_CMD" "${DOCKER_CMD[@]}"
   fi
 else
   if ! command -v flutter >/dev/null 2>&1; then
@@ -123,16 +129,13 @@ else
   fi
   pushd "$WORKDIR" >/dev/null
   if [[ "$SKIP_ANALYZE" == "false" ]]; then
-    log_info "flutter analyze"
-    flutter analyze
+    step analyze "flutter analyze" bash -c
   fi
   if [[ "$SKIP_TEST" == "false" ]]; then
-    log_info "flutter test"
-    flutter test
+    step test "flutter test" bash -c
   fi
   if [[ "$SKIP_BUILD" == "false" ]]; then
-    log_info "$BUILD_CMD"
-    bash -lc "$BUILD_CMD"
+    step build "$BUILD_CMD" bash -lc
   fi
   popd >/dev/null
 fi

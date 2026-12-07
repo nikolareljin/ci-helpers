@@ -52,6 +52,14 @@
 #   PLUGIN_CHECK_INSTALL_ATTEMPTS  Tries to install plugin-check, 1-99 (default: 3).
 #   PLUGIN_CHECK_RETRY_DELAY       Seconds before retry n is n x this, 0-999 (default: 5).
 # ----------------------------------------------------
+#
+# The plugin is untrusted input: its code runs in the lint, PHPCS and PHPUnit
+# commands and inside the WordPress that wp-cli talks to, and its file names
+# end up in the report. Everything those tools and docker compose print goes
+# through guards_run_untrusted (lib/guards.sh), live and on stderr, so no line
+# of it runs as a GitHub workflow command. That includes the verdict line of
+# the report, which is printed as 'plugin-check: ...'. The plugin-check and
+# meta-check JSON on stdout of wp is written to --out-dir as it is.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -59,7 +67,7 @@ SCRIPT_HELPERS_DIR="${SCRIPT_HELPERS_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 
 # shellcheck source=/dev/null
 source "${SCRIPT_HELPERS_DIR}/helpers.sh"
-shlib_import logging help docker
+shlib_import logging help docker guards
 
 usage() { show_help "${BASH_SOURCE[0]}"; }
 
@@ -208,7 +216,7 @@ cleanup_stack() {
 
   if [[ "$cleanup" == "true" ]]; then
     set +e
-    docker_compose -f "$compose_file" down -v --remove-orphans
+    guards_run_untrusted compose docker_compose -f "$compose_file" down -v --remove-orphans
   fi
 
   return "$exit_status"
@@ -224,13 +232,13 @@ trap '_cleanup_rc=$?; if [[ ${BASHPID-$$} == "$$" ]]; then cleanup_stack "$_clea
 
 if [[ -n "$php_lint_command" || -n "$phpcs_warning_command" || -n "$phpunit_command" ]]; then
   if [[ -n "$php_lint_command" ]]; then
-    run_in_plugin_src "$php_lint_command"
+    guards_run_untrusted php-lint run_in_plugin_src "$php_lint_command"
   fi
   if [[ -n "$phpcs_warning_command" ]]; then
-    run_in_plugin_src "$phpcs_warning_command" || true
+    guards_run_untrusted phpcs run_in_plugin_src "$phpcs_warning_command" || true
   fi
   if [[ -n "$phpunit_command" ]]; then
-    run_in_plugin_src_dir "$phpunit_working_directory" "$phpunit_command"
+    guards_run_untrusted phpunit run_in_plugin_src_dir "$phpunit_working_directory" "$phpunit_command"
   fi
 fi
 
@@ -262,12 +270,13 @@ run_wp_shell() {
     sh -c 'printf "%s\n" "$WP_CLI_CONFIG_CONTENTS" > "$WP_CLI_CONFIG_PATH"; wp "$@"' -- "$@"
 }
 
+# Everything wp and docker compose print, stdout and stderr, as inert text.
 run_wp() {
-  run_wp_shell "$@"
+  guards_run_untrusted wp run_wp_shell "$@"
 }
 
 export "${plugin_src_env}=${resolved_plugin_src}"
-docker_compose -f "$compose_file" up -d "$db_service" "$wordpress_service"
+guards_run_untrusted compose docker_compose -f "$compose_file" up -d "$db_service" "$wordpress_service"
 
 db_ready="false"
 mysqladmin_ping_args=(ping -h 127.0.0.1 --silent)
@@ -276,7 +285,7 @@ db_exec_env_args=()
 [[ -n "$db_password" ]] && db_exec_env_args+=(-e MYSQL_PWD)
 
 for ((i=0; i<db_wait_seconds; i++)); do
-  if MYSQL_PWD="$db_password" DEBUG=false docker_compose -f "$compose_file" exec "${db_exec_env_args[@]}" -T "$db_service" \
+  if MYSQL_PWD="$db_password" DEBUG=false docker_compose -f "$compose_file" exec ${db_exec_env_args[@]+"${db_exec_env_args[@]}"} -T "$db_service" \
     mysqladmin "${mysqladmin_ping_args[@]}" >/dev/null 2>&1; then
     db_ready="true"
     break
@@ -289,7 +298,7 @@ if [[ "$db_ready" != "true" ]]; then
   exit 1
 fi
 
-WP_DB_PASSWORD="$db_password" DEBUG=false docker_compose -f "$compose_file" run --rm \
+WP_DB_PASSWORD="$db_password" DEBUG=false guards_run_untrusted wp docker_compose -f "$compose_file" run --rm \
   -e WP_DB_HOST="${db_service}:3306" \
   -e WP_DB_NAME="$db_name" \
   -e WP_DB_USER="$db_user" \
@@ -339,7 +348,7 @@ install_plugin_check() {
 install_plugin_check || true
 
 plugin_check_available="false"
-if docker_compose -f "$compose_file" run --rm \
+if guards_run_untrusted wp docker_compose -f "$compose_file" run --rm \
   -e WP_CLI_CONFIG_CONTENTS="$wp_cli_config_contents" \
   -e WP_CLI_CONFIG_PATH="$container_wp_config_file" \
   "$wpcli_service" \
@@ -354,7 +363,8 @@ if docker_compose -f "$compose_file" run --rm \
   check_args=(plugin check "$plugin_slug" --format=json)
   [[ -n "$exclude_directories" ]] && check_args+=("--exclude-directories=$exclude_directories")
   [[ -n "$exclude_files" ]] && check_args+=("--exclude-files=$exclude_files")
-  run_wp "${check_args[@]}" > "$plugin_check_tmp" || plugin_check_exit=$?
+  # stdout is the report and goes to the file; stderr goes to the log.
+  guards_run_untrusted --keep-stdout wp run_wp_shell "${check_args[@]}" > "$plugin_check_tmp" || plugin_check_exit=$?
   if [[ -s "$plugin_check_tmp" ]]; then
     mv -- "$plugin_check_tmp" "${out_dir}/plugin-check.json"
   else
@@ -369,7 +379,7 @@ elif [[ "$fail_on_findings" == "true" ]]; then
 fi
 
 if [[ -n "$meta_check_script" ]]; then
-  docker_compose -f "$compose_file" run --rm \
+  guards_run_untrusted --keep-stdout wp docker_compose -f "$compose_file" run --rm \
     -e WP_META_CHECK_SCRIPT="$meta_check_script" \
     -e WP_CLI_CONFIG_CONTENTS="$wp_cli_config_contents" \
     -e WP_CLI_CONFIG_PATH="$container_wp_config_file" \
@@ -383,7 +393,9 @@ if [[ "$fail_on_findings" == "true" ]]; then
     exit 2
   fi
 
-  OUT_DIR="$out_dir" PLUGIN_CHECK_AVAILABLE="$plugin_check_available" \
+  # A parse error names a file of the plugin, so the report's output is
+  # printed like a tool's. The exit code is the report's: 4 or 5.
+  guards_run_untrusted plugin-check env OUT_DIR="$out_dir" PLUGIN_CHECK_AVAILABLE="$plugin_check_available" \
     PLUGIN_CHECK_EXIT="${plugin_check_exit:-}" python3 - <<'PY'
 import json
 import os

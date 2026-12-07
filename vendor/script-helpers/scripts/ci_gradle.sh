@@ -33,7 +33,21 @@ SCRIPT_HELPERS_DIR="${SCRIPT_HELPERS_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 
 # shellcheck source=/dev/null
 source "$SCRIPT_HELPERS_DIR/helpers.sh"
-shlib_import help logging ci_defaults
+shlib_import help logging ci_defaults guards
+
+# gradle_task <task>; logs './gradlew <task>' as typed and runs it, in the image
+# or on the host, through guards_run_untrusted (lib/guards.sh): what Gradle and
+# the project's build print goes to stderr as 'gradle: ...', and no line of it
+# is a GitHub workflow command.
+gradle_task() {
+  log_info "$(guards_typed_e "./gradlew $1 ${GRADLE_FLAGS[*]}")"
+  if [[ "$USE_DOCKER" == "true" ]]; then
+    # ${GRADLE_FLAGS[*]}: one string for bash -c.
+    guards_run_untrusted gradle "${DOCKER_CMD[@]}" "./gradlew $1 ${GRADLE_FLAGS[*]}"
+  else
+    guards_run_untrusted gradle ./gradlew "$1" "${GRADLE_FLAGS[@]}"
+  fi
+}
 
 WORKDIR="."
 SKIP_BUILD=false
@@ -106,23 +120,17 @@ if [[ "$USE_DOCKER" == "true" ]]; then
   #
   # Measured 2026-09-22 against gradle:8.7-jdk17: the toolchain resolves under -c.
   DOCKER_CMD+=("$IMAGE" bash -c)
-  # Docker mode: ${GRADLE_FLAGS[*]} expands into a single string for bash -c.
-  # Non-Docker mode uses "${GRADLE_FLAGS[@]}" to pass flags as separate arguments.
   if [[ "$SKIP_BUILD" == "false" ]]; then
-    log_info "./gradlew $BUILD_TASK ${GRADLE_FLAGS[*]}"
-    "${DOCKER_CMD[@]}" "./gradlew $BUILD_TASK ${GRADLE_FLAGS[*]}"
+    gradle_task "$BUILD_TASK"
   fi
   if [[ "$SKIP_TEST" == "false" ]]; then
-    log_info "./gradlew $TEST_TASK ${GRADLE_FLAGS[*]}"
-    "${DOCKER_CMD[@]}" "./gradlew $TEST_TASK ${GRADLE_FLAGS[*]}"
+    gradle_task "$TEST_TASK"
   fi
   if [[ "$SKIP_LINT" == "false" ]]; then
-    log_info "./gradlew $LINT_TASK ${GRADLE_FLAGS[*]}"
-    "${DOCKER_CMD[@]}" "./gradlew $LINT_TASK ${GRADLE_FLAGS[*]}"
+    gradle_task "$LINT_TASK"
   fi
   if [[ "$SKIP_DETEKT" == "false" ]]; then
-    log_info "./gradlew $DETEKT_TASK ${GRADLE_FLAGS[*]}"
-    "${DOCKER_CMD[@]}" "./gradlew $DETEKT_TASK ${GRADLE_FLAGS[*]}" || true
+    gradle_task "$DETEKT_TASK" || true
   fi
 else
   if [[ ! -x "$WORKDIR/gradlew" ]]; then
@@ -131,20 +139,16 @@ else
   fi
   pushd "$WORKDIR" >/dev/null
   if [[ "$SKIP_BUILD" == "false" ]]; then
-    log_info "./gradlew $BUILD_TASK ${GRADLE_FLAGS[*]}"
-    ./gradlew "$BUILD_TASK" "${GRADLE_FLAGS[@]}"
+    gradle_task "$BUILD_TASK"
   fi
   if [[ "$SKIP_TEST" == "false" ]]; then
-    log_info "./gradlew $TEST_TASK ${GRADLE_FLAGS[*]}"
-    ./gradlew "$TEST_TASK" "${GRADLE_FLAGS[@]}"
+    gradle_task "$TEST_TASK"
   fi
   if [[ "$SKIP_LINT" == "false" ]]; then
-    log_info "./gradlew $LINT_TASK ${GRADLE_FLAGS[*]}"
-    ./gradlew "$LINT_TASK" "${GRADLE_FLAGS[@]}"
+    gradle_task "$LINT_TASK"
   fi
   if [[ "$SKIP_DETEKT" == "false" ]]; then
-    log_info "./gradlew $DETEKT_TASK ${GRADLE_FLAGS[*]}"
-    ./gradlew "$DETEKT_TASK" "${GRADLE_FLAGS[@]}" || true
+    gradle_task "$DETEKT_TASK" || true
   fi
   popd >/dev/null
 fi

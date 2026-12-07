@@ -285,7 +285,9 @@ jobs:
             echo "::error::the run failed, but not at the Migrations step"
             exit 1
           fi
-          if grep -q 'Tests (' <<<"$out"; then
+          # The script's own step line, not a tool line: script-helpers
+          # 0.68.0 prints those as `Migrations: ...`, so a colon comes first.
+          if grep -qE '^[^:]*Tests \(' <<<"$out"; then
             echo "::error::the tests ran after drift was found"
             exit 1
           fi
