@@ -434,15 +434,17 @@ jobs:
 ## WordPress
 
 Workflows: `.github/workflows/wp-phpunit.yml`,
-`.github/workflows/wp-plugin-check.yml`, `.github/workflows/wp-build.yml`
+`.github/workflows/wp-plugin-check.yml`, `.github/workflows/wp-build.yml`,
+`.github/workflows/wp-dist-guard.yml`
 
-Three workflows cover a WordPress plugin. Use any of them alone.
+Four workflows cover a WordPress plugin. Use any of them alone.
 
 | Workflow | Runs | script-helpers |
 |---|---|---|
 | [`wp-phpunit.yml`](workflows.md#wp-phpunityml) | The plugin's PHPUnit tests against the WordPress test library and a MySQL container | [`ci_wp_phpunit.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_phpunitsh) |
 | [`wp-plugin-check.yml`](workflows.md#wp-plugin-checkyml) | WordPress Plugin Check (`wp plugin check`) in a Docker stack, optionally over a WordPress/PHP matrix | [`ci_wp_plugin_check.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_plugin_checksh) |
 | [`wp-build.yml`](workflows.md#wp-buildyml) | The release zip: production Composer dependencies, built assets, `.distignore` applied | [`ci_wp_build.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_buildsh) |
+| [`wp-dist-guard.yml`](workflows.md#wp-dist-guardyml) | `wp-build.yml` with `verify_dist` on: the zip is checked, then uploaded with its manifest | [`ci_wp_verify_dist.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_verify_distsh) |
 
 Each one runs the script-helpers script, so the same command runs on a laptop.
 [`php-scan.yml`](workflows.md#php-scanyml) also detects WordPress and adds a
@@ -463,6 +465,8 @@ What the plugin needs:
   carries.
 - Optionally a `.distignore`. Without one, `wp-build.yml` applies a default
   exclude list and prints it.
+- For `wp-dist-guard.yml`, a `readme.txt` whose `Stable tag:` equals the
+  plugin file's `Version:`.
 
 Services: every database and WordPress container is started by the workflow
 and removed afterwards (with `wp-plugin-check.yml`, unless `cleanup` is

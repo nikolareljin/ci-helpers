@@ -1,0 +1,132 @@
+name: wp-dist-guard
+# Build a WordPress plugin's release zip, check what it ships, and upload the
+# zip with its file manifest. Meant for pull requests: a .distignore that
+# regresses, a dotfile, a symlink, a credential or a Version that disagrees
+# with the readme's Stable tag fails the run before a release does.
+#
+# This is wp-build.yml with verify_dist on: one build, one place the package
+# is assembled. The checks live in script-helpers' ci_wp_verify_dist.sh, so
+# `scripts/ci_wp_verify_dist.sh --zip build/<slug>-<version>.zip` runs the
+# same rules locally.
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        default: ubuntu-24.04
+      working_directory:
+        type: string
+        default: "."
+      # Empty keys the group on the inputs that make one call distinct, so two
+      # plugins, or two PHP legs of one, do not cancel each other.
+      concurrency_key:
+        type: string
+        default: ""
+      submodules:
+        type: string
+        default: "false"
+      php_version:
+        type: string
+        default: "8.3"
+      node_version:
+        type: string
+        default: "22"
+      slug:
+        type: string
+        default: ""
+      out_dir:
+        type: string
+        default: build
+      composer_command:
+        type: string
+        default: "composer install --no-dev --optimize-autoloader --prefer-dist --no-interaction"
+      asset_command:
+        type: string
+        default: "npm ci && npm run build"
+      exclude_from:
+        type: string
+        default: ""
+      level:
+        type: string
+        default: ""
+      rule_levels:
+        type: string
+        default: ""
+      max_size_kb:
+        type: string
+        default: ""
+      warn_size_kb:
+        type: string
+        default: ""
+      required_files:
+        type: string
+        default: ""
+      extra_forbidden:
+        type: string
+        default: ""
+      allow_entries:
+        type: string
+        default: ""
+      min_pot_strings:
+        type: string
+        default: ""
+      allow_trunk:
+        type: boolean
+        default: false
+      artifact_name:
+        type: string
+        default: wp-plugin-dist
+      retention_days:
+        type: number
+        default: 7
+      timeout_minutes:
+        type: number
+        default: 20
+    outputs:
+      package_zip:
+        description: The archive that was checked.
+        value: ${{ jobs.build.outputs.package_zip }}
+      version:
+        description: The version the package was built as.
+        value: ${{ jobs.build.outputs.version }}
+      manifest:
+        description: The sorted file list, written next to the zip on the runner.
+        value: ${{ jobs.build.outputs.manifest }}
+
+concurrency:
+  group: >-
+    ci-helpers-wp-dist-guard-${{ github.workflow }}-${{ inputs.concurrency_key
+    || format('{0}-{1}-{2}-php{3}', inputs.working_directory, inputs.slug, inputs.runner, inputs.php_version) }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/wp-build.yml
+    with:
+      runner: ${{ inputs.runner }}
+      working_directory: ${{ inputs.working_directory }}
+      submodules: ${{ inputs.submodules }}
+      php_version: ${{ inputs.php_version }}
+      node_version: ${{ inputs.node_version }}
+      slug: ${{ inputs.slug }}
+      out_dir: ${{ inputs.out_dir }}
+      composer_command: ${{ inputs.composer_command }}
+      asset_command: ${{ inputs.asset_command }}
+      exclude_from: ${{ inputs.exclude_from }}
+      zip: true
+      verify_dist: true
+      dist_level: ${{ inputs.level }}
+      dist_rule_levels: ${{ inputs.rule_levels }}
+      dist_max_size_kb: ${{ inputs.max_size_kb }}
+      dist_warn_size_kb: ${{ inputs.warn_size_kb }}
+      dist_required_files: ${{ inputs.required_files }}
+      dist_extra_forbidden: ${{ inputs.extra_forbidden }}
+      dist_allow_entries: ${{ inputs.allow_entries }}
+      dist_min_pot_strings: ${{ inputs.min_pot_strings }}
+      dist_allow_trunk: ${{ inputs.allow_trunk }}
+      upload_artifact: true
+      artifact_name: ${{ inputs.artifact_name }}
+      retention_days: ${{ inputs.retention_days }}
+      timeout_minutes: ${{ inputs.timeout_minutes }}

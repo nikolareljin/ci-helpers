@@ -157,6 +157,89 @@ jobs:
         done
         echo "staged tree verified: the plugin is there and no archive was made"
 
+  # wp-dist-guard end to end on a package that ships only what it should: the
+  # build, the pinned gitleaks from the library copy (the fixture has no
+  # composer.json, so nothing else asks for that copy), every rule at error,
+  # and the upload. The .pot count and the required file make two optional
+  # rules run instead of reporting "not run".
+  wp-dist-guard-passes-a-clean-plugin:
+    uses: ./.github/workflows/wp-dist-guard.yml
+    with:
+      working_directory: tests/fixtures/wp-plugin-dist
+      slug: wp-plugin-dist
+      composer_command: ""
+      min_pot_strings: "2"
+      required_files: includes/thing.php
+      artifact_name: wp-dist-guard-clean
+
+  # What the leg above published: the zip and the manifest, nothing else, and
+  # a manifest that lists the four files that ship.
+  wp-dist-guard-uploads-zip-and-manifest:
+    needs: wp-dist-guard-passes-a-clean-plugin
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2 @ 2026-10-16
+        with:
+          name: wp-dist-guard-clean
+          path: ${{ runner.temp }}/dist
+      - name: The artifact holds the zip and its manifest
+        shell: bash
+        env:
+          VERSION: ${{ needs.wp-dist-guard-passes-a-clean-plugin.outputs.version }}
+          MANIFEST: ${{ needs.wp-dist-guard-passes-a-clean-plugin.outputs.manifest }}
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/dist"
+          got="$(find . -type f | LC_ALL=C sort | tr '\n' ' ')"
+          want="./wp-plugin-dist-1.2.0.manifest.txt ./wp-plugin-dist-1.2.0.zip "
+          if [[ "$got" != "$want" ]]; then
+            echo "::error::the artifact holds '${got}', expected '${want}'"
+            exit 1
+          fi
+          want_list=$'includes/thing.php\nlanguages/wp-plugin-dist.pot\nreadme.txt\nwp-plugin-dist.php'
+          if [[ "$(cat wp-plugin-dist-1.2.0.manifest.txt)" != "$want_list" ]]; then
+            echo "::error::the manifest does not list the four files that ship"
+            cat wp-plugin-dist-1.2.0.manifest.txt
+            exit 1
+          fi
+          zipped="$(unzip -Z1 wp-plugin-dist-1.2.0.zip | grep -v '/$' | sed 's|^wp-plugin-dist/||' | LC_ALL=C sort)"
+          if [[ "$zipped" != "$want_list" ]]; then
+            echo "::error::the zip and its manifest disagree"
+            printf '%s\n' "$zipped"
+            exit 1
+          fi
+          if [[ "$VERSION" != "1.2.0" || "$(basename "$MANIFEST")" != "wp-plugin-dist-1.2.0.manifest.txt" ]]; then
+            echo "::error::outputs: version '${VERSION}', manifest '${MANIFEST}'"
+            exit 1
+          fi
+          echo "artifact verified: the zip and a manifest of 4 files"
+
+  # The failing direction, which `uses:` cannot express: the workflow's own
+  # verify step with the vendored script and the pinned gitleaks, on a fixture
+  # whose .distignore lets tests/ through and on one payload per rule. Each
+  # must exit 1 and fail that rule alone.
+  wp-dist-guard-real-verdicts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: Install the pinned gitleaks
+        id: gitleaks
+        shell: bash
+        run: |
+          set -euo pipefail
+          GITLEAKS_VERSION="$(awk -F= '$1 == "GITLEAKS_VERSION" { print $2; exit }' scanner-pins.env)"
+          export GITLEAKS_VERSION
+          bash scripts/install_gitleaks.sh
+      - name: A clean package passes, a bad one fails by rule
+        shell: bash
+        env:
+          GITLEAKS_BIN: ${{ steps.gitleaks.outputs.gl_bin }}
+        run: bash tests/wp_dist_guard_verdicts.sh
+
   # The Laravel preset, driven end to end. The fixture's artisan asserts that
   # .env was created, that APP_KEY was generated, and that the row `migrate`
   # wrote is visible from the separate process that runs the tests -- so a green
@@ -1050,6 +1133,9 @@ jobs:
       - wp-phpunit-runs-real-wordpress-tests
       - wp-build-packages-a-plugin
       - wp-build-can-skip-the-zip
+      - wp-dist-guard-passes-a-clean-plugin
+      - wp-dist-guard-uploads-zip-and-manifest
+      - wp-dist-guard-real-verdicts
       - laravel-runs-against-a-real-database
       - laravel-works-with-no-database-service
       - django-runs-against-a-real-database

@@ -2413,6 +2413,16 @@ Inputs:
 - `exclude_from` (string, default `""`) - a file of rsync-style excludes. Empty uses `.distignore`.
 - `zip` (boolean, default `true`)
 - `verify_command` (string, default `""`) - your own check of the staged tree, run with `PACKAGE_DIR` and `PACKAGE_ZIP` set
+- `verify_dist` (boolean, default `false`) - check the payload with script-helpers' [`ci_wp_verify_dist.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_verify_distsh) (rules under [`wp-dist-guard.yml`](#wp-dist-guardyml)). With `zip`, the zip is checked against the staged tree and the manifest `<slug>-<version>.manifest.txt` is written next to it and uploaded with it. gitleaks for `dist.secrets` is the release pinned in `scanner-pins.env`, installed after the build. A failed check uploads nothing.
+- `dist_level` (string, default `""`) - `error`, `warn` or `off` for every rule not set by id; empty is `error`
+- `dist_rule_levels` (string, default `""`) - `id=level,id=level`, e.g. `dist.pot=warn,dist.strays=off`; passed as `WP_GUARDS_RULE_LEVELS`, so a rule set in the plugin's `.wp-guards.yml` wins over it
+- `dist_max_size_kb` (string, default `""`) - empty is `10240`, the WordPress.org upload limit. Above it the run fails at any level; a value above `25600` is refused.
+- `dist_warn_size_kb` (string, default `""`) - empty is `5120`
+- `dist_required_files` (string, default `""`) - comma- or newline-separated paths the payload must hold; the main file and `readme.txt` always are
+- `dist_extra_forbidden` (string, default `""`) - comma- or newline-separated top-level names or globs to refuse
+- `dist_allow_entries` (string, default `""`) - comma- or newline-separated names taken off the default forbidden list, e.g. `vendor`
+- `dist_min_pot_strings` (string, default `""`) - require `languages/<slug>.pot` with at least this many strings
+- `dist_allow_trunk` (boolean, default `false`) - accept `Stable tag: trunk`
 - `upload_artifact` (boolean, default `true`)
 - `artifact_name` (string, default `wp-plugin-package`) - holds the zip, or the staged tree when `zip` is `false`
 - `retention_days` (number, default `7`)
@@ -2422,6 +2432,7 @@ Outputs:
 - `package_dir` - the staged tree that ships
 - `package_zip` - the archive; empty when `zip` is `false`
 - `version` - the version the package was built as
+- `manifest` - the file list `verify_dist` wrote next to the zip, a path on the runner; empty without `verify_dist` or `zip`
 
 Example:
 
@@ -2432,6 +2443,83 @@ jobs:
     with:
       slug: my-plugin
       verify_command: 'test ! -d "$PACKAGE_DIR/node_modules"'
+```
+
+## wp-dist-guard.yml
+
+Workflow: `.github/workflows/wp-dist-guard.yml`
+
+Purpose: Build a WordPress plugin's zip, check what it ships, and upload the zip with its manifest.
+
+It calls [`wp-build.yml`](#wp-buildyml) with `zip` and `verify_dist` on, so the
+package is built one way. The checks are script-helpers'
+[`ci_wp_verify_dist.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_verify_distsh);
+`scripts/ci_wp_verify_dist.sh --zip build/<slug>-<version>.zip` runs them
+locally. Each rule has an id and a level (`error`, `warn`, `off`), set per run
+with `rule_levels` or in `.wp-guards.yml` in the working directory. A rule set
+under `rules:` in that file wins over `rule_levels`; `level` wins over the
+file's `level:`. At `warn` a rule reports and the run passes:
+
+| Rule | Fails on |
+|---|---|
+| `dist.forbidden` | VCS and CI files, `node_modules`, `vendor`, tests, `bin`, `scripts`, `docs`, IDE dirs, lockfiles, linter configs, `.env` at the top level |
+| `dist.dotfiles` | a dotfile or dot-directory anywhere |
+| `dist.symlinks` | a symlink |
+| `dist.strays` | `*.log`, `*.bak`, `*~`, `*.orig`, `*.rej`, `*.test.js`, `.DS_Store`, `Thumbs.db` |
+| `dist.required` | a missing main file, `readme.txt` or `required_files` entry |
+| `dist.version` | `Version:` in the main file differs from `Stable tag:` in the readme |
+| `dist.size` | above `warn_size_kb` a warning; above `max_size_kb` a hard stop no level lowers |
+| `dist.pot` | `languages/<slug>.pot` with fewer than `min_pot_strings` strings |
+| `dist.secrets` | credentials or machine paths in the payload; CI logs never print the file or the value |
+| `dist.manifest` | the manifest could not be written, or the zip and the staged tree hold different files |
+
+The artifact holds the zip and its manifest only. A package that fails a rule
+at `error` is not uploaded.
+
+Inputs:
+- `runner` (string, default `ubuntu-24.04`)
+- `working_directory` (string, default `.`)
+- `concurrency_key` (string, default `""`) - empty keys the group on the working directory, slug, runner and PHP version
+- `submodules` (string, default `false`)
+- `php_version` (string, default `8.3`)
+- `node_version` (string, default `22`)
+- `slug` (string, default `""`)
+- `out_dir` (string, default `build`)
+- `composer_command` (string, default `composer install --no-dev --optimize-autoloader --prefer-dist --no-interaction`)
+- `asset_command` (string, default `npm ci && npm run build`)
+- `exclude_from` (string, default `""`)
+- `level` (string, default `""`) - as `dist_level` in `wp-build.yml`
+- `rule_levels` (string, default `""`) - as `dist_rule_levels`
+- `max_size_kb` (string, default `""`) - as `dist_max_size_kb`
+- `warn_size_kb` (string, default `""`) - as `dist_warn_size_kb`
+- `required_files` (string, default `""`) - as `dist_required_files`
+- `extra_forbidden` (string, default `""`) - as `dist_extra_forbidden`
+- `allow_entries` (string, default `""`) - as `dist_allow_entries`
+- `min_pot_strings` (string, default `""`) - as `dist_min_pot_strings`
+- `allow_trunk` (boolean, default `false`) - as `dist_allow_trunk`
+- `artifact_name` (string, default `wp-plugin-dist`)
+- `retention_days` (number, default `7`)
+- `timeout_minutes` (number, default `20`)
+
+Outputs:
+- `package_zip` - the archive that was checked
+- `version` - the version the package was built as
+- `manifest` - the file list written next to the zip, a path on the runner
+
+Example:
+
+```yaml
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  dist:
+    uses: nikolareljin/ci-helpers/.github/workflows/wp-dist-guard.yml@production
+    with:
+      slug: my-plugin
+      allow_entries: vendor
+      rule_levels: dist.pot=warn
 ```
 
 ## wp-phpunit.yml

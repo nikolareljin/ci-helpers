@@ -1,4 +1,4 @@
-![ci-helpers - shared GitHub Actions workflows for CI/CD. 81 reusable workflows, 28 stack presets, 14 actions.](docs/assets/hero.svg)
+![ci-helpers - shared GitHub Actions workflows for CI/CD. 82 reusable workflows, 28 stack presets, 14 actions.](docs/assets/hero.svg)
 
 [![Latest Release](https://img.shields.io/github/v/release/nikolareljin/ci-helpers?style=flat-square&logo=github&color=2ea44f&label=release)](https://github.com/nikolareljin/ci-helpers/releases/latest)
 [![License](https://img.shields.io/github/license/nikolareljin/ci-helpers?style=flat-square)](LICENSE)
@@ -25,7 +25,7 @@ Includes:
 - `release-rc-pr.yml` as a reusable `workflow_call` workflow — add 10 lines to any repo to get automatic release PRs on `release/*` branch pushes.
 - Vendored [`script-helpers`](https://github.com/nikolareljin/script-helpers) to reuse common Bash logging/utilities.
 - Preset workflows for common stacks (Shell, Java, Kotlin, Rust, C#, Node, React, Python, PHP, Laravel, Django, Pimcore, Go, Godot, Unity, Docker, Playwright, Cypress, GitHub Pages).
-- WordPress plugins: `wp-phpunit.yml` (PHPUnit against the WordPress test suite), `wp-plugin-check.yml` (Plugin Check over a WordPress/PHP matrix) and `wp-build.yml` (the release zip). See [WordPress](docs/presets.md#wordpress).
+- WordPress plugins: `wp-phpunit.yml` (PHPUnit against the WordPress test suite), `wp-plugin-check.yml` (Plugin Check over a WordPress/PHP matrix), `wp-build.yml` (the release zip) and `wp-dist-guard.yml` (the release zip, checked). See [WordPress](docs/presets.md#wordpress).
 - pnpm presets: `pnpm.yml` (monorepo CI with optional JUnit test result upload), `pnpm-playwright.yml` (Playwright E2E), `pnpm-cypress.yml` (Cypress component/E2E).
 - Optional E2E runs (Playwright/Cypress) via `e2e_command`.
 
@@ -108,6 +108,7 @@ jobs:
 - `.github/workflows/wp-plugin-check.yml`: reusable WordPress plugin-check workflow
 - `.github/workflows/wp-phpunit.yml`: WordPress plugin PHPUnit against the WordPress test library
 - `.github/workflows/wp-build.yml`: WordPress plugin release zip (production dependencies, assets, `.distignore`)
+- `.github/workflows/wp-dist-guard.yml`: WordPress plugin release zip, checked for dev files, dotfiles, symlinks, secrets and size, uploaded with its manifest
 - `.github/workflows/laravel.yml`, `.github/workflows/django.yml`: Laravel and Django presets with a database in Docker
 - `.github/workflows/pimcore.yml`, `.github/workflows/pimcore-bundle-check.yml`: Pimcore bundle checks in your compose stack
 - `.github/workflows/codeql-scan.yml`: reusable CodeQL scan

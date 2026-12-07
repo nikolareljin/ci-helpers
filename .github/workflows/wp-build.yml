@@ -73,6 +73,49 @@ on:
       verify_command:
         type: string
         default: ""
+      # Check the built payload with script-helpers' ci_wp_verify_dist.sh:
+      # forbidden entries, dotfiles, symlinks, strays, required files,
+      # Version vs Stable tag, size, .pot strings, secrets, and a manifest
+      # written next to the zip and uploaded with it. Off by default so
+      # existing callers build exactly what they built before.
+      verify_dist:
+        type: boolean
+        default: false
+      # error, warn or off for every rule not set in dist_rule_levels.
+      # Empty keeps the script's default (error).
+      dist_level:
+        type: string
+        default: ""
+      # "id=level,id=level", e.g. "dist.pot=warn,dist.strays=off".
+      dist_rule_levels:
+        type: string
+        default: ""
+      # Empty keeps the script's defaults: 10240 (the WordPress.org upload
+      # limit, a hard stop no level lowers) and 5120. Above 25600 is refused.
+      dist_max_size_kb:
+        type: string
+        default: ""
+      dist_warn_size_kb:
+        type: string
+        default: ""
+      # Comma- or newline-separated lists. The main file and readme.txt are
+      # always required.
+      dist_required_files:
+        type: string
+        default: ""
+      dist_extra_forbidden:
+        type: string
+        default: ""
+      # Names to take off the default forbidden list, e.g. vendor.
+      dist_allow_entries:
+        type: string
+        default: ""
+      dist_min_pot_strings:
+        type: string
+        default: ""
+      dist_allow_trunk:
+        type: boolean
+        default: false
       upload_artifact:
         type: boolean
         default: true
@@ -97,6 +140,9 @@ on:
       version:
         description: The version the package was built as.
         value: ${{ jobs.build.outputs.version }}
+      manifest:
+        description: The sorted file list written by `verify_dist` next to the zip, else empty.
+        value: ${{ jobs.build.outputs.manifest }}
 
 jobs:
   build:
@@ -108,6 +154,7 @@ jobs:
       package_dir: ${{ steps.build.outputs.package_dir }}
       package_zip: ${{ steps.build.outputs.package_zip }}
       version: ${{ steps.build.outputs.version }}
+      manifest: ${{ steps.dist.outputs.manifest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
         with:
@@ -139,8 +186,10 @@ jobs:
 
       # The library's scripts, at this workflow's commit. A directory of that
       # name already in the caller's tree is refused, not reused.
+      # Needed for PHP (composer_command) and for the pinned gitleaks
+      # (verify_dist); a build with neither skips the checkout.
       - name: Reserve ci-helpers scripts directory
-        if: ${{ inputs.composer_command != '' }}
+        if: ${{ inputs.composer_command != '' || inputs.verify_dist }}
         shell: bash
         run: |
           set -euo pipefail
@@ -150,7 +199,7 @@ jobs:
           fi
 
       - name: Check out ci-helpers scripts
-        if: ${{ inputs.composer_command != '' }}
+        if: ${{ inputs.composer_command != '' || inputs.verify_dist }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
         with:
           repository: ${{ job.workflow_repository }}
@@ -163,7 +212,7 @@ jobs:
 
       - name: Isolate ci-helpers scripts
         id: ci_lib
-        if: ${{ inputs.composer_command != '' }}
+        if: ${{ inputs.composer_command != '' || inputs.verify_dist }}
         shell: sh
         env:
           WF_SHA: ${{ job.workflow_sha }}
@@ -353,6 +402,120 @@ jobs:
           ls -A "$PACKAGE_DIR" | sed 's/^/  /'
           echo "Files: $(find "$PACKAGE_DIR" -type f | wc -l)"
 
+      # gitleaks for dist.secrets: the release pinned in the library's
+      # scanner-pins.env, unpacked after its sha256 matches. script-helpers
+      # installs nothing in CI, so without this step the rule fails as
+      # "credentials NOT checked". Installed after the build, so no build
+      # command runs while the binary exists.
+      - name: Install gitleaks for the payload check
+        id: dist_gitleaks
+        if: ${{ inputs.verify_dist }}
+        shell: sh
+        env:
+          LIB: ${{ steps.ci_lib.outputs.lib }}
+          LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 STEP_PATH="$PATH" LIB="$LIB" LIB_HASH="$LIB_HASH" GITHUB_OUTPUT="$GITHUB_OUTPUT" RUNNER_TEMP="$RUNNER_TEMP" \
+            /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
+          [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
+          [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
+          run_lib="$(/usr/bin/mktemp -d "$LIB.run.XXXXXX")"
+          trap '/bin/chmod -R u+w "$run_lib"; /bin/rm -rf -- "$run_lib"' EXIT
+          /bin/cp -RP "$LIB/." "$run_lib/"
+          [[ -z "$(cd "$run_lib" && /usr/bin/find . ! -type f ! -type d -print)" ]] || { echo "::error::the library copy holds something other than files and directories."; exit 1; }
+          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
+          now="$(cd "$run_lib" && export LC_ALL=C && { /usr/bin/find . -type d -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 /usr/bin/printf 'd %s\n'; /usr/bin/find . -type f -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 "${h[@]}"; } | "${h[@]}" | /usr/bin/cut -d' ' -f1)"
+          [[ "$now" == "$LIB_HASH" ]] || { echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }
+          . "$run_lib/scripts/lib_path.sh"
+          GITLEAKS_VERSION="$(/usr/bin/awk -F= '$1 == "GITLEAKS_VERSION" { print $2; exit }' "$run_lib/scanner-pins.env")"
+          export GITLEAKS_VERSION
+          /bin/bash "$run_lib/scripts/install_gitleaks.sh"
+          CI_HELPERS_RUN
+          )"
+
+      # Values as environment, not interpolated: a list or level holding a
+      # quote would otherwise break the quoting or run as code.
+      - name: Verify the payload
+        id: dist
+        if: ${{ inputs.verify_dist }}
+        shell: bash
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          PACKAGE_DIR: ${{ steps.build.outputs.package_dir }}
+          PACKAGE_ZIP: ${{ steps.build.outputs.package_zip }}
+          SLUG: ${{ inputs.slug }}
+          DIST_LEVEL: ${{ inputs.dist_level }}
+          WP_GUARDS_RULE_LEVELS: ${{ inputs.dist_rule_levels }}
+          MAX_SIZE_KB: ${{ inputs.dist_max_size_kb }}
+          WARN_SIZE_KB: ${{ inputs.dist_warn_size_kb }}
+          REQUIRED_FILES: ${{ inputs.dist_required_files }}
+          EXTRA_FORBIDDEN: ${{ inputs.dist_extra_forbidden }}
+          ALLOW_ENTRIES: ${{ inputs.dist_allow_entries }}
+          MIN_POT_STRINGS: ${{ inputs.dist_min_pot_strings }}
+          ALLOW_TRUNK: ${{ inputs.dist_allow_trunk }}
+          GITLEAKS_BIN: ${{ steps.dist_gitleaks.outputs.gl_bin }}
+          HELPER: ${{ runner.temp }}/script-helpers/scripts/ci_wp_verify_dist.sh
+        run: |
+          set -euo pipefail
+          args=()
+          # One flag per non-empty item of a comma- or newline-separated list.
+          add_list() {
+            local flag="$1" item
+            while IFS= read -r item; do
+              item="${item#"${item%%[![:space:]]*}"}"
+              item="${item%"${item##*[![:space:]]}"}"
+              [[ -n "$item" ]] && args+=("$flag" "$item")
+            done < <(printf '%s\n' "${2//,/$'\n'}")
+            return 0
+          }
+          # The step's own, never a caller's: the script would otherwise fall
+          # back to whatever gitleaks a build step left on PATH.
+          [[ -n "$GITLEAKS_BIN" ]] || { echo "::error::no gitleaks from the install step"; exit 1; }
+          export GITLEAKS_BIN
+          if [[ -n "$PACKAGE_ZIP" ]]; then
+            # The zip is what is checked. The staged tree goes along so that
+            # dist.manifest fails when the two hold different files. The
+            # manifest goes next to the zip; it is uploaded with it.
+            manifest="${PACKAGE_ZIP%.zip}.manifest.txt"
+            args+=(--zip "$PACKAGE_ZIP" --dir "$PACKAGE_DIR" --manifest "$manifest")
+          else
+            manifest=""
+            args+=(--dir "$PACKAGE_DIR")
+          fi
+          [[ -n "$SLUG" ]] && args+=(--slug "$SLUG")
+          [[ -n "$DIST_LEVEL" ]] && args+=(--level "$DIST_LEVEL")
+          [[ -n "$MAX_SIZE_KB" ]] && args+=(--max-size-kb "$MAX_SIZE_KB")
+          [[ -n "$WARN_SIZE_KB" ]] && args+=(--warn-size-kb "$WARN_SIZE_KB")
+          [[ -n "$MIN_POT_STRINGS" ]] && args+=(--min-pot-strings "$MIN_POT_STRINGS")
+          [[ "$ALLOW_TRUNK" == "true" ]] && args+=(--allow-trunk)
+          add_list --required "$REQUIRED_FILES"
+          add_list --extra-forbidden "$EXTRA_FORBIDDEN"
+          add_list --allow-entry "$ALLOW_ENTRIES"
+          "$HELPER" "${args[@]}"
+          echo "manifest=${manifest}" >> "$GITHUB_OUTPUT"
+
       - name: Verify
         if: ${{ inputs.verify_command != '' }}
         shell: bash
@@ -453,7 +616,9 @@ jobs:
           metadata: |
             name: ${{ inputs.artifact_name }}
           mode: artifact
-          paths: ${{ steps.build.outputs.artifact_path }}
+          paths: |
+            ${{ steps.build.outputs.artifact_path }}
+            ${{ steps.dist.outputs.manifest }}
 
       - name: Upload the package
         if: ${{ (inputs.upload_artifact) && steps.ci_publication_check_1.outcome == 'success' }}
