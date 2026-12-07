@@ -47,7 +47,7 @@ $SCRIPT_HELPERS_DIR = if ($env:SCRIPT_HELPERS_DIR) {
 . (Join-Path $SCRIPT_HELPERS_DIR 'ps/helpers.ps1')
 Import-ScriptHelpers logging
 
-$KnownStacks = @('flutter','gradle','node','python','go','rust','php','make')
+$KnownStacks = @('flutter','gradle','node','python','django','go','rust','php','make')
 foreach ($s in $Stack) {
     if ($KnownStacks -notcontains $s) {
         log_error "preflight: unknown stack '$s'. Known: $($KnownStacks -join ' ')"
@@ -105,6 +105,7 @@ function Get-DetectedStacks {
         'pyproject.toml'   = 'python'
         'setup.py'         = 'python'
         'requirements.txt' = 'python'
+        'manage.py'        = 'django'
         'go.mod'           = 'go'
         'Cargo.toml'       = 'rust'
         'composer.json'    = 'php'
@@ -136,8 +137,11 @@ function Get-DetectedStacks {
         }
         return $true
     }
+    # A Django project is checked by the django stack, not by pytest as well.
+    $djangoDirs = @($kept | Where-Object { $_.Stack -eq 'django' } | ForEach-Object { $_.Dir })
     $found = @($kept | Where-Object {
         $p = $_
+        if ($p.Stack -eq 'python' -and $djangoDirs -contains $p.Dir) { return $false }
         foreach ($o in $kept) {
             if ($o.Stack -ne $p.Stack -or $o.Dir -eq $p.Dir) { continue }
             if ($o.Dir -eq '.' -or $p.Dir.StartsWith("$($o.Dir)/")) { return $false }
@@ -291,7 +295,7 @@ function Check-Gradle {
 }
 
 function Check-Simple {
-    param([string]$Stack, [string]$Dir, [string]$Tool, [string]$ScriptName, [string[]]$Extra = @())
+    param([string]$Stack, [string]$Dir, [string]$Tool, [string]$ScriptName, [string[]]$Extra = @(), [string]$What = 'lint + test')
     $name = Get-Label $Stack $Dir
     if (-not (Get-Command $Tool -ErrorAction SilentlyContinue)) { Add-Skip $name "$Tool is not installed"; return }
     $script = Join-Path $SCRIPT_HELPERS_DIR "scripts/$ScriptName"
@@ -302,7 +306,7 @@ function Check-Simple {
     $target = (Resolve-Path (Join-Path $ProjectDir $Dir)).Path
     $a = @($script, '--dir', $target); if ($Quick) { $a += '--quick' }
     $a += $Extra
-    $label = "$name lint + test"
+    $label = "$name $What"
     log_info "preflight: $label"
     # Exit 3: the runner could not check (nothing to test, or a tool is missing)
     # and wrote its one-line reason here. That is a SKIP, not a failure.
@@ -452,7 +456,7 @@ function Check-Security {
     # The dependency audits, one step per project, in the project's directory.
     # Not with -Quick (the pre-push run); see check_security in preflight.sh.
     if ($Quick -and -not $SecurityOnly) {
-        if (@($scanPairs | Where-Object { $_ -and ($_.Stack -eq 'python' -or $_.Stack -eq 'node') }).Count -gt 0) {
+        if (@($scanPairs | Where-Object { $_ -and ($_.Stack -eq 'python' -or $_.Stack -eq 'django' -or $_.Stack -eq 'node') }).Count -gt 0) {
             Add-Skip 'dependency audits' 'not run with -Quick; ./dev scan runs them'
         }
         return
@@ -461,7 +465,7 @@ function Check-Security {
         if (-not $p) { continue }
         $target = Join-Path $ProjectDir $p.Dir
         switch ($p.Stack) {
-            'python' { Invoke-ScanStep "$(Get-Label 'python' $p.Dir) dependency audit$suffix" $bash.Source (@($script) + $common + @('--workdir', $target, '--skip-node', '--skip-gitleaks', '--skip-foxguard')) }
+            { $_ -in 'python','django' } { Invoke-ScanStep "$(Get-Label $p.Stack $p.Dir) dependency audit$suffix" $bash.Source (@($script) + $common + @('--workdir', $target, '--skip-node', '--skip-gitleaks', '--skip-foxguard')) }
             'node'   { Invoke-ScanStep "$(Get-Label 'node' $p.Dir) dependency audit$suffix" $bash.Source (@($script) + $common + @('--workdir', $target, '--skip-python', '--skip-gitleaks', '--skip-foxguard')) }
         }
     }
@@ -484,8 +488,15 @@ foreach ($p in $pairs) {
     switch ($p.Stack) {
         'flutter' { Check-Flutter $p.Dir }
         'gradle'  { Check-Gradle  $p.Dir }
-        'node'    { Check-Simple 'node'   $p.Dir 'npm'     'local_test_node.sh' }
+        'node'    {
+            $what = 'lint + test + build'; if ($Quick) { $what = 'lint + test' }
+            Check-Simple 'node' $p.Dir 'npm' 'local_test_node.sh' @() $what
+        }
         'python'  { Check-Simple 'python' $p.Dir 'python3' 'local_test_python.sh' }
+        'django'  {
+            $extra = @(); if ($Docker) { $extra = @('--docker') }
+            Check-Simple 'django' $p.Dir 'bash' 'local_test_django.sh' $extra 'migrations + test'
+        }
         'go'      { Check-Simple 'go'     $p.Dir 'go'      'local_test_go.sh' }
         'rust'    { Check-Rust $p.Dir }
         'php'     { Check-Simple 'php'    $p.Dir 'php'     'local_test_php.sh' }

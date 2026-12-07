@@ -28,7 +28,7 @@ SCRIPT_HELPERS_DIR="${SCRIPT_HELPERS_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 
 # shellcheck source=/dev/null
 source "$SCRIPT_HELPERS_DIR/helpers.sh"
-shlib_import help logging ios
+shlib_import help logging ios guards
 
 WORKDIR="."
 SKIP_ANALYZE=false
@@ -63,22 +63,25 @@ if ! command -v flutter >/dev/null 2>&1; then
 fi
 
 cd "$WORKDIR"
-flutter pub get
+# What flutter, xcodebuild and the project's tests print goes through
+# guards_run_untrusted (lib/guards.sh): on stderr, with a prefix, and no line
+# of it is a GitHub workflow command.
+guards_run_untrusted pub-get flutter pub get
 
 if [[ "$SKIP_ANALYZE" != true ]]; then
   log_info "flutter analyze"
-  flutter analyze
+  guards_run_untrusted analyze flutter analyze
 fi
 
 if [[ "$SKIP_TEST" != true ]]; then
   log_info "flutter test"
-  flutter test
+  guards_run_untrusted test flutter test
 fi
 
 if [[ "$SKIP_BUILD" != true ]]; then
   log_info "building iOS release"
   # Reuse the module helper: signed when an export plist is given, else unsigned.
-  ios_build_release "." "$EXPORT_PLIST"
+  guards_run_untrusted build ios_build_release "." "$EXPORT_PLIST"
 fi
 
 print_success "iOS CI steps complete."

@@ -71,7 +71,13 @@ SCRIPT_HELPERS_DIR="${SCRIPT_HELPERS_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 
 # shellcheck source=/dev/null
 source "$SCRIPT_HELPERS_DIR/helpers.sh"
-shlib_import help logging ci_defaults foxguard gitleaks
+shlib_import help logging ci_defaults foxguard gitleaks guards
+
+# in_dir <dir> <command...>; the command, in that directory. For
+# guards_run_untrusted (lib/guards.sh), which runs it in a subshell: what the
+# scanners print (file names, lines of the scanned project) is written with a
+# prefix per line, and no line of it is a GitHub workflow command.
+in_dir() { cd "$1" && shift && "$@"; }
 
 WORKDIR="."
 INSTALL_TOOLS=false
@@ -313,19 +319,19 @@ run_foxguard() {
   # next. An explicit config resolves its baseline path the same way.
   if [[ -n "$config" ]]; then
     log_info "foxguard: $config found; findings count."
-    ( cd "$dir" && "$bin" --config "$config" "${args[@]+"${args[@]}"}" . ) || finding "foxguard"
+    guards_run_untrusted foxguard in_dir "$dir" "$bin" --config "$config" "${args[@]+"${args[@]}"}" . || finding "foxguard"
     return 0
   fi
   # Report only: the count, not the listing or foxguard's per-file notices
   # (these kept for a failed scan).
   out="$_sec_tmp/foxguard.json"
   printf '{}\n' > "$out.cfg"
-  ( cd "$dir" && "$bin" --quiet --format json --output "$out" --config "$out.cfg" "${args[@]+"${args[@]}"}" . ) 2>"$out.err" || rc=$?
+  ( cd "$dir" && "$bin" --quiet --format json --output "$out" --config "$out.cfg" "${args[@]+"${args[@]}"}" . ) >"$out.err" 2>&1 || rc=$?
   case "$rc" in
     0) log_info "foxguard: no findings." ;;
     1) n="$(grep -o '"total": *[0-9]*' "$out" | tail -1 | grep -o '[0-9]*$' || true)"
        log_warn "foxguard: $n finding(s), reported, not counted: no foxguard config ($FOXGUARD_CONFIG_NAMES) in this repository. See them: (cd $dir && $bin .). A .foxguard.yml that disables noisy rules or sets a baseline makes them count." ;;
-    *) cat -- "$out.err" >&2
+    *) guards_log_untrusted foxguard "$out.err"
        log_warn "foxguard: could not scan (exit $rc); not counted without a foxguard config." ;;
   esac
   rm -f -- "$out" "$out.err" "$out.cfg"
@@ -350,7 +356,7 @@ if [[ "$USE_DOCKER" == "true" ]]; then
       fi
       # bash -c, not -lc: see ci_go.sh. A login shell replaces the image's PATH
       # with /etc/profile's default. Measured 2026-09-22 on python:3.12-slim.
-      docker run --pull=always --rm -t -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$ABS_WORKDIR":/work -w /work "$PY_IMAGE" \
+      guards_run_untrusted python-audit docker run --pull=always --rm -t -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$ABS_WORKDIR":/work -w /work "$PY_IMAGE" \
         bash -c "python -m pip install --user --upgrade pip pip-audit safety bandit && export PATH=\"/tmp/.local/bin:\$PATH\" && rc=0 && $py_audit && { bandit -r . -ll -x \"$BANDIT_EXCLUDE\" || rc=1; } && exit \$rc" \
         || finding "python audit (pip-audit / safety / bandit)"
       ran
@@ -360,7 +366,7 @@ if [[ "$USE_DOCKER" == "true" ]]; then
   fi
   if [[ "$SKIP_NODE" == "false" ]] && node_auditable "$ABS_WORKDIR"; then
     # bash -c, not -lc: see ci_go.sh. Measured 2026-09-22 on node:24-bookworm.
-    docker run --pull=always --rm -t -u "$(id -u):$(id -g)" -e NPM_CONFIG_CACHE=/tmp/.npm -v "$ABS_WORKDIR":/work -w /work "$NODE_IMAGE" \
+    guards_run_untrusted npm-audit docker run --pull=always --rm -t -u "$(id -u):$(id -g)" -e NPM_CONFIG_CACHE=/tmp/.npm -v "$ABS_WORKDIR":/work -w /work "$NODE_IMAGE" \
       bash -c "$NODE_CMD" || finding "npm audit"
     ran
   fi
@@ -375,7 +381,7 @@ if [[ "$USE_DOCKER" == "true" ]]; then
     if [[ " ${GITLEAKS_ARGS[*]} " != *" --no-git "* ]]; then
       gl_mount="$(git -C "$ABS_WORKDIR" rev-parse --show-toplevel)"
     fi
-    docker run --pull=always --rm -t -v "$gl_mount":/work -w /work \
+    guards_run_untrusted gitleaks docker run --pull=always --rm -t -v "$gl_mount":/work -w /work \
       -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/work \
       "$GITLEAKS_IMAGE" "${GITLEAKS_ARGS[@]}" || finding "gitleaks"
     ran
@@ -384,7 +390,7 @@ else
   pushd "$WORKDIR" >/dev/null
   if [[ "$INSTALL_TOOLS" == "true" ]]; then
     if command -v python >/dev/null 2>&1; then
-      python -m pip install --upgrade pip pip-audit safety bandit
+      guards_run_untrusted pip python -m pip install --upgrade pip pip-audit safety bandit
     fi
   fi
   if [[ "$SKIP_PYTHON" == "false" ]]; then
@@ -392,9 +398,9 @@ else
     if [[ -n "$py_target" ]]; then
       if command -v pip-audit >/dev/null 2>&1; then
         if [[ "$py_target" == "req" ]]; then
-          pip-audit -r "$PYTHON_REQ" || finding "pip-audit"
+          guards_run_untrusted pip-audit pip-audit -r "$PYTHON_REQ" || finding "pip-audit"
         else
-          pip-audit . || finding "pip-audit"
+          guards_run_untrusted pip-audit pip-audit . || finding "pip-audit"
         fi
         ran
       else
@@ -403,13 +409,13 @@ else
       if [[ "$py_target" != "req" ]]; then
         log_info "safety reads only a requirements file; not run for pyproject.toml."
       elif command -v safety >/dev/null 2>&1; then
-        safety check -r "$PYTHON_REQ" --full-report || finding "safety"
+        guards_run_untrusted safety safety check -r "$PYTHON_REQ" --full-report || finding "safety"
         ran
       else
         log_warn "safety not found; skipping."
       fi
       if command -v bandit >/dev/null 2>&1; then
-        bandit -r . -ll -x "$BANDIT_EXCLUDE" || finding "bandit"
+        guards_run_untrusted bandit bandit -r . -ll -x "$BANDIT_EXCLUDE" || finding "bandit"
       else
         log_warn "bandit not found; skipping."
       fi
@@ -422,7 +428,7 @@ else
       # bash -c, not -lc: a login shell rereads /etc/profile, which on Alpine sets
       # PATH outright, so the npm found above was "not found" in it and counted as
       # a finding (measured in the bash:3.2 image). See ci_go.sh for the image case.
-      bash -c "$NODE_CMD" || finding "npm audit"
+      guards_run_untrusted npm-audit bash -c "$NODE_CMD" || finding "npm audit"
       ran
     else
       skipped "npm is not installed; npm audit did not run."
@@ -435,9 +441,9 @@ else
       # repository's anyway, and gitleaks reads .gitleaks.toml and
       # .gitleaksignore from where it runs.
       if [[ " ${GITLEAKS_ARGS[*]} " != *" --no-git "* ]]; then
-        ( cd "$(git rev-parse --show-toplevel)" && "$GITLEAKS_BIN" "${GITLEAKS_ARGS[@]}" ) || finding "gitleaks"
+        guards_run_untrusted gitleaks in_dir "$(git rev-parse --show-toplevel)" "$GITLEAKS_BIN" "${GITLEAKS_ARGS[@]}" || finding "gitleaks"
       else
-        "$GITLEAKS_BIN" "${GITLEAKS_ARGS[@]}" || finding "gitleaks"
+        guards_run_untrusted gitleaks "$GITLEAKS_BIN" "${GITLEAKS_ARGS[@]}" || finding "gitleaks"
       fi
       ran
     else

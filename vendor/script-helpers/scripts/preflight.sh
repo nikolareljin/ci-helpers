@@ -10,8 +10,8 @@
 #                     is all it does.
 #                     This is what the pre-push hook uses.
 #   --stack <name>    Check one stack only, instead of every stack detected.
-#                     Repeatable. One of: flutter gradle ios node python go rust
-#                     php make.
+#                     Repeatable. One of: flutter gradle ios node python django
+#                     go rust php make.
 #   --docker          Reproduce CI in containers via the ci_*.sh runners, using
 #                     the images pinned in lib/ci_defaults.sh. Slower and closer
 #                     to CI. The default runs on the host, which is what makes
@@ -103,7 +103,7 @@ cd "$PROJECT_DIR" || exit 2
 # re-anchor a relative path on the git root; nothing else did.
 PROJECT_DIR="$(pwd)"
 
-KNOWN_STACKS="flutter gradle ios node python go rust php make"
+KNOWN_STACKS="flutter gradle ios node python django go rust php make"
 for s in "${WANTED_STACKS[@]+"${WANTED_STACKS[@]}"}"; do
   [[ " $KNOWN_STACKS " == *" $s "* ]] || {
     log_error "preflight: unknown stack '$s'. Known: $KNOWN_STACKS"
@@ -306,6 +306,7 @@ detect_stacks() {
       gradlew|settings.gradle|settings.gradle.kts) pairs+=("gradle	$dir") ;;
       package.json)                       pairs+=("node	$dir") ;;
       pyproject.toml|setup.py|requirements.txt|requirements-dev.txt) pairs+=("python	$dir") ;;
+      manage.py)                          pairs+=("django	$dir") ;;
       go.mod)                             pairs+=("go	$dir") ;;
       Cargo.toml)                         pairs+=("rust	$dir") ;;
       composer.json)                      pairs+=("php	$dir") ;;
@@ -314,7 +315,7 @@ detect_stacks() {
              \( -name pubspec.yaml -o -name gradlew -o -name 'settings.gradle' \
                 -o -name 'settings.gradle.kts' -o -name package.json \
                 -o -name pyproject.toml -o -name setup.py -o -name requirements.txt \
-                -o -name requirements-dev.txt \
+                -o -name requirements-dev.txt -o -name manage.py \
                 -o -name go.mod -o -name Cargo.toml -o -name composer.json \) 2>/dev/null | sort)
 
   # iOS. Detected from a Flutter project that has an ios/ directory, and from a
@@ -396,6 +397,11 @@ detect_stacks() {
     [[ -n "$pair" ]] || continue
     stack="${pair%%	*}"; pdir="${pair#*	}"
     skip=0
+    # A Django project is checked by the django stack (ci_django.sh), not by
+    # pytest as well: its requirements.txt also marks it python.
+    if [[ "$stack" == "python" ]]; then
+      case " ${kept[*]} " in *" django	$pdir "*) continue ;; esac
+    fi
     for other in "${kept[@]+"${kept[@]}"}"; do
       ostack="${other%%	*}"; odir="${other#*	}"
       [[ "$ostack" == "$stack" && "$odir" != "$pdir" ]] || continue
@@ -497,7 +503,7 @@ if [[ "$SECURITY_ONLY" == "true" ]]; then
   PAIRS=()
 elif [[ ${#PAIRS[@]} -eq 0 || -z "${PAIRS[0]}" ]]; then
   log_error "preflight: no stack detected in $PROJECT_DIR"
-  log_error "Looked for: pubspec.yaml, gradlew, package.json, pyproject.toml, go.mod, Cargo.toml, composer.json, a Makefile with a test target"
+  log_error "Looked for: pubspec.yaml, gradlew, package.json, pyproject.toml, manage.py, go.mod, Cargo.toml, composer.json, a Makefile with a test target"
   log_error "Pass --stack <name> to force one."
   exit 3
 fi
@@ -683,9 +689,9 @@ check_node() {
     skip_step "$name" "npm is not installed - $(install_hint node nodejs)"
     return
   fi
-  local args=()
-  [[ "$QUICK" == "true" ]] && args+=(--quick)
-  run_step "$name lint + test" bash "$(helper_script local_test_node.sh)" --dir "$PROJECT_DIR/$dir" "${args[@]+"${args[@]}"}"
+  local args=() what="lint + test + build"
+  [[ "$QUICK" == "true" ]] && { args+=(--quick); what="lint + test"; }
+  run_step "$name $what" bash "$(helper_script local_test_node.sh)" --dir "$PROJECT_DIR/$dir" "${args[@]+"${args[@]}"}"
 }
 
 check_python() {
@@ -697,6 +703,16 @@ check_python() {
   local args=()
   [[ "$QUICK" == "true" ]] && args+=(--quick)
   run_step "$name lint + test" bash "$(helper_script local_test_python.sh)" --dir "$PROJECT_DIR/$dir" "${args[@]+"${args[@]}"}"
+}
+
+# ci_django.sh: migrate, makemigrations --check, manage.py test. The runner
+# picks the host or the python image (PEP 668) and reports a SKIP itself.
+check_django() {
+  local dir="$1" name; name="$(label django "$dir")"
+  local args=()
+  [[ "$QUICK" == "true" ]] && args+=(--quick)
+  [[ "$USE_DOCKER" == "true" ]] && args+=(--docker)
+  run_step "$name migrations + test" bash "$(helper_script local_test_django.sh)" --dir "$PROJECT_DIR/$dir" "${args[@]+"${args[@]}"}"
 }
 
 check_go() {
@@ -839,7 +855,7 @@ check_security() {
   # project, on every push. ./dev scan and a full preflight run them.
   if [[ "$QUICK" == "true" && "$SECURITY_ONLY" != "true" ]]; then
     for pair in "${SCAN_PAIRS[@]+"${SCAN_PAIRS[@]}"}"; do
-      case "${pair%%	*}" in python|node)
+      case "${pair%%	*}" in python|django|node)
         skip_step "dependency audits" "not run with --quick; ./dev scan runs them"
         return ;;
       esac
@@ -850,7 +866,7 @@ check_security() {
     [[ -n "$pair" ]] || continue
     stack="${pair%%	*}"; dir="${pair#*	}"
     case "$stack" in
-      python) run_step "$(label python "$dir") dependency audit$suffix" bash "$scanner" "${common[@]+"${common[@]}"}" \
+      python|django) run_step "$(label "$stack" "$dir") dependency audit$suffix" bash "$scanner" "${common[@]+"${common[@]}"}" \
                 --workdir "$PROJECT_DIR/$dir" --skip-node --skip-gitleaks --skip-foxguard ;;
       node)   run_step "$(label node "$dir") dependency audit$suffix" bash "$scanner" "${common[@]+"${common[@]}"}" \
                 --workdir "$PROJECT_DIR/$dir" --skip-python --skip-gitleaks --skip-foxguard ;;
@@ -877,6 +893,7 @@ for pair in "${PAIRS[@]+"${PAIRS[@]}"}"; do
     gradle)  check_gradle  "$stack_dir" ;;
     node)    check_node    "$stack_dir" ;;
     python)  check_python  "$stack_dir" ;;
+    django)  check_django  "$stack_dir" ;;
     go)      check_go      "$stack_dir" ;;
     rust)    check_rust    "$stack_dir" ;;
     php)     check_php     "$stack_dir" ;;

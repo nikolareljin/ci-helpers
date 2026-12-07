@@ -39,6 +39,9 @@ $DEV_WANTS_HELP = $false
 # @($Rest) alone: @($null) is an array holding one $null, which every verb then
 # saw as an empty argument (`./dev.ps1 start` passed '' on to svc_start).
 $Rest = @($Rest | Where-Object { $null -ne $_ })
+# The words after the verb, as typed, for a Project-<Verb> override: target words
+# (backend, frontend ...) set $DEV_TARGET, the last one winning.
+$DEV_VERB_ARGS = $Rest
 
 $targets = @('android','ios','host','backend','frontend','linux','web','macos','windows')
 for ($i = 0; $i -lt $Rest.Count; $i++) {

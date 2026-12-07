@@ -68,6 +68,15 @@ try {
     if ($res.Rc -eq 0 -and $res.Out -match "node`tweb") { note '.preflight: -List prints its project' }
     else { fail ".preflight -List: rc=$($res.Rc) out=$($res.Out)" }
 
+    # 1b. manage.py makes a django stack, and that directory is not also python.
+    $rd = New-Repo 'dj'
+    New-Item -ItemType Directory -Path (Join-Path $rd 'backend') | Out-Null
+    Set-Content -Path (Join-Path $rd 'backend/manage.py') -Value 'print(1)'
+    Set-Content -Path (Join-Path $rd 'backend/requirements.txt') -Value 'django'
+    $res = Invoke-Preflight $rd @('-List')
+    if ($res.Rc -eq 0 -and $res.Out -match "django`tbackend" -and $res.Out -notmatch "python`tbackend") { note 'manage.py: django stack, not python' }
+    else { fail "django -List: rc=$($res.Rc) out=$($res.Out)" }
+
     # 2. ...and run: the project is checked, not an exception followed by "all checks passed".
     $res = Invoke-Preflight $r @('-Quick', '-SkipSecurity')
     if ($res.Out -match 'from \.preflight' -and $res.Out -match 'node \(web/\)' -and $res.Out -notmatch 'cannot be found') {
