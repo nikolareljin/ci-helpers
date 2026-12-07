@@ -2415,7 +2415,7 @@ Inputs:
 - `verify_command` (string, default `""`) - your own check of the staged tree, run with `PACKAGE_DIR` and `PACKAGE_ZIP` set
 - `verify_dist` (boolean, default `false`) - check the payload with script-helpers' [`ci_wp_verify_dist.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_verify_distsh) (rules under [`wp-dist-guard.yml`](#wp-dist-guardyml)). With `zip`, the zip is checked against the staged tree and the manifest `<slug>-<version>.manifest.txt` is written next to it and uploaded with it. gitleaks for `dist.secrets` is the release pinned in `scanner-pins.env`, installed after the build. A failed check uploads nothing.
 - `dist_level` (string, default `""`) - `error`, `warn` or `off` for every rule not set by id; empty is `error`
-- `dist_rule_levels` (string, default `""`) - `id=level,id=level`, e.g. `dist.pot=warn,dist.strays=off`; passed as `WP_GUARDS_RULE_LEVELS`
+- `dist_rule_levels` (string, default `""`) - `id=level,id=level`, e.g. `dist.pot=warn,dist.strays=off`; passed as `WP_GUARDS_RULE_LEVELS`, so a rule set in the plugin's `.wp-guards.yml` wins over it
 - `dist_max_size_kb` (string, default `""`) - empty is `10240`, the WordPress.org upload limit. Above it the run fails at any level; a value above `25600` is refused.
 - `dist_warn_size_kb` (string, default `""`) - empty is `5120`
 - `dist_required_files` (string, default `""`) - comma- or newline-separated paths the payload must hold; the main file and `readme.txt` always are
@@ -2456,8 +2456,9 @@ package is built one way. The checks are script-helpers'
 [`ci_wp_verify_dist.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_verify_distsh);
 `scripts/ci_wp_verify_dist.sh --zip build/<slug>-<version>.zip` runs them
 locally. Each rule has an id and a level (`error`, `warn`, `off`), set per run
-with `rule_levels` or in `.wp-guards.yml` in the working directory. At `warn`
-a rule reports and the run passes:
+with `rule_levels` or in `.wp-guards.yml` in the working directory. A rule set
+under `rules:` in that file wins over `rule_levels`; `level` wins over the
+file's `level:`. At `warn` a rule reports and the run passes:
 
 | Rule | Fails on |
 |---|---|
