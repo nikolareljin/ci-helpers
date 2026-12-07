@@ -192,7 +192,9 @@ for c in in-ref-main in-version-junk in-both in-version-help in-ref-help in-help
   grep -q '^Release \|ci_wp_release_gate' "$work/$c.log" && bad "$c: the script was started"
 done
 
-# The step reads a ref as the script's own --ref does.
+# The step reads a ref as the script's own --ref does, and refuses the ones
+# the script refuses.
+before="$fail"
 for ref in release/1.2.0 release/v1.2.0 v1.2.0 1.2.0 refs/tags/1.2.0 refs/tags/V1.2.0 refs/heads/release/v1.2.0 \
            release/1.2.0-rc.1 refs/tags/v1.2.0-beta.2+build.5; do
   theirs="$( (cd "$clean" && bash "$sh/ci_wp_release_gate.sh" --ref "$ref" --level off 2>/dev/null || true) | sed -n '1s/^Release \([^ ]*\) in .*/\1/p')"
@@ -202,7 +204,12 @@ for ref in release/1.2.0 release/v1.2.0 v1.2.0 1.2.0 refs/tags/1.2.0 refs/tags/V
     bad "ref $ref: the step checked '$ours', ci_wp_release_gate.sh --ref reads '$theirs'"
   fi
 done
-echo "ok   refs: the step and --ref read the same version from 9 refs"
+for ref in main release/1.2 refs/tags/nightly release/1.2.0.1 1.2.0/release; do
+  theirs=0; (cd "$clean" && bash "$sh/ci_wp_release_gate.sh" --ref "$ref" --level off >/dev/null 2>&1) || theirs=$?
+  gate same-ref "$clean" "RELEASE_REF=$ref" GATE_LEVEL=off
+  [[ "$theirs" == 2 && "$rc" == 2 ]] || bad "ref $ref: the step exited $rc, ci_wp_release_gate.sh --ref exited $theirs; expected 2 from both"
+done
+[[ "$fail" != "$before" ]] || echo "ok   refs: the step and --ref read the same version from 9 refs and refuse the same 5"
 
 # ------------------------------------------------- every source is compared
 gate all-wrong "$clean" GITHUB_HEAD_REF=release/1.3.0 VERSION_CONSTANT=$const

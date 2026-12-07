@@ -2696,8 +2696,9 @@ Each rule has an id and a level (`error`, `warn`, `off`), set per run with
 | `release.readme-changelog` | the readme `== Changelog ==` has no `= X.Y.Z =` entry |
 | `release.upgrade-notice` | the readme `== Upgrade Notice ==` has no `= X.Y.Z =` entry |
 
-A failure names the file, the line and both values:
-`readme.txt` line 7, `Stable tag: is '1.1.9', release is '1.2.0'`.
+A version that differs is reported with the file, the line and both values:
+`readme.txt` line 7, `Stable tag: is '1.1.9', release is '1.2.0'`. A missing
+changelog entry is reported with the file and the heading it looked for.
 `package.json` and `composer.json` are compared only when they exist and hold a
 `"version"`.
 
