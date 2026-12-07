@@ -89,6 +89,9 @@ on:
       version:
         description: The version the package was built as.
         value: ${{ jobs.build.outputs.version }}
+      manifest:
+        description: The sorted file list, written next to the zip on the runner.
+        value: ${{ jobs.build.outputs.manifest }}
 
 concurrency:
   group: >-

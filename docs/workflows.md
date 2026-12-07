@@ -2413,7 +2413,7 @@ Inputs:
 - `exclude_from` (string, default `""`) - a file of rsync-style excludes. Empty uses `.distignore`.
 - `zip` (boolean, default `true`)
 - `verify_command` (string, default `""`) - your own check of the staged tree, run with `PACKAGE_DIR` and `PACKAGE_ZIP` set
-- `verify_dist` (boolean, default `false`) - check the payload with script-helpers' `ci_wp_verify_dist.sh` (rules below); with `zip`, the manifest `<slug>-<version>.manifest.txt` is written next to the zip and uploaded with it
+- `verify_dist` (boolean, default `false`) - check the payload with script-helpers' [`ci_wp_verify_dist.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_verify_distsh) (rules under [`wp-dist-guard.yml`](#wp-dist-guardyml)). With `zip`, the zip is checked against the staged tree and the manifest `<slug>-<version>.manifest.txt` is written next to it and uploaded with it. gitleaks for `dist.secrets` is the release pinned in `scanner-pins.env`, installed after the build. A failed check uploads nothing.
 - `dist_level` (string, default `""`) - `error`, `warn` or `off` for every rule not set by id; empty is `error`
 - `dist_rule_levels` (string, default `""`) - `id=level,id=level`, e.g. `dist.pot=warn,dist.strays=off`; passed as `WP_GUARDS_RULE_LEVELS`
 - `dist_max_size_kb` (string, default `""`) - empty is `10240`, the WordPress.org upload limit. Above it the run fails at any level; a value above `25600` is refused.
@@ -2432,6 +2432,7 @@ Outputs:
 - `package_dir` - the staged tree that ships
 - `package_zip` - the archive; empty when `zip` is `false`
 - `version` - the version the package was built as
+- `manifest` - the file list `verify_dist` wrote next to the zip, a path on the runner; empty without `verify_dist` or `zip`
 
 Example:
 
@@ -2451,10 +2452,12 @@ Workflow: `.github/workflows/wp-dist-guard.yml`
 Purpose: Build a WordPress plugin's zip, check what it ships, and upload the zip with its manifest.
 
 It calls [`wp-build.yml`](#wp-buildyml) with `zip` and `verify_dist` on, so the
-package is built one way. The checks are script-helpers' `ci_wp_verify_dist.sh`;
+package is built one way. The checks are script-helpers'
+[`ci_wp_verify_dist.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_verify_distsh);
 `scripts/ci_wp_verify_dist.sh --zip build/<slug>-<version>.zip` runs them
 locally. Each rule has an id and a level (`error`, `warn`, `off`), set per run
-with `rule_levels` or in `.wp-guards.yml` at the plugin root:
+with `rule_levels` or in `.wp-guards.yml` in the working directory. At `warn`
+a rule reports and the run passes:
 
 | Rule | Fails on |
 |---|---|
@@ -2467,9 +2470,10 @@ with `rule_levels` or in `.wp-guards.yml` at the plugin root:
 | `dist.size` | above `warn_size_kb` a warning; above `max_size_kb` a hard stop no level lowers |
 | `dist.pot` | `languages/<slug>.pot` with fewer than `min_pot_strings` strings |
 | `dist.secrets` | credentials or machine paths in the payload; CI logs never print the file or the value |
-| `dist.manifest` | the manifest could not be written |
+| `dist.manifest` | the manifest could not be written, or the zip and the staged tree hold different files |
 
-The artifact holds the zip and its manifest only.
+The artifact holds the zip and its manifest only. A package that fails a rule
+at `error` is not uploaded.
 
 Inputs:
 - `runner` (string, default `ubuntu-24.04`)
@@ -2499,6 +2503,7 @@ Inputs:
 Outputs:
 - `package_zip` - the archive that was checked
 - `version` - the version the package was built as
+- `manifest` - the file list written next to the zip, a path on the runner
 
 Example:
 

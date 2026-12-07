@@ -81,15 +81,10 @@ groups:
       - rpm-build.yml
       - tauri.yml
       - tauri-scan.yml
-      - wp-dist-guard.yml
 
 # Notes on entries whose group does not tell the whole story. A note never
 # excuses an entry from its group; it records what a future leg can still reach.
 notes:
-  wp-dist-guard.yml: >-
-    Its checks are script-helpers' ci_wp_verify_dist.sh, which no pinned
-    script-helpers release holds yet. The leg (a clean fixture passes, a
-    fixture with a dotfile fails) lands with the pin bump that brings it.
   codeql-scan.yml: >-
     Driven at `languages: python` against a fixture whose finding the leg
     asserts by count, and its refusal of an empty `languages` is driven
