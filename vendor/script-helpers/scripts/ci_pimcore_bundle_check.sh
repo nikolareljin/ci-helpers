@@ -42,7 +42,7 @@ SCRIPT_HELPERS_DIR="${SCRIPT_HELPERS_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 
 # shellcheck source=/dev/null
 source "${SCRIPT_HELPERS_DIR}/helpers.sh"
-shlib_import logging help docker
+shlib_import logging help docker guards
 
 usage() { show_help "${BASH_SOURCE[0]}"; }
 
@@ -146,7 +146,7 @@ cleanup_stack() {
   [[ $# -eq 0 ]] || exit_code=$1
 
   if [[ "$cleanup" == "true" ]]; then
-    if ! docker_compose -f "$compose_file" down -v --remove-orphans; then
+    if ! guards_run_untrusted compose docker_compose -f "$compose_file" down -v --remove-orphans; then
       log_error "Failed to tear down test stack."
     else
       log_info "Test stack torn down."
@@ -166,16 +166,16 @@ trap '_cleanup_rc=$?; if [[ ${BASHPID-$$} == "$$" ]]; then cleanup_stack "$_clea
 
 if [[ -n "$php_lint_command" || -n "$phpcs_standalone_command" || -n "$phpunit_standalone_command" ]]; then
   if [[ -n "$composer_command" ]]; then
-    run_in_bundle_src "$composer_command"
+    guards_run_untrusted composer run_in_bundle_src "$composer_command"
   fi
   if [[ -n "$php_lint_command" ]]; then
-    run_in_bundle_src "$php_lint_command"
+    guards_run_untrusted php-lint run_in_bundle_src "$php_lint_command"
   fi
   if [[ -n "$phpcs_standalone_command" ]]; then
-    run_in_bundle_src "$phpcs_standalone_command"
+    guards_run_untrusted phpcs run_in_bundle_src "$phpcs_standalone_command"
   fi
   if [[ -n "$phpunit_standalone_command" ]]; then
-    run_in_bundle_src_dir "$phpunit_working_directory" "$phpunit_standalone_command"
+    guards_run_untrusted phpunit run_in_bundle_src_dir "$phpunit_working_directory" "$phpunit_standalone_command"
   fi
 fi
 
@@ -185,7 +185,7 @@ if [[ ! "$bundle_src_env" =~ ^[A-Z_][A-Z0-9_]*$ ]]; then
   exit 2
 fi
 export "${bundle_src_env}=${resolved_bundle_src}"
-docker_compose -f "$compose_file" up -d "$db_service" "$php_service"
+guards_run_untrusted compose docker_compose -f "$compose_file" up -d "$db_service" "$php_service"
 
 db_ping_args=(-h 127.0.0.1 --silent)
 [[ -n "$db_user" ]] && db_ping_args+=("-u$db_user")
@@ -193,22 +193,22 @@ db_exec_env_args=()
 [[ -n "$db_password" ]] && db_exec_env_args+=(-e MYSQL_PWD)
 
 elapsed=0
-until MYSQL_PWD="$db_password" DEBUG=false docker_compose -f "$compose_file" exec "${db_exec_env_args[@]}" -T "$db_service" mysqladmin ping "${db_ping_args[@]}" 2>/dev/null; do
+until MYSQL_PWD="$db_password" DEBUG=false docker_compose -f "$compose_file" exec ${db_exec_env_args[@]+"${db_exec_env_args[@]}"} -T "$db_service" mysqladmin ping "${db_ping_args[@]}" >/dev/null 2>&1; do
   sleep 2
   elapsed=$((elapsed + 2))
   if [[ "$elapsed" -ge "$db_wait_seconds" ]]; then
     log_error "Database did not become healthy within ${db_wait_seconds}s."
-    docker_compose -f "$compose_file" logs "$db_service"
+    guards_run_untrusted db docker_compose -f "$compose_file" logs "$db_service"
     exit 1
   fi
 done
 
 # sh -c, not -lc: a login shell sources /etc/profile, which can replace the
 # image PATH. See tests/ci_docker_shell_test.sh.
-docker_compose -f "$compose_file" exec -T "$php_service" sh -c "$composer_command"
+guards_run_untrusted composer docker_compose -f "$compose_file" exec -T "$php_service" sh -c "$composer_command"
 
 if [[ -n "$phpcs_command" ]]; then
-  if docker_compose -f "$compose_file" exec -T "$php_service" sh -c "${phpcs_command} --report=checkstyle --report-file=/tmp/phpcs.xml"; then
+  if guards_run_untrusted phpcs docker_compose -f "$compose_file" exec -T "$php_service" sh -c "${phpcs_command} --report=checkstyle --report-file=/tmp/phpcs.xml"; then
     log_info "PHPCS: no violations."
   else
     docker_compose -f "$compose_file" cp "${php_service}:/tmp/phpcs.xml" "${out_dir}/phpcs.xml" 2>/dev/null || true
@@ -220,7 +220,7 @@ if [[ -n "$phpcs_command" ]]; then
 fi
 
 if [[ -n "$phpstan_command" ]]; then
-  if docker_compose -f "$compose_file" exec -T "$php_service" sh -c "${phpstan_command} --error-format=checkstyle > /tmp/phpstan.xml 2>&1"; then
+  if guards_run_untrusted phpstan docker_compose -f "$compose_file" exec -T "$php_service" sh -c "${phpstan_command} --error-format=checkstyle > /tmp/phpstan.xml 2>&1"; then
     log_info "PHPStan: no issues."
   else
     docker_compose -f "$compose_file" cp "${php_service}:/tmp/phpstan.xml" "${out_dir}/phpstan.xml" 2>/dev/null || true
@@ -230,7 +230,7 @@ if [[ -n "$phpstan_command" ]]; then
 fi
 
 if [[ -n "$phpunit_command" ]]; then
-  if docker_compose -f "$compose_file" exec -T "$php_service" sh -c "${phpunit_command} --log-junit /tmp/phpunit.xml"; then
+  if guards_run_untrusted phpunit docker_compose -f "$compose_file" exec -T "$php_service" sh -c "${phpunit_command} --log-junit /tmp/phpunit.xml"; then
     log_info "PHPUnit: all tests passed."
   else
     docker_compose -f "$compose_file" cp "${php_service}:/tmp/phpunit.xml" "${out_dir}/phpunit.xml" 2>/dev/null || true
@@ -240,7 +240,7 @@ if [[ -n "$phpunit_command" ]]; then
 fi
 
 if [[ -n "$phpunit_coverage_command" ]]; then
-  docker_compose -f "$compose_file" exec -T "$php_service" sh -c "mkdir -p /tmp/coverage && ${phpunit_coverage_command} --coverage-clover /tmp/coverage/clover.xml"
+  guards_run_untrusted phpunit docker_compose -f "$compose_file" exec -T "$php_service" sh -c "mkdir -p /tmp/coverage && ${phpunit_coverage_command} --coverage-clover /tmp/coverage/clover.xml"
   docker_compose -f "$compose_file" cp "${php_service}:/tmp/coverage/clover.xml" "${out_dir}/coverage-clover.xml" 2>/dev/null || true
   log_info "Coverage report saved to ${out_dir}/coverage-clover.xml"
 fi

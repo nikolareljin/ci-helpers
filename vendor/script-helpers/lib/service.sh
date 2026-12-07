@@ -422,18 +422,33 @@ svc_wait_ready() {
   return 1
 }
 
-# Usage: svc_start [--build]; start the services, wait for health, print URLs.
+# Internal: split svc_start/svc_stop arguments into _SVC_BUILD and _SVC_WANT
+# (compose service names). Returns 2 for an unknown option, a bad name, or a
+# name with the proc backend.
+_svc_parse_names() {
+  local fn="$1" a; shift
+  _SVC_BUILD=0; _SVC_WANT=()
+  for a in "$@"; do
+    case "$a" in
+      --build) [[ "$fn" == svc_start ]] || { log_error "service: $fn: unknown argument '$a'"; return 2; }; _SVC_BUILD=1 ;;
+      -*) log_error "service: $fn: unknown argument '$a'"; return 2 ;;
+      *)
+        _svc_name_ok "$a" || { log_error "service: $fn: '$a' is not a service name"; return 2; }
+        [[ "$SVC_BACKEND" == compose ]] || { log_error "service: $fn: service names need SVC_BACKEND=compose, got '$a'"; return 2; }
+        _SVC_WANT+=("$a") ;;
+    esac
+  done
+}
+
+# Usage: svc_start [--build] [service ...]; start the services, wait for health, print URLs.
+# Service names are compose only: compose up -d starts just those, and the
+# SVC_HEALTH_URL wait is skipped (it is the whole stack's).
 # Returns: 0 started and ready; 1 failure (docker, curl, start or readiness); 2 bad argument or configuration.
 # Output: stdout the SVC_URLS lines; stderr log lines.
 svc_start() {
   _svc_backend || return
-  local build=0 a
-  for a in "$@"; do
-    case "$a" in
-      --build) build=1 ;;
-      *) log_error "service: svc_start: unknown argument '$a'"; return 2 ;;
-    esac
-  done
+  _svc_parse_names svc_start "$@" || return
+  local build="$_SVC_BUILD"
   _svc_check_ports_config || return
   _svc_timeout SVC_READY_TIMEOUT 180 >/dev/null || return 2
   # Checked before anything starts: found after the launch, it would leave
@@ -443,7 +458,7 @@ svc_start() {
     return 1
   fi
   if [[ "$SVC_BACKEND" == "compose" ]]; then
-    _svc_compose_start "$build"
+    _svc_compose_start "$build" ${_SVC_WANT[@]+"${_SVC_WANT[@]}"}
   else
     _svc_proc_start_all
   fi
@@ -451,17 +466,24 @@ svc_start() {
 
 _svc_compose_start() {
   local build="$1" running
+  shift
   check_docker || return 1
   _svc_compose_cmd || return 1
   # Ports a running stack holds are its own; check only a stack that is down.
   running="$(_svc_compose ps -q 2>/dev/null)"
   if [[ -z "$running" ]]; then _svc_ports_free || return 1; fi
   if [[ "$build" == 1 ]]; then
-    _svc_compose up -d --build || return 1
+    _svc_compose up -d --build "$@" || return 1
   else
-    _svc_compose up -d || return 1
+    _svc_compose up -d "$@" || return 1
   fi
-  svc_wait_ready || return 1
+  # SVC_HEALTH_URL is the whole stack's: waiting on it after starting only
+  # `worker` would time out whenever the service behind it is down.
+  if [[ $# -gt 0 ]]; then
+    [[ -n "${SVC_HEALTH_URL:-}" ]] && log_info "service: started $*; SVC_HEALTH_URL is checked on a full start only"
+  else
+    svc_wait_ready || return 1
+  fi
   _svc_print_urls
 }
 
@@ -514,17 +536,21 @@ _svc_proc_start_all() {
   return 0
 }
 
-# Usage: svc_stop; stop the services. Nothing running is not an error.
+# Usage: svc_stop [service ...]; stop the services. Nothing running is not an error.
+# Service names are compose only: compose stop on just those (never down).
 # Returns: 0 stopped or nothing running; 1 a process did not stop or docker failed; 2 bad configuration.
 # Output: stderr log lines; compose output.
 svc_stop() {
   _svc_backend || return
+  _svc_parse_names svc_stop "$@" || return
   local limit
   limit="$(_svc_timeout SVC_STOP_TIMEOUT 10)" || return 2
   if [[ "$SVC_BACKEND" == "compose" ]]; then
     check_docker || return 1
     _svc_compose_cmd || return 1
-    if [[ "${SVC_STOP_MODE:-}" == "stop" ]]; then
+    if [[ ${#_SVC_WANT[@]} -gt 0 ]]; then
+      _svc_compose stop --timeout "$limit" "${_SVC_WANT[@]}"
+    elif [[ "${SVC_STOP_MODE:-}" == "stop" ]]; then
       _svc_compose stop --timeout "$limit"
     else
       _svc_compose down --timeout "$limit"
@@ -563,11 +589,14 @@ svc_stop() {
   return $rc
 }
 
-# Usage: svc_restart [--build]; svc_stop then svc_start.
+# Usage: svc_restart [--build] [service ...]; svc_stop then svc_start.
 # Returns: as svc_stop when it fails, else as svc_start.
 # Output: as svc_stop and svc_start.
 svc_restart() {
-  svc_stop || return
+  local -a names=()
+  local a
+  for a in "$@"; do [[ "$a" == --build ]] || names+=("$a"); done
+  svc_stop ${names[@]+"${names[@]}"} || return
   svc_start "$@"
 }
 
@@ -618,7 +647,8 @@ svc_status() {
   return $ok
 }
 
-# Usage: svc_logs [name]; follow the logs of one service, or all of them.
+# Usage: svc_logs [name ...]; follow the logs of the named services, or all of them.
+# proc takes one name; compose any number.
 # SVC_LOGS_FOLLOW=0 prints the last 100 lines and returns instead.
 # Returns: 0 done (or no logs yet); 1 compose unavailable; 2 bad configuration or unknown name; else the log tool's code.
 # Output: stdout the logs; stderr log lines.
@@ -629,10 +659,16 @@ svc_logs() {
     _svc_compose_cmd || return 1
     local -a args=(logs)
     if [[ "$follow" == 1 ]]; then args+=(-f); else args+=(--tail 100); fi
-    [[ -n "$want" ]] && args+=("$want")
+    local n
+    for n in "$@"; do
+      [[ -n "$n" ]] || continue
+      _svc_name_ok "$n" || { log_error "service: svc_logs: '$n' is not a service name"; return 2; }
+      args+=("$n")
+    done
     _svc_compose "${args[@]}"
     return
   fi
+  [[ $# -le 1 ]] || { log_error "service: svc_logs: the proc backend takes one name, got $#"; return 2; }
   _svc_parse_procs || return
   local root i found=0
   root="$(_svc_root)"

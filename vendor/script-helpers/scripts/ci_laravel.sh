@@ -51,7 +51,7 @@ SCRIPT_HELPERS_DIR="${SCRIPT_HELPERS_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 
 # shellcheck source=/dev/null
 source "${SCRIPT_HELPERS_DIR}/helpers.sh"
-shlib_import logging help ci_stack
+shlib_import logging help ci_stack guards
 
 usage() { show_help "${BASH_SOURCE[0]}"; }
 
@@ -218,7 +218,7 @@ fi
 # ---------------------------------------------------------------------------
 step_failed() {   # <label> <command> <rc>
   [[ "$3" -eq 0 ]] && return 0
-  log_error "${1} failed (exit ${3}): ${2}"
+  log_error "${1} failed (exit ${3}): $(guards_typed_e "$2")"
   exit "$3"
 }
 
@@ -246,6 +246,12 @@ app_env_args() {
   fi
 }
 
+# in_workdir <command...>; the command, in the project. For
+# guards_run_untrusted (lib/guards.sh), which runs it in a subshell: what the
+# project's tools print goes to stderr as '<step>: ...', and no line of it is
+# a GitHub workflow command.
+in_workdir() { cd "$abs_workdir" && "$@"; }
+
 run_step() {   # <label> <command>
   local label="$1" command="$2" rc=0
   [[ -n "$command" ]] || { log_info "${label}: skipped (no command)"; return 0; }
@@ -259,8 +265,8 @@ run_step() {   # <label> <command>
   done < <(app_env_args)
 
   if [[ -z "$php_image" ]]; then
-    log_info "${label} (host): ${command}"
-    ( cd "$abs_workdir" && env "${pairs[@]}" bash -c "$command" ) || rc=$?
+    log_info "${label} (host): $(guards_typed_e "$command")"
+    guards_run_untrusted "$label" in_workdir env "${pairs[@]}" bash -c "$command" || rc=$?
     step_failed "$label" "$command" "$rc"
     return 0
   fi
@@ -278,9 +284,9 @@ run_step() {   # <label> <command>
   local net_args=()
   [[ -n "$db_network" ]] && net_args=(--network "$db_network")
 
-  log_info "${label} (${php_image}): ${command}"
+  log_info "${label} (${php_image}): $(guards_typed_e "$command")"
   # bash -c, not -lc: a login shell sources /etc/profile and replaces PATH.
-  docker run --rm -t \
+  guards_run_untrusted "$label" docker run --rm -t \
     ${user_args[@]+"${user_args[@]}"} \
     ${net_args[@]+"${net_args[@]}"} \
     "${env_args[@]}" \

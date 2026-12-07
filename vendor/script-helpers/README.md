@@ -1,4 +1,4 @@
-![script-helpers: reusable Bash and PowerShell helpers. 48 Bash modules, 32 PowerShell mirrors, runs on the bash 3.2 macOS ships.](docs/assets/hero.svg)
+![script-helpers: reusable Bash and PowerShell helpers. 49 Bash modules, 32 PowerShell mirrors, runs on the bash 3.2 macOS ships.](docs/assets/hero.svg)
 
 Reusable Bash and PowerShell helpers. Source modules you need (docker, logging, dialog, file, json, ports, etc.) and reuse them across scripts.
 
@@ -30,7 +30,9 @@ bash tests/portability_test.sh   # static scan for GNU-only and bash-4-only cons
 ```
 
 CI runs the suite on macOS under `/bin/bash` for every change touching shell
-code. See `docs/usage.md` for the iOS verbs (`./dev deploy ios`) and the
+code. A pull request that touches only `docs/**`, `site/**` or `*.md`
+(not `CHANGELOG.md`) skips the shell steps and the Windows and PowerShell jobs;
+`scripts/ci_docs_only.sh` decides. See `docs/usage.md` for the iOS verbs (`./dev deploy ios`) and the
 preflight `ios` stack.
 
 ShellCheck gates every tracked shell file: `*.sh`, plus files with a `sh`, `bash`,
@@ -40,6 +42,10 @@ ShellCheck gates every tracked shell file: `*.sh`, plus files with a `sh`, `bash
 make lint-shell                            # scripts/lint_shell.sh, fails on a warning or error
 SHELLCHECK_SEVERITY=info make lint-shell      # stricter local run
 ```
+
+actionlint checks `.github/workflows` in CI: `make lint-actionlint` runs
+`scripts/lint_actionlint.sh`, which downloads the version pinned in
+`lib/ci_defaults.sh` and refuses an archive whose SHA-256 does not match.
 
 Windows / PowerShell support
 -----------------------------
@@ -268,6 +274,7 @@ Loader and modules
 - `foxguard.sh`: find, install and verify the pinned foxguard scanner.
 - `gitleaks.sh`: find and install the pinned gitleaks secret scanner.
 - `scanner.sh`: which gitleaks or foxguard on `PATH` may run: the pinned version or newer.
+- `guards.sh`: guard rules with `error`/`warn`/`off` levels from flags, `.wp-guards.yml` or CI env; annotations, summary table, exit status; untrusted text and tool logs printed so that none runs as a GitHub workflow command.
 - `serve.sh`: serve a static site directory for preview. CLI: `bin/serve-pages`.
 - `service.sh`: start, stop, status, logs and readiness for a repository's services, through docker compose or as native processes.
 - `docs_site.sh`: build, serve, preview and check a repository's documentation site with MkDocs.

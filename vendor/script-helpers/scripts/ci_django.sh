@@ -59,7 +59,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT_HELPERS_DIR="${SCRIPT_HELPERS_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 source "${SCRIPT_HELPERS_DIR}/helpers.sh"
-shlib_import logging help ci_stack
+shlib_import logging help ci_stack guards
 
 usage() { show_help "${BASH_SOURCE[0]}"; }
 
@@ -245,7 +245,7 @@ step_env() {
 }
 
 step_failed() {   # <label> <command> <rc>
-  log_error "$1 failed (exit $3): $2"
+  log_error "$1 failed (exit $3): $(guards_typed_e "$2")"
   exit "$3"
 }
 
@@ -290,6 +290,12 @@ require_step_command() {   # <label> <command>
   exit 1
 }
 
+# in_workdir <command...>; the command, in the project. For
+# guards_run_untrusted (lib/guards.sh), which runs it in a subshell: what the
+# project's tools print goes to stderr as '<step>: ...', and no line of it is
+# a GitHub workflow command.
+in_workdir() { cd "$abs_workdir" && "$@"; }
+
 run_step() {   # <label> <command>
   local label="$1" command="$2"
   [[ -n "$command" ]] || { log_info "${label}: skipped (no command)"; return 0; }
@@ -299,14 +305,14 @@ run_step() {   # <label> <command>
   while IFS= read -r pair; do env_args+=(-e "$pair"); done < <(step_env)
 
   if [[ -z "$python_image" ]]; then
-    log_info "${label} (host): ${command}"
+    log_info "${label} (host): $(guards_typed_e "$command")"
     local -a exports=()
     while IFS= read -r pair; do exports+=("$pair"); done < <(step_env)
-    ( cd "$abs_workdir" && env "${exports[@]}" bash -c "$command" ) || step_failed "$label" "$command" "$?"
+    guards_run_untrusted "$label" in_workdir env "${exports[@]}" bash -c "$command" || step_failed "$label" "$command" "$?"
     return 0
   fi
 
-  log_info "${label} (${python_image}): ${command}"
+  log_info "${label} (${python_image}): $(guards_typed_e "$command")"
   local -a net_args=()
   [[ -n "$db_network" ]] && net_args=(--network "$db_network")
   local -a user_args=()
@@ -322,7 +328,7 @@ run_step() {   # <label> <command>
   # with ModuleNotFoundError.
   #
   # bash -c, not -lc: a login shell replaces PATH with /etc/profile's default.
-  docker run --rm \
+  guards_run_untrusted "$label" docker run --rm \
     ${net_args[@]+"${net_args[@]}"} \
     ${user_args[@]+"${user_args[@]}"} \
     -e HOME=/tmp \

@@ -5,7 +5,7 @@
 BASH_BIN := $(shell command -v bash 2>/dev/null)
 SHELL := $(if $(BASH_BIN),$(BASH_BIN),/bin/bash)
 
-.PHONY: help examples example_logging example_env example_json example_dialog_input example_download example_docker example_package_publish lint-docs lint-shell lint-workflows install-git-hooks test test-bash32 docs-deps docs-serve docs-build docs-preview docs-check docs-clean
+.PHONY: help examples example_logging example_env example_json example_dialog_input example_download example_docker example_package_publish lint-docs lint-shell lint-workflows lint-actionlint install-git-hooks test test-bash32 docs-deps docs-serve docs-build docs-preview docs-check docs-clean
 
 help:
 	@echo "Available targets:"
@@ -15,6 +15,7 @@ help:
 	@echo "  make lint-docs                # Verify docs cover modules and functions"
 	@echo "  make lint-shell               # ShellCheck every tracked shell file; fails on a finding (SHELLCHECK_SEVERITY, default warning)"
 	@echo "  make lint-workflows           # Refuse disallowed actions, persisted checkout tokens, secrets: inherit"
+	@echo "  make lint-actionlint          # actionlint (pinned, SHA-256 checked) on .github/workflows"
 	@echo "  make test                     # Run tests under tests/"
 	@echo "  make test-bash32              # Run tests under bash 3.2 (macOS's shell)"
 	@echo "  make install-git-hooks        # Install pre-commit hook to run lint-docs"
@@ -110,6 +111,9 @@ lint-shell:
 
 lint-workflows:
 	@bash scripts/check_workflow_actions.sh
+
+lint-actionlint:
+	@bash scripts/lint_actionlint.sh
 
 test-bash32:
 	@bash scripts/local_test_bash32.sh

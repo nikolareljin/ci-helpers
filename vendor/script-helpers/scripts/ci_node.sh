@@ -32,7 +32,16 @@ SCRIPT_HELPERS_DIR="${SCRIPT_HELPERS_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 
 # shellcheck source=/dev/null
 source "$SCRIPT_HELPERS_DIR/helpers.sh"
-shlib_import help logging ci_defaults
+shlib_import help logging ci_defaults guards
+
+# step <prefix> <command> <runner...>; logs the command as typed and runs it
+# through guards_run_untrusted (lib/guards.sh): what the project's tools print
+# goes to stderr with the prefix, and no line of it is a GitHub workflow command.
+step() {
+  local prefix="$1" cmd="$2"; shift 2
+  log_info "$(guards_typed_e "$cmd")"
+  guards_run_untrusted "$prefix" "$@" "$cmd"
+}
 
 WORKDIR="."
 NO_INSTALL=false
@@ -101,20 +110,16 @@ if [[ "$USE_DOCKER" == "true" ]]; then
   # Measured 2026-09-22 against node:24-bookworm: the toolchain resolves under -c.
   DOCKER_CMD+=("$IMAGE" bash -c)
   if [[ "$NO_INSTALL" == "false" ]]; then
-    log_info "$INSTALL_CMD"
-    "${DOCKER_CMD[@]}" "$INSTALL_CMD"
+    step install "$INSTALL_CMD" "${DOCKER_CMD[@]}"
   fi
   if [[ "$SKIP_LINT" == "false" ]]; then
-    log_info "$LINT_CMD"
-    "${DOCKER_CMD[@]}" "$LINT_CMD"
+    step lint "$LINT_CMD" "${DOCKER_CMD[@]}"
   fi
   if [[ "$SKIP_TEST" == "false" ]]; then
-    log_info "$TEST_CMD"
-    "${DOCKER_CMD[@]}" "$TEST_CMD"
+    step test "$TEST_CMD" "${DOCKER_CMD[@]}"
   fi
   if [[ "$SKIP_BUILD" == "false" ]]; then
-    log_info "$BUILD_CMD"
-    "${DOCKER_CMD[@]}" "$BUILD_CMD"
+    step build "$BUILD_CMD" "${DOCKER_CMD[@]}"
   fi
 else
   if ! command -v npm >/dev/null 2>&1; then
@@ -123,20 +128,16 @@ else
   fi
   pushd "$WORKDIR" >/dev/null
   if [[ "$NO_INSTALL" == "false" ]]; then
-    log_info "$INSTALL_CMD"
-    bash -lc "$INSTALL_CMD"
+    step install "$INSTALL_CMD" bash -lc
   fi
   if [[ "$SKIP_LINT" == "false" ]]; then
-    log_info "$LINT_CMD"
-    bash -lc "$LINT_CMD"
+    step lint "$LINT_CMD" bash -lc
   fi
   if [[ "$SKIP_TEST" == "false" ]]; then
-    log_info "$TEST_CMD"
-    CI="${CI:-true}" bash -lc "$TEST_CMD"
+    step test "$TEST_CMD" env "CI=${CI:-true}" bash -lc
   fi
   if [[ "$SKIP_BUILD" == "false" ]]; then
-    log_info "$BUILD_CMD"
-    bash -lc "$BUILD_CMD"
+    step build "$BUILD_CMD" bash -lc
   fi
   popd >/dev/null
 fi

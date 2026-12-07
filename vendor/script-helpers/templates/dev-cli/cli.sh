@@ -20,6 +20,12 @@
 #
 #     project_run() { flutter run -d "${DEV_DEVICE:-linux}"; }
 #
+# An override reads the parsed options (DEV_TARGET, DEV_DEVICE, DEV_ARGS ...)
+# or DEV_VERB_ARGS, the words after the verb as typed. Target words (backend,
+# frontend, web ...) are parsed into DEV_TARGET, the last one winning, so
+# `./dev start backend frontend` is DEV_TARGET=frontend and
+# DEV_VERB_ARGS=(backend frontend).
+#
 # Anything not overridden falls back to the shared implementation, which drives
 # script-helpers' android/flutter/gradle/screencap modules.
 
@@ -47,6 +53,8 @@ DEV_VERBOSE=false
 # verb_deploy for why this is pinned rather than left to adb's default.
 DEV_USER="${DEV_USER:-0}"
 declare -a DEV_ARGS=()
+# The words after the verb, as typed; set by main before parsing.
+declare -a DEV_VERB_ARGS=()
 
 parse_dev_options() {
   while [[ $# -gt 0 ]]; do
@@ -101,6 +109,36 @@ not_applicable() {
 dev_has_services() {
   [[ -n "${SVC_BACKEND:-}" ]] || return 1
   shlib_import service
+}
+
+# dev_service_words [--no-build]: DEV_VERB_ARGS without this file's own options
+# (--release, --verbose, --device X, --user X), one per line, for the compose
+# backend, where a service may be named like a target word (backend, web).
+dev_service_words() {
+  local skip_build=false w skip_next=false
+  [[ "${1:-}" == --no-build ]] && skip_build=true
+  for w in ${DEV_VERB_ARGS[@]+"${DEV_VERB_ARGS[@]}"}; do
+    if [[ "$skip_next" == true ]]; then skip_next=false; continue; fi
+    case "$w" in
+      --release|--verbose) ;;
+      --device|--user) skip_next=true ;;
+      --build) [[ "$skip_build" == true ]] || printf '%s\n' "$w" ;;
+      *) printf '%s\n' "$w" ;;
+    esac
+  done
+}
+
+# dev_svc <function> [--no-build]: run svc_start, svc_stop ... with the service words (compose)
+# or with DEV_ARGS (proc, where target words are not service names).
+dev_svc() {
+  local fn="$1" w
+  local -a words=()
+  if [[ "${SVC_BACKEND:-}" == compose ]]; then
+    while IFS= read -r w; do words+=("$w"); done < <(dev_service_words "${2:-}")
+  elif [[ "${2:-}" != --no-build ]]; then
+    words=(${DEV_ARGS[@]+"${DEV_ARGS[@]}"})
+  fi
+  "$fn" ${words[@]+"${words[@]}"}
 }
 
 # --- stack detection -------------------------------------------------------
@@ -296,7 +334,7 @@ verb_run() {
 # project_stop, or is told the verb does not apply.
 verb_stop() {
   declare -f project_stop >/dev/null && { project_stop; return; }
-  if dev_has_services; then svc_stop; return; fi
+  if dev_has_services; then dev_svc svc_stop --no-build; return; fi
   local f
   for f in compose.yaml compose.yml docker-compose.yaml docker-compose.yml; do
     if [[ -f "$DEV_REPO_ROOT/$f" ]]; then
@@ -313,13 +351,13 @@ verb_stop() {
 # A target (dev, demo, prod ...) is the repository's to map, in project_start.
 verb_start() {
   declare -f project_start >/dev/null && { project_start; return; }
-  if dev_has_services; then svc_start ${DEV_ARGS[@]+"${DEV_ARGS[@]}"}; return; fi
+  if dev_has_services; then dev_svc svc_start; return; fi
   not_applicable "start" "no services declared; set SVC_BACKEND or define project_start in scripts/project.sh"
 }
 
 verb_restart() {
   declare -f project_restart >/dev/null && { project_restart; return; }
-  if dev_has_services; then svc_restart ${DEV_ARGS[@]+"${DEV_ARGS[@]}"}; return; fi
+  if dev_has_services; then dev_svc svc_restart; return; fi
   if declare -f project_stop >/dev/null && declare -f project_start >/dev/null; then
     project_stop && project_start
     return
@@ -622,6 +660,7 @@ verb_logs() {
   if [[ "$DEV_TARGET" != android && "$DEV_TARGET" != ios ]]; then
     declare -f project_logs >/dev/null && { project_logs; return; }
     if dev_has_services; then
+      if [[ "$SVC_BACKEND" == compose ]]; then dev_svc svc_logs --no-build; return; fi
       # A service name may be a target word (web, backend), parsed as the target.
       svc_logs "${DEV_ARGS[0]:-$DEV_TARGET}"
       return
@@ -785,6 +824,7 @@ main() {
     "project_${verb//-/_}" "$@"
     exit $?
   fi
+  DEV_VERB_ARGS=("$@")
   parse_dev_options "$@"
   case "$verb" in
     install)    verb_install ;;
