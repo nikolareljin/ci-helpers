@@ -565,3 +565,9 @@ jobs:
       - name: artifact_parts.sh and every script under /bin/bash
         shell: /bin/bash --noprofile --norc -e -o pipefail {0}
         run: BASH32=/bin/bash BASH32_REQUIRE=1 /bin/bash tests/bash32_compat_test.sh --scripts-only
+
+      # The vendored bump script and the gate that reads through it, on the
+      # wp-release-gate fixture.
+      - name: wp_version_bump.sh round-trips a plugin under /bin/bash
+        shell: /bin/bash --noprofile --norc -e -o pipefail {0}
+        run: BASH32=/bin/bash BASH32_REQUIRE=1 /bin/bash tests/wp_version_bump_roundtrip_test.sh

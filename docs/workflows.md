@@ -2670,6 +2670,88 @@ jobs:
       upload_artifact: true
 ```
 
+## wp-release-gate.yml
+
+Workflow: `.github/workflows/wp-release-gate.yml`
+
+Purpose: Check that every place a WordPress plugin keeps its version agrees with the release branch or tag.
+
+Run it on `release/X.Y.Z` pull requests and again on the tag. The rules are
+script-helpers'
+[`ci_wp_release_gate.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_release_gatesh);
+`scripts/ci_wp_release_gate.sh --ref release/1.2.3` runs them locally, and
+[`wp_version_bump.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptswp_version_bumpsh)
+`--bump 1.2.3` writes the versions they read. The workflow reads the checkout
+and writes nothing.
+
+Each rule has an id and a level (`error`, `warn`, `off`), set per run with
+`rule_levels` or in `.wp-guards.yml` in the working directory. A rule set under
+`rules:` in that file wins over `rule_levels`; `level` wins over the file's
+`level:`. At `warn` a rule reports and the run passes:
+
+| Rule | Fails on |
+|---|---|
+| `release.version` | the main file `Version:`, the readme `Stable tag:`, `version_constant`, or `"version"` in `package.json` or `composer.json` differs from the release version; a missing or duplicated source |
+| `release.changelog` | `CHANGELOG.md` has no `## [X.Y.Z]` (or `## X.Y.Z`) heading |
+| `release.readme-changelog` | the readme `== Changelog ==` has no `= X.Y.Z =` entry |
+| `release.upgrade-notice` | the readme `== Upgrade Notice ==` has no `= X.Y.Z =` entry |
+
+A failure names the file, the line and both values:
+`readme.txt` line 7, `Stable tag: is '1.1.9', release is '1.2.0'`.
+`package.json` and `composer.json` are compared only when they exist and hold a
+`"version"`.
+
+The release version comes from `version`, else `ref`, else the event: the head
+branch of a pull request, or the pushed branch or tag.
+
+| Event ref | Result |
+|---|---|
+| head branch or pushed branch `release/1.2.3` or `release/v1.2.3` | checked as `1.2.3` |
+| tag `1.2.3` or `v1.2.3` | checked as `1.2.3` |
+| any other branch or tag | skipped with a notice, `checked` is `false` |
+
+A `version` or `ref` input is always checked, and the run fails when it is not
+`X.Y.Z` (a pre-release such as `1.2.3-rc.1` counts). `main_file`, `readme`,
+`version_constant`, `constant_file`, `changelog` and `level` take a name: a
+value that starts with `-` fails the run.
+
+Inputs:
+- `runner` (string, default `ubuntu-latest`)
+- `working_directory` (string, default `.`) - the plugin directory; `.wp-guards.yml` is read from it
+- `concurrency_key` (string, default `""`) - empty keys the group on the working directory
+- `submodules` (string, default `false`)
+- `version` (string, default `""`) - the release version, `X.Y.Z` or `vX.Y.Z`; exclusive with `ref`
+- `ref` (string, default `""`) - a branch or tag to take the version from: `release/1.2.3`, `v1.2.3`, `refs/tags/1.2.3`
+- `main_file` (string, default `""`) - empty: `<directory name>.php`, else the only root `*.php` with a `Plugin Name:` header
+- `readme` (string, default `""`) - empty: `readme.txt`, any case
+- `no_readme` (boolean, default `false`) - the plugin has no readme: `Stable tag:` and the two readme rules are not checked
+- `version_constant` (string, default `""`) - a PHP constant that must hold the version, as `define('NAME', 'X')` or `const NAME = 'X'`
+- `constant_file` (string, default `""`) - the file that defines it; empty: the main file
+- `changelog` (string, default `""`) - empty: `CHANGELOG.md`
+- `allow_trunk` (boolean, default `false`) - accept `Stable tag: trunk`
+- `level` (string, default `""`) - `error`, `warn` or `off` for every rule not set in `rule_levels`; empty keeps `error`
+- `rule_levels` (string, default `""`) - `id=level,id=level`, e.g. `release.upgrade-notice=off`
+- `timeout_minutes` (number, default `10`)
+
+Outputs:
+- `checked` - `true` when the rules ran, `false` when the event ref was skipped
+- `version` - the release version the sources were compared with, empty when skipped
+
+Example:
+
+```yaml
+on:
+  pull_request:
+  push:
+    tags: ["*"]
+jobs:
+  release-gate:
+    uses: nikolareljin/ci-helpers/.github/workflows/wp-release-gate.yml@production
+    with:
+      version_constant: MY_PLUGIN_VERSION
+      rule_levels: release.upgrade-notice=warn
+```
+
 ## tauri-scan.yml
 
 Workflow: `.github/workflows/tauri-scan.yml`

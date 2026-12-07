@@ -1,0 +1,213 @@
+name: wp-release-gate
+# Check that every place a WordPress plugin keeps its version agrees with the
+# release being cut: the main file Version: header, the readme Stable tag:,
+# an optional PHP constant, package.json and composer.json, plus an entry for
+# the version in CHANGELOG.md and in the readme's Changelog and Upgrade Notice.
+# Meant for release/X.Y.Z pull requests and again for the tag, so a plugin
+# whose header says 1.2.0 and whose readme says 1.1.9 fails before the tag.
+#
+# The rules live in script-helpers' ci_wp_release_gate.sh, so
+# `scripts/ci_wp_release_gate.sh --ref release/1.2.3` runs the same check
+# locally, and `scripts/wp_version_bump.sh --bump 1.2.3` writes the versions it
+# reads. This workflow reads the checkout and writes nothing.
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        default: ubuntu-latest
+      working_directory:
+        type: string
+        default: "."
+      # Empty keys the group on the working directory, so two plugins in one
+      # repository do not cancel each other.
+      concurrency_key:
+        type: string
+        default: ""
+      submodules:
+        type: string
+        default: "false"
+      # The release version, X.Y.Z or vX.Y.Z. Empty takes it from `ref`.
+      version:
+        type: string
+        default: ""
+      # A branch or tag to take the version from: release/1.2.3, v1.2.3,
+      # refs/tags/1.2.3. Empty uses the event: the pull request's head branch,
+      # else the pushed ref. An event ref that is not release/<version> or a
+      # version tag is skipped with a notice; a `ref` or `version` given here
+      # is always checked, and fails when it is not a version.
+      ref:
+        type: string
+        default: ""
+      # Empty: <directory name>.php, else the only root *.php with a
+      # "Plugin Name:" header.
+      main_file:
+        type: string
+        default: ""
+      # Empty: readme.txt, any case.
+      readme:
+        type: string
+        default: ""
+      # The plugin has no readme: Stable tag: and the two readme rules are
+      # not checked.
+      no_readme:
+        type: boolean
+        default: false
+      # A PHP constant that must hold the version too, as define('NAME', 'X')
+      # or const NAME = 'X'.
+      version_constant:
+        type: string
+        default: ""
+      # Empty: the main file.
+      constant_file:
+        type: string
+        default: ""
+      # Empty: CHANGELOG.md.
+      changelog:
+        type: string
+        default: ""
+      allow_trunk:
+        type: boolean
+        default: false
+      # error, warn or off for every rule not set in rule_levels. Empty keeps
+      # the script's default (error).
+      level:
+        type: string
+        default: ""
+      # "id=level,id=level", e.g. "release.upgrade-notice=off".
+      rule_levels:
+        type: string
+        default: ""
+      timeout_minutes:
+        type: number
+        default: 10
+    outputs:
+      checked:
+        description: "`true` when the rules ran, `false` when the event ref was not a release branch or version tag."
+        value: ${{ jobs.gate.outputs.checked }}
+      version:
+        description: The release version the sources were compared with, empty when skipped.
+        value: ${{ jobs.gate.outputs.version }}
+
+concurrency:
+  group: >-
+    ci-helpers-wp-release-gate-${{ github.workflow }}-${{ inputs.concurrency_key
+    || inputs.working_directory }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    permissions:
+      contents: read
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    outputs:
+      checked: ${{ steps.gate.outputs.checked }}
+      version: ${{ steps.gate.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: ${{ inputs.submodules }}
+
+      - name: Checkout script-helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+          repository: nikolareljin/script-helpers
+          ref: c6bd834fa1be30714268976eadc5cab704d2fb62 # 0.68.0
+          path: .script-helpers
+          fetch-depth: 1
+
+      # actions/checkout refuses a path outside the workspace, and the
+      # workspace holds the plugin. The gate reads that tree, so nothing but
+      # the plugin stays in it.
+      - name: Move script-helpers out of the plugin source
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "${RUNNER_TEMP}/script-helpers"
+          mv .script-helpers "${RUNNER_TEMP}/script-helpers"
+
+      # Values as environment, not interpolated: the head branch of a pull
+      # request is the fork author's text, and an input holding a quote would
+      # otherwise break the quoting or run as code. GITHUB_HEAD_REF and
+      # GITHUB_REF are the runner's own, for the event that called this.
+      - name: Check the release versions
+        id: gate
+        shell: bash
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_REF: ${{ inputs.ref }}
+          MAIN_FILE: ${{ inputs.main_file }}
+          README: ${{ inputs.readme }}
+          NO_README: ${{ inputs.no_readme }}
+          VERSION_CONSTANT: ${{ inputs.version_constant }}
+          CONSTANT_FILE: ${{ inputs.constant_file }}
+          CHANGELOG: ${{ inputs.changelog }}
+          ALLOW_TRUNK: ${{ inputs.allow_trunk }}
+          GATE_LEVEL: ${{ inputs.level }}
+          WP_GUARDS_RULE_LEVELS: ${{ inputs.rule_levels }}
+          HELPER: ${{ runner.temp }}/script-helpers/scripts/ci_wp_release_gate.sh
+        run: |
+          set -euo pipefail
+          version_re='^[vV]?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'
+          if [[ -n "$RELEASE_VERSION" && -n "$RELEASE_REF" ]]; then
+            echo "::error::version and ref are exclusive: pass one"
+            exit 2
+          fi
+          # The script prints its help and exits 0 for -h or --help in any
+          # position, so an input that is an option would pass unchecked.
+          for value in "$MAIN_FILE" "$README" "$VERSION_CONSTANT" "$CONSTANT_FILE" "$CHANGELOG" "$GATE_LEVEL"; do
+            if [[ "$value" == -* ]]; then
+              echo "::error::an input starts with '-': main_file, readme, version_constant, constant_file, changelog and level take a name, not an option"
+              exit 2
+            fi
+          done
+          from_event=false
+          if [[ -n "$RELEASE_VERSION" ]]; then
+            version="$RELEASE_VERSION"
+          elif [[ -n "$RELEASE_REF" ]]; then
+            # As the script reads --ref.
+            version="${RELEASE_REF#refs/tags/}"; version="${version#refs/heads/}"; version="${version#release/}"
+          else
+            from_event=true
+            # The event's ref. A pull request from any other branch and a
+            # push of any other branch or tag are not releases: skipped
+            # below, and the name is not printed.
+            version=""
+            if [[ -n "${GITHUB_HEAD_REF:-}" ]]; then
+              case "$GITHUB_HEAD_REF" in
+                release/*) version="${GITHUB_HEAD_REF#release/}" ;;
+              esac
+            else
+              case "${GITHUB_REF:-}" in
+                refs/tags/*) version="${GITHUB_REF#refs/tags/}" ;;
+                refs/heads/release/*) version="${GITHUB_REF#refs/heads/release/}" ;;
+              esac
+            fi
+          fi
+          if [[ ! "$version" =~ $version_re ]]; then
+            if [[ "$from_event" == true ]]; then
+              echo "::notice::not a release/<version> branch or a version tag; the release versions were not checked"
+              { echo "checked=false"; echo "version="; } >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error::the version or ref input does not name a release version (X.Y.Z, vX.Y.Z, release/X.Y.Z, a pre-release such as 1.2.3-rc.1)"
+            exit 2
+          fi
+          version="${version#[vV]}"
+
+          args=(--workdir . --version "$version")
+          if [[ -n "$MAIN_FILE" ]]; then args+=(--main-file "$MAIN_FILE"); fi
+          if [[ -n "$README" ]]; then args+=(--readme "$README"); fi
+          if [[ "$NO_README" == "true" ]]; then args+=(--no-readme); fi
+          if [[ -n "$VERSION_CONSTANT" ]]; then args+=(--version-constant "$VERSION_CONSTANT"); fi
+          if [[ -n "$CONSTANT_FILE" ]]; then args+=(--constant-file "$CONSTANT_FILE"); fi
+          if [[ -n "$CHANGELOG" ]]; then args+=(--changelog "$CHANGELOG"); fi
+          if [[ "$ALLOW_TRUNK" == "true" ]]; then args+=(--allow-trunk); fi
+          if [[ -n "$GATE_LEVEL" ]]; then args+=(--level "$GATE_LEVEL"); fi
+          "$HELPER" "${args[@]}"
+          { echo "checked=true"; echo "version=${version}"; } >> "$GITHUB_OUTPUT"
