@@ -20,7 +20,8 @@ os.makedirs(bin_dir)
 os.makedirs(app)
 open(os.path.join(app, "manage.py"), "w").write("# stub project\n")
 
-# $2 is the manage.py subcommand. `test` leaves a marker: it must never run.
+# $2 is the manage.py subcommand. `test` leaves a marker, so the test below
+# knows whether the tests ran.
 stub = os.path.join(bin_dir, "python")
 open(stub, "w").write("""#!/bin/sh
 case "$2" in
