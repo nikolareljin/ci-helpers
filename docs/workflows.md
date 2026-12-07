@@ -2587,7 +2587,7 @@ jobs:
 
 Workflow: `.github/workflows/wp-plugin-check.yml`
 
-Purpose: Run WordPress plugin-check via Docker, with optional PHPUnit/lint.
+Purpose: Run WordPress plugin-check via Docker, with optional PHPUnit/lint and a default meta-check of the header, readme and license.
 
 Note: Requires Docker on the runner. Without `wp_version` or `versions`, it
 also requires the compose file named by `compose_file`, which mounts the plugin.
@@ -2610,7 +2610,10 @@ Inputs:
 - `admin_password` (string, default `""`: a random password per run)
 - `admin_email` (string, default `admin@example.com`)
 - `site_title` (string, default `WP Test Site`)
-- `meta_check_script` (string, default `""`)
+- `meta_check_script` (string, default `""`) - `default` runs the [default meta-check](#default-meta-check); any other value is your own `wp eval-file` script, a path the `wpcli` container can read; empty runs none
+- `meta_level` (string, default `""`) - `error`, `warn` or `off` for every rule of the default meta-check not set in `meta_rule_levels`; empty keeps each rule's default
+- `meta_rule_levels` (string, default `""`) - `id=level,id=level`, for example `meta.uninstall=off,meta.pot=warn`
+- `meta_exclude` (string, default `""`) - comma- or newline-separated directories, relative to `plugin_src`, that the default meta-check skips, for example `tests`
 - `php_version` (string, default `""`)
 - `php_lint_command` (string, default `""`)
 - `phpcs_warning_command` (string, default `""`)
@@ -2653,6 +2656,64 @@ off.
 `test` is deliberately not in the default list: a plugin that ships a `test`
 directory would have it silently skipped.
 
+### Default meta-check
+
+`meta_check_script: default` checks the WordPress.org directory requirements
+that Plugin Check does not cover. The checks are script-helpers'
+[`ci_wp_plugin_meta_check.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_plugin_meta_checksh);
+`scripts/ci_wp_plugin_meta_check.sh --dir .` runs them locally. The script
+reads the plugin header, `readme.txt` and the source as text. It runs no PHP
+and needs no WordPress.
+
+| Rule | Default | Fails on |
+|---|---|---|
+| `meta.text-domain` | `error` | `Text Domain:` is not the slug; `Domain Path:` is not `/languages`, or is missing while `languages/` exists |
+| `meta.requires` | `error` | `Requires at least:` or `Requires PHP:` missing from the header or the readme, not a version number, or different in the two |
+| `meta.tested-up-to` | `error` | no `Tested up to:` with a version number in the readme |
+| `meta.stable-tag` | `error` | `Stable tag:` is neither the header `Version:` nor `trunk` |
+| `meta.license` | `error` | `License:` in the header, or in the readme when it has one, is not GPL-compatible |
+| `meta.license-file` | `warn` | a `LICENSE` or `COPYING` file holds another license than the header names, for example an MIT text under a GPL header |
+| `meta.readme-sections` | `error` | the readme has no Description, Installation or Changelog section |
+| `meta.external-services` | `error` | PHP calls `wp_remote_*`, `wp_safe_remote_*` or `curl_init`, and the readme has no "External services" section |
+| `meta.uninstall` | `warn` | no `uninstall.php` and no `register_uninstall_hook()` call |
+| `meta.pot` | `error` | the source has translatable strings and `languages/<slug>.pot` is missing or has none |
+| `meta.dev-leftovers` | `error` | `*.log`, `*.bak`, `*~`, `*.orig`, `*.rej`, `*.swp`, `*.swo`, `*.tmp`, `.DS_Store`, `Thumbs.db`, `error_log` or `__MACOSX` anywhere in the tree |
+
+Levels: a rule at `error` that fails also fails the job, whatever
+`fail_on_findings` says. At `warn` it reports and the job passes. `off` skips
+it. Set levels per run with `meta_level` and `meta_rule_levels`, or in a
+`.wp-guards.yml` in `plugin_src`. A rule set under `rules:` in that file wins
+over `meta_rule_levels`; `meta_level` wins over the file's `level:`.
+
+The slug is `plugin_dir`, else the first segment of `plugin_slug`. With
+`plugin_slug: my-plugin/my-plugin.php` the main file is `my-plugin.php`;
+otherwise it is `<slug>.php`, else the root PHP file with a `Plugin Name:`
+header. `.git`, `node_modules` and `vendor` are always skipped. Name other
+directories that are not the plugin, such as `tests`, in `meta_exclude`.
+
+The step runs after Plugin Check, in every leg, also when Plugin Check failed.
+Findings are annotations on the file, and where known the line. Each leg
+writes `meta-check.json` to `out_dir`, uploaded with `upload_artifact`. It
+holds every rule with its `level`, `status` (`pass`, `fail` or `off`) and
+`message`:
+
+```json
+{
+  "tool": "ci_wp_plugin_meta_check",
+  "slug": "my-plugin",
+  "ok": false,
+  "checks": {
+    "meta.stable-tag": {"ok": false, "level": "error", "status": "fail", "message": "readme.txt: Stable tag: '1.1.0' does not match Version: '1.2.0' in my-plugin.php"},
+    "meta.uninstall": {"ok": true, "level": "warn", "status": "pass", "message": ""}
+  }
+}
+```
+
+A script of your own in `meta_check_script` works as before: it runs through
+`wp eval-file`, its JSON goes to `meta-check.json`, and `fail_on_findings`
+counts each entry of `checks` with `"ok": false`. The three `meta_*` inputs do
+not apply to it. For a script file named `default`, pass `./default`.
+
 Example:
 
 ```yaml
@@ -2666,6 +2727,22 @@ jobs:
       php_version: "8.4"
       phpunit_command: "vendor/bin/phpunit"
       phpcs_warning_command: "vendor/bin/phpcs -p -s --warning-severity=1 --error-severity=0 ."
+      fail_on_findings: true
+      upload_artifact: true
+```
+
+Example, with a generated stack and the default meta-check:
+
+```yaml
+jobs:
+  plugin-check:
+    uses: nikolareljin/ci-helpers/.github/workflows/wp-plugin-check.yml@production
+    with:
+      plugin_slug: my-plugin/my-plugin.php
+      versions: '[{"wp":"6.8","php":"8.1"},{"wp":"6.8","php":"8.3"}]'
+      meta_check_script: default
+      meta_rule_levels: meta.uninstall=off,meta.license-file=error
+      meta_exclude: tests
       fail_on_findings: true
       upload_artifact: true
 ```

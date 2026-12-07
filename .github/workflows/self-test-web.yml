@@ -84,6 +84,73 @@ jobs:
         shell: bash
         run: bash tests/wp_check_verdicts.sh
 
+  # `meta_check_script: default` end to end, on a plugin that meets every
+  # rule: the script from the script-helpers checkout, the slug and main file
+  # taken from plugin_slug, and the report written beside plugin-check.json.
+  # The fixture calls wp_remote_get, has a translatable string and ships a
+  # license file, so those three rules check something instead of passing on
+  # nothing. Plugin Check itself finds nothing in it.
+  wp-check-default-meta-check-passes-a-clean-plugin:
+    uses: ./.github/workflows/wp-plugin-check.yml
+    with:
+      plugin_slug: meta-fixture/meta-fixture.php
+      plugin_src: tests/fixtures/wp-meta-clean
+      versions: '[{"wp":"7.1","php":"8.4"}]'
+      meta_check_script: default
+      fail_on_findings: true
+      upload_artifact: true
+      artifact_name: wp-check-meta-clean-results
+
+  # What the leg above published: one meta-check.json with the 11 rules, each
+  # with its level, a status of pass and no message.
+  wp-check-default-meta-check-uploads-its-report:
+    needs: wp-check-default-meta-check-passes-a-clean-plugin
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2 @ 2026-10-16
+        with:
+          name: wp-check-meta-clean-results
+          path: ${{ runner.temp }}/results
+      - name: The artifact holds the meta-check report
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/results"
+          found="$(find . -type f -name meta-check.json | LC_ALL=C sort | tr '\n' ' ')"
+          if [[ "$found" != "./meta-check.json " ]]; then
+            echo "::error::expected one meta-check.json at the top of the artifact, found '${found}'"
+            find . -type f | LC_ALL=C sort
+            exit 1
+          fi
+          if ! jq -e '
+                .tool == "ci_wp_plugin_meta_check" and .slug == "meta-fixture" and .ok == true
+                and (.checks | length) == 11
+                and ([.checks[] | .ok == true and .status == "pass" and .message == ""] | all)
+                and ([.checks | to_entries[] | select(.value.level == "warn") | .key]
+                     == ["meta.license-file", "meta.uninstall"])
+              ' meta-check.json >/dev/null; then
+            echo "::error::meta-check.json is not 11 passing rules for meta-fixture"
+            jq . meta-check.json || cat meta-check.json
+            exit 1
+          fi
+          echo "report verified: 11 rules, all pass"
+
+  # The failing direction, which `uses:` cannot express: the workflow's own
+  # meta-check step with the vendored script, on a fixture with an MIT license
+  # file under a GPL header and on one plugin per rule. A rule at error must
+  # exit 1, one at warn must report and exit 0, and each must fail alone.
+  wp-check-default-meta-check-real-verdicts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: A clean plugin passes, a bad one fails by rule
+        shell: bash
+        run: bash tests/wp_meta_check_verdicts.sh
+
   # Real WordPress tests against a real database: the fixture asserts
   # wp_insert_post exists, so a green run proves WordPress actually loaded
   # rather than the assertions passing in isolation.
@@ -1130,6 +1197,9 @@ jobs:
       - wp-check-generates-its-own-stack
       - wp-check-passes-a-clean-plugin
       - wp-check-real-verdicts
+      - wp-check-default-meta-check-passes-a-clean-plugin
+      - wp-check-default-meta-check-uploads-its-report
+      - wp-check-default-meta-check-real-verdicts
       - wp-phpunit-runs-real-wordpress-tests
       - wp-build-packages-a-plugin
       - wp-build-can-skip-the-zip
