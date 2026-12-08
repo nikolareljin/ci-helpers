@@ -13,7 +13,8 @@
 #   PACKAGE_ZIP   required; the zip, holding one top-level directory <slug>/
 #   ZIP_SHA256    required; the sha256 the zip had when it was checked
 #   SVN_URL       the repository root; default
-#                 https://plugins.svn.wordpress.org/<slug>
+#                 https://plugins.svn.wordpress.org/<slug>. https only,
+#                 or a file:// or loopback svn:// repository in a test
 #   ASSETS_DIR    a directory of banners, icons and screenshots for /assets;
 #                 empty or missing leaves /assets alone
 #   ASSETS_ROOT   when set, ASSETS_DIR must resolve inside this directory
@@ -121,6 +122,10 @@ unzip -q "$zip" -d "$pkg" || fail "the zip cannot be unpacked"
 [[ -d "$pkg/$slug" ]] || fail "the zip has no ${slug}/ directory"
 [[ -z "$(find "$pkg" ! -type f ! -type d -print)" ]] \
   || fail "the zip holds something other than files and directories"
+# Both trees are copied into a working copy. A .svn entry there is working
+# copy metadata svn would read: refused, in any case (a case-insensitive
+# filesystem opens .SVN as .svn).
+[[ -z "$(find "$pkg" -iname .svn -print)" ]] || fail "the zip holds a .svn entry"
 [[ -n "$(find "$pkg/$slug" -type f -print | head -n 1)" ]] || fail "the zip holds no files"
 
 if [[ -n "$assets" ]]; then
@@ -138,6 +143,7 @@ if [[ -n "$assets" ]]; then
     fi
     [[ -z "$(find "$assets" ! -type f ! -type d -print)" ]] \
       || fail "ASSETS_DIR holds something other than files and directories"
+    [[ -z "$(find "$assets" -iname .svn -print)" ]] || fail "ASSETS_DIR holds a .svn entry"
   fi
 fi
 
@@ -161,12 +167,13 @@ if [[ -e "$wc/tags/$version" ]]; then
   fail "/tags/${version} already exists with other files. A released version is not replaced: release a new version."
 fi
 
-# Replace the versioned files of <dir> with those of <source>. The .svn
-# directory of the working copy sits at its root, not in <dir>.
+# Replace the versioned files of $sync_to with those of $sync_from, both set
+# by the caller. The .svn directory of the working copy sits at its root,
+# not in $sync_to.
 replace_tree() {
-  local source="$1" dir="$2" line listing
+  local dir="$sync_to" line listing
   find "$dir" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-  cp -R "$source/." "$dir/"
+  cp -R "$sync_from/." "$dir/"
   # --no-ignore: svn's default global-ignores, and an svn:ignore property
   # in the repository, would leave a shipped *.so or *.a out of the commit.
   svn_do add --quiet --force --no-ignore "$dir"
@@ -182,12 +189,14 @@ replace_tree() {
 }
 
 svn_do update --quiet --set-depth infinity "$wc/trunk"
-replace_tree "$pkg/$slug" "$wc/trunk"
+sync_from="$pkg/$slug"; sync_to="$wc/trunk"
+replace_tree
 
 if [[ -n "$assets" ]]; then
   if [[ ! -d "$wc/assets" ]]; then svn_do mkdir --quiet "$wc/assets"; fi
   svn_do update --quiet --set-depth infinity "$wc/assets"
-  replace_tree "$assets" "$wc/assets"
+  sync_from="$assets"; sync_to="$wc/assets"
+  replace_tree
   # WordPress.org serves an asset with the type svn holds for it; without
   # one a browser downloads the banner instead of showing it.
   while IFS= read -r file; do

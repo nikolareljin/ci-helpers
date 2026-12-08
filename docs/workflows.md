@@ -3061,7 +3061,12 @@ What a run uploads:
 | on a tag, `dry_run: false` | 200 | `deploy` commits to WordPress.org |
 | any | 404 | built and checked; a notice says the plugin has no repository yet; nothing uploaded |
 | `dry_run: true`, a branch or a pull request | 200 | built and checked; a notice; nothing uploaded |
+| on a tag, a pre-release version (`1.2.3-rc.1`), `deploy_prerelease: false` | 200 | built and checked; a notice; nothing uploaded |
 | any | anything else | the run fails |
+
+The `gate` job applies every rule of `wp-release-gate.yml` at its default
+level, so a plugin with no `CHANGELOG.md` entry for the version fails there:
+lower a rule with `release_rule_levels`, or set `release_gate: false`.
 
 On a tag the plugin's `Version:` in the zip must be the tag (`1.2.3` or
 `v1.2.3`). A mismatch fails the `check` job before the probe, so no request
@@ -3165,7 +3170,9 @@ The plugin needs a `Version:` header in `main_file`, and for `verify_dist` a
 `readme.txt` whose `Stable tag:` is that version. Keep `assets_dir` out of the
 zip (`/.wordpress-org` in `.distignore`): `.png`, `.jpg`, `.gif` and `.svg`
 files in it get their image MIME type in Subversion, so WordPress.org shows
-them. The `deploy` job needs an Ubuntu runner.
+them. A zip or an `assets_dir` that holds a symlink or a `.svn` entry (any
+case) is refused before anything is read from WordPress.org. The `deploy` job
+needs an Ubuntu runner.
 
 Inputs:
 - `runner` (string, default `ubuntu-24.04`)
@@ -3186,6 +3193,7 @@ Inputs:
 - `release_rule_levels` (string, default `""`) - `rule_levels` of `wp-release-gate.yml`, e.g. `release.upgrade-notice=off`
 - `assets_dir` (string, default `.wordpress-org`) - banners, icons and screenshots for `/assets`, relative to `working_directory`; a plugin without the directory leaves `/assets` alone, and empty never touches it
 - `dry_run` (boolean, default `false`) - `true`: build, check and probe; upload nothing, on any ref
+- `deploy_prerelease` (boolean, default `false`) - `true`: also upload a version with a pre-release suffix; WordPress.org serves `/trunk`'s `Stable tag` to every site
 - `environment` (string, default `""`) - a GitHub Environment for the `deploy` job
 - `artifact_name` (string, default `wp-org-deploy-package`) - the artifact that holds the zip and its manifest; one name per plugin in a run
 - `retention_days` (number, default `7`)

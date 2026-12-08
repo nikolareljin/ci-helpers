@@ -20,8 +20,8 @@ name: wp-org-deploy
 #           plugins.svn.wordpress.org for the slug. 200: deploy. 404: the
 #           plugin has no repository yet, so the run stops here with a
 #           notice. Anything else fails.
-#   deploy  only on a tag, with `dry_run` false and a repository that
-#           exists. The one job that sees SVN_USERNAME and SVN_PASSWORD, in
+#   deploy  only on a tag, with `dry_run` false, a repository that exists
+#           and a version that is not a pre-release. The one job that sees SVN_USERNAME and SVN_PASSWORD, in
 #           one step. It runs no code from the plugin: the Subversion client
 #           from the runner's package archive and this library's
 #           scripts/wp_org_deploy.sh, on the artifact whose sha256 the check
@@ -134,6 +134,12 @@ on:
         default: ".wordpress-org"
       # true: build, check and probe; upload nothing, on any ref.
       dry_run:
+        type: boolean
+        default: false
+      # A version with a pre-release suffix (1.2.3-rc.1) is built and checked
+      # and not uploaded: WordPress.org serves /trunk's Stable tag to every
+      # site. true uploads it.
+      deploy_prerelease:
         type: boolean
         default: false
       # A GitHub Environment for the deploy job. The caller still passes
@@ -355,6 +361,7 @@ jobs:
           SLUG: ${{ inputs.slug }}
           VERSION: ${{ steps.package.outputs.version }}
           DRY_RUN: ${{ inputs.dry_run }}
+          DEPLOY_PRERELEASE: ${{ inputs.deploy_prerelease }}
           SVN_URL: https://plugins.svn.wordpress.org/${{ inputs.slug }}/
         run: |
           set -euo pipefail
@@ -378,6 +385,9 @@ jobs:
           elif [[ "${GITHUB_REF_TYPE:-}" != "tag" ]]; then
             mode=skip
             why="This run is not on a tag. The zip was built and checked; nothing was uploaded."
+          elif [[ "$VERSION" == *-* && "$DEPLOY_PRERELEASE" != "true" ]]; then
+            mode=skip
+            why="${VERSION} is a pre-release and deploy_prerelease is off. The zip was built and checked; nothing was uploaded."
           else
             mode=deploy
             why="${SLUG} ${VERSION} goes to WordPress.org in the deploy job."

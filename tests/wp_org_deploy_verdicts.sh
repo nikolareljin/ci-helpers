@@ -84,7 +84,7 @@ for name, perms in want.items():
 # Inputs and secrets.
 if ins["slug"].get("required") is not True:
     errs.append("slug must be required")
-for name, default in (("dry_run", False), ("verify_dist", True), ("release_gate", True)):
+for name, default in (("dry_run", False), ("deploy_prerelease", False), ("verify_dist", True), ("release_gate", True)):
     if ins[name] != {"type": "boolean", "default": default}:
         errs.append(f"{name} must be a boolean defaulting to {str(default).lower()}")
 for name, default in (("assets_dir", ".wordpress-org"), ("main_file", ""), ("environment", "")):
@@ -340,6 +340,7 @@ probe() {
   : > "$work/$c.out"; : > "$work/$c.curl"; : > "$work/$c.summary"
   rc=0
   env PATH="$work/stub:$PATH" STUB_LOG="$work/$c.curl" STUB_CODE="$code" SLUG="$slug" VERSION=1.2.0 DRY_RUN=false \
+      DEPLOY_PRERELEASE=false \
       SVN_URL="https://plugins.svn.wordpress.org/${slug}/" GITHUB_REF_TYPE=tag GITHUB_REF_NAME=1.2.0 \
       GITHUB_OUTPUT="$work/$c.out" GITHUB_STEP_SUMMARY="$work/$c.summary" "$@" \
       bash "$work/probe.sh" > "$work/$c.log" 2>&1 || rc=$?
@@ -367,6 +368,14 @@ if [[ "$rc4" != 0 || "$(out q3 mode)" != skip || "$(out q4 mode)" != skip || "$(
   bad "dry_run and a branch with an existing repository: modes '$(out q3 mode)' and '$(out q4 mode)'; expected skip twice"; show q3; show q4
 else
   echo "ok   dry_run, and a run that is not on a tag, skip the upload with a notice"
+fi
+probe q6 200 VERSION=1.3.0-rc.1 GITHUB_REF_NAME=1.3.0-rc.1
+probe q7 200 VERSION=1.3.0-rc.1 GITHUB_REF_NAME=1.3.0-rc.1 DEPLOY_PRERELEASE=true; rc7=$rc
+if [[ "$rc7" != 0 || "$(out q6 mode)" != skip || "$(out q7 mode)" != deploy ]] \
+   || ! grep -q "^::notice::WordPress.org upload skipped: 1.3.0-rc.1 is a pre-release" "$work/q6.log"; then
+  bad "a pre-release on a tag: modes '$(out q6 mode)' and, with deploy_prerelease, '$(out q7 mode)'; expected skip and deploy"; show q6; show q7
+else
+  echo "ok   a pre-release is not uploaded unless deploy_prerelease is on"
 fi
 for code in 301 403 500 503 000; do
   probe q5 "$code"
@@ -440,7 +449,7 @@ chmod +x "$work/bin/svn"
 deploy() {
   local c="$1" name="$2" version="$3" zip="$4"; shift 4
   : > "$work/$c.out"; : > "$work/$c.summary"; : > "$work/$c.argv"
-  rm -rf "$work/$c.tmp"; mkdir "$work/$c.tmp"
+  mkdir -p "$work/$c.tmp"
   rc=0
   env PATH="$work/bin:$PATH" ARGV_LOG="$work/$c.argv" REAL_SVN="$real_svn" \
       SLUG="$slug" VERSION="$version" PACKAGE_ZIP="$zip" ZIP_SHA256="$(sha "$zip")" \
@@ -615,6 +624,22 @@ refused b4 "an assets directory that is a symlink" "ASSETS_DIR is not a director
 mkdir -p "$work/checkout"
 deploy b5 a 1.3.0 "$work/v4.zip" ASSETS_DIR="$work/assets1" ASSETS_ROOT="$work/checkout"
 refused b5 "an assets directory outside the plugin's checkout" "ASSETS_DIR is outside the plugin's checkout"
+# Working-copy metadata in what is copied into the working copy: a planted
+# .svn, in any case, in the zip or in the assets.
+for name in .svn .SVN .Svn; do
+  rm -rf "$work/meta"; mkdir -p "$work/meta/$slug/includes/$name"
+  echo x > "$work/meta/$slug/$slug.php"; echo x > "$work/meta/$slug/includes/$name/wc.db"
+  rm -f "$work/meta.zip"; zip_of "$work/meta" "$work/meta.zip"
+  deploy b9 a 1.3.0 "$work/meta.zip"
+  refused b9 "a zip with a $name directory" "the zip holds a .svn entry"
+done
+rm -rf "$work/meta"; mkdir -p "$work/meta/$slug"; echo x > "$work/meta/$slug/$slug.php"; echo x > "$work/meta/$slug/.svn"
+rm -f "$work/meta.zip"; zip_of "$work/meta" "$work/meta.zip"
+deploy b9 a 1.3.0 "$work/meta.zip"
+refused b9 "a zip with a .svn file" "the zip holds a .svn entry"
+cp -R "$work/assets1" "$work/assets-meta"; mkdir "$work/assets-meta/.SVN"; echo x > "$work/assets-meta/.SVN/entries"
+deploy b10 a 1.3.0 "$work/v4.zip" ASSETS_DIR="$work/assets-meta"
+refused b10 "an assets directory with a .svn entry" "ASSETS_DIR holds a .svn entry"
 deploy b6 a 1.3.0 "$work/v4.zip" SVN_URL="http://127.0.0.1:${port}/a"
 refused b6 "a repository URL that is not https" "SVN_URL must be an https:// URL"
 deploy b7 a "1.3.0 --force" "$work/v4.zip"
