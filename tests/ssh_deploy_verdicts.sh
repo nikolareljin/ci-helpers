@@ -305,8 +305,8 @@ elif [[ -n "$(find "$work/pack" -mindepth 1 ! -name payload.tar.gz -print -quit)
 else
   echo "ok   stage: sync_excludes and the library's checkout are left out; the execute bit, a relative symlink and a name with a space survive"
 fi
-# The fixture's payload and tarball, kept for the cases below.
-mv "$work/in" "$work/fixture.in"; cp "$work/pack/payload.tar.gz" "$work/fixture.tar.gz"
+# The fixture's payload, kept for the cases below.
+mv "$work/in" "$work/fixture.in"
 payload="$work/fixture.in/payload"
 stage s2 site ""
 if [[ "$rc" != 0 || "$(out s2 files)" != 6 ]]; then
@@ -701,11 +701,25 @@ else
         GITHUB_OUTPUT="$work/$c.out" GITHUB_STEP_SUMMARY="$work/$c.summary" "$@" \
         /bin/sh -e "$work/$which.sh" ) > "$work/$c.log" 2>&1 || rc=$?
   }
-  # The build job's side, by hand: the artifact and its manifest.
-  mkdir -p "$wrt/ssh-deploy-in"
-  cp "$work/fixture.tar.gz" "$wrt/ssh-deploy-in/payload.tar.gz"
   sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
-  manifest="$(cd "$wrt/ssh-deploy-in" && sha ./payload.tar.gz)"
+  # The build job's pack step on the checkout, with the build job's PATH.
+  wstep w0 pack PATH=/usr/bin:/bin GITHUB_WORKSPACE="$src" WORKDIR=. SOURCE_DIR=site \
+    SYNC_EXCLUDES=".git, node_modules ,drafts" RUN_ID=7 RUN_ATTEMPT=2
+  manifest="$(awk '/^manifest<</ { d = substr($0, 11); on = 1; next } on && $0 == d { on = 0 } on' "$work/w0.out")"
+  if [[ "$rc" != 0 || ! "$(out w0 artifact)" =~ ^ssh-deploy-7-2-[0-9a-f]{16}$ || "$(out w0 files)" != 3 ]] \
+     || [[ "$manifest" != "$(cd "$wrt/ssh-deploy-out" && sha ./payload.tar.gz)" ]]; then
+    bad "the pack step on the fixture: exit $rc, artifact '$(out w0 artifact)', manifest '$manifest'"; show w0
+  else
+    echo "ok   the workflow's pack step writes one tarball, its sha256 manifest and a run-specific artifact name"
+  fi
+  # What upload-artifact and download-artifact do between the jobs.
+  cp -R "$wrt/ssh-deploy-out" "$wrt/ssh-deploy-in"
+  wstep w0b pack PATH=/usr/bin:/bin GITHUB_WORKSPACE="$src" WORKDIR=. SOURCE_DIR=../outside SYNC_EXCLUDES="" RUN_ID=7 RUN_ATTEMPT=2
+  if [[ "$rc" == 0 || -n "$(out w0b artifact)" ]] || ! grep -q "source_dir resolves outside the checkout" "$work/w0b.log"; then
+    bad "the pack step must refuse a source_dir outside the workspace: exit $rc"; show w0b
+  else
+    echo "ok   the workflow's pack step refuses a source_dir outside the workspace and names no artifact"
+  fi
   wsite="$work/remote/from-the-steps"
 
   wstep w1 plan MANIFEST="$manifest" REMOTE_PATH="$wsite" SSH_PORT="$port" SYNC_DELETE=false SYNC_EXCLUDES=".git" \
