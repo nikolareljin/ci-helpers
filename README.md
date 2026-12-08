@@ -25,7 +25,7 @@ Includes:
 - `release-rc-pr.yml` as a reusable `workflow_call` workflow — add 10 lines to any repo to get automatic release PRs on `release/*` branch pushes.
 - Vendored [`script-helpers`](https://github.com/nikolareljin/script-helpers) to reuse common Bash logging/utilities.
 - Preset workflows for common stacks (Shell, Java, Kotlin, Rust, C#, Node, React, Python, PHP, Laravel, Django, Pimcore, Go, Godot, Unity, Docker, Playwright, Cypress, GitHub Pages).
-- WordPress plugins: `wp-phpunit.yml` (PHPUnit against the WordPress test suite), `wp-plugin-check.yml` (Plugin Check over a WordPress/PHP matrix, with a default meta-check of header, readme and license), `wp-build.yml` (the release zip), `wp-dist-guard.yml` (the release zip, checked) and `wp-release-gate.yml` (one version in every file, on release branches and tags). See [WordPress](docs/presets.md#wordpress).
+- WordPress plugins: `wp-phpunit.yml` (PHPUnit against the WordPress test suite), `wp-plugin-check.yml` (Plugin Check over a WordPress/PHP matrix, with a default meta-check of header, readme and license and a block asset dependency check on every WordPress version), `wp-build.yml` (the release zip), `wp-dist-guard.yml` (the release zip, checked) and `wp-release-gate.yml` (one version in every file, on release branches and tags). See [WordPress](docs/presets.md#wordpress).
 - pnpm presets: `pnpm.yml` (monorepo CI with optional JUnit test result upload), `pnpm-playwright.yml` (Playwright E2E), `pnpm-cypress.yml` (Cypress component/E2E).
 - Optional E2E runs (Playwright/Cypress) via `e2e_command`.
 

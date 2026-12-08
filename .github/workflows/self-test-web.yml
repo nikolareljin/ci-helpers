@@ -180,6 +180,38 @@ jobs:
         shell: bash
         run: bash tests/wp_meta_check_verdicts.sh
 
+  # `check_block_asset_deps: true` end to end, one leg per WordPress: the
+  # fixture's editor script depends on react-jsx-runtime, which both of these
+  # register. 6.6.2 is CI_DEFAULT_WP_TEST_IMAGE of the vendored script-helpers,
+  # the first release line with the handle. The script comes from the
+  # script-helpers checkout and reads the stack Plugin Check left up. A leg
+  # where the block step was skipped fails in the workflow's own guard step,
+  # so green here means the check ran in both.
+  wp-check-block-asset-deps-pass-where-the-handle-exists:
+    uses: ./.github/workflows/wp-plugin-check.yml
+    with:
+      plugin_slug: block-fixture/block-fixture.php
+      plugin_src: tests/fixtures/wp-block-deps
+      versions: '[{"wp":"6.6.2","php":"8.3"},{"wp":"7.1","php":"8.4"}]'
+      check_block_asset_deps: true
+
+  # The failing direction, which `uses:` cannot express: the workflow's own
+  # steps with the vendored scripts on real WordPress. On the floor pinned in
+  # script-helpers (WordPress 6.5, no react-jsx-runtime) the same fixture must
+  # exit 1 and name the block, the handle and the dependency; on the later
+  # pin it must pass. Also the levels, bad input, the fallback handle and a
+  # plugin with no block type.
+  wp-check-block-asset-deps-real-verdicts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: The fixture block fails on the floor WordPress and passes on the later one
+        shell: bash
+        run: bash tests/wp_block_asset_deps_verdicts.sh
+
   # Real WordPress tests against a real database: the fixture asserts
   # wp_insert_post exists, so a green run proves WordPress actually loaded
   # rather than the assertions passing in isolation.
@@ -1280,6 +1312,8 @@ jobs:
       - wp-check-default-meta-check-passes-a-clean-plugin
       - wp-check-default-meta-check-uploads-its-report
       - wp-check-default-meta-check-real-verdicts
+      - wp-check-block-asset-deps-pass-where-the-handle-exists
+      - wp-check-block-asset-deps-real-verdicts
       - wp-phpunit-runs-real-wordpress-tests
       - wp-build-packages-a-plugin
       - wp-build-can-skip-the-zip

@@ -1,0 +1,9 @@
+{
+	"apiVersion": 3,
+	"name": "block-fixture/jsx",
+	"title": "Block Fixture JSX",
+	"category": "widgets",
+	"textdomain": "block-fixture",
+	"editorScript": "file:./index.js",
+	"style": "file:./style.css"
+}
