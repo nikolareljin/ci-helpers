@@ -128,6 +128,25 @@ if started != ['"${args[@]}"', "agent", "version"]:
     errs.append(f"fly_deploy.sh starts flyctl as {started}; expected version, deploy and agent stop on exit")
 if src_code.count('FLY_API_TOKEN="$token"') != 1:
     errs.append("fly_deploy.sh passes the token to exactly one command")
+# The script's own variable names, from every assignment, `local`,
+# `declare`, `for`, `read`, `printf -v` and `mapfile` in it. One the caller
+# exported stays exported, with the value the script gives it, unless the
+# script unsets it first.
+plain = re.sub(r"'[^'\n]*'", "''", src_code)
+own = set(re.findall(r"(?m)(?:^|[;&|(]|\b(?:then|do|else)\b)\s*([a-z_][a-z0-9_]*)\+?=", plain))
+for rest in re.findall(r"\b(?:(?:local|declare|typeset|readonly)\s+|(?:read|mapfile|readarray)\s+(?=-))([^;<\n]*)", plain):
+    rest = re.sub(r'=(?:"[^"]*"|\S*)', "", rest)
+    own.update(n for n in re.findall(r"(?:^|\s)([a-z_][a-z0-9_]*)", rest) if n != "_")
+own.update(re.findall(r"\bfor\s+([a-z_][a-z0-9_]*)\s+in\b|\bprintf\s+-v\s+([a-z_][a-z0-9_]*)", plain))
+own = {n for group in own for n in ([group] if isinstance(group, str) else group) if n}
+first = re.search(r"(?m)^[a-z_][a-z0-9_]*=|^[a-z_][a-z0-9_]*\(\)", src_code).start()
+unset = set(" ".join(re.findall(r"(?m)^unset -v (.*)$", src_code[:first])).split())
+if own - unset:
+    errs.append(f"fly_deploy.sh does not unset its own {sorted(own - unset)} before its first assignment: "
+                "a caller's export of that name would reach every child")
+if unset - own:
+    errs.append(f"fly_deploy.sh unsets {sorted(unset - own)}, which it never assigns")
+open(f"{work}/own-names", "w").write("".join(f"{name}\n" for name in sorted(own)))
 for name in ins:
     if re.search(r"(arg|flag|option|extra|token)", name):
         errs.append(f"input {name} looks like a way to pass flyctl arguments or the token")
@@ -306,6 +325,23 @@ flyctl="$work/stub/flyctl"
 # flyctl must not get it.
 RUN_CWD="$work"
 echo "the runner's stdin" > "$work/stdin"
+# The script's own variable names, exported by the caller: plan and deploy
+# get every one, and none may reach flyctl. `_` is the shell's own.
+own_env=()
+while IFS= read -r own_name; do own_env+=("$own_name=caller-$own_name"); done < "$work/own-names"
+[[ ${#own_env[@]} -ge 20 ]] || { echo "FAIL premise: fly_deploy.sh has ${#own_env[@]} variables of its own; expected 20 or more" >&2; exit 1; }
+# own_reached < <env record>: the lower-case names in it. An empty record
+# is reported too, and the callers report a missing one: neither shows
+# that nothing reached the tool.
+own_reached() {
+  local line seen=0
+  while IFS= read -r line; do
+    seen=1
+    line="${line%%=*}"
+    if [[ "$line" != _ && "$line" =~ ^[a-z_][a-z0-9_]*$ ]]; then printf '%s ' "$line"; fi
+  done
+  [[ "$seen" == 1 ]] || printf '(an empty record) '
+}
 run() {
   local c="$1" mode="$2"; shift 2
   : > "$work/$c.out"; : > "$work/$c.summary"; : > "$work/calls"
@@ -494,15 +530,19 @@ RUN_CWD="$work"
 plan() {
   local c="$1"; shift
   run "$c" plan PAYLOAD_DIR="$payload" DEPLOY_APP=ci-helpers-fixture DEPLOY_CONFIG=fly.toml DEPLOY_IMAGE= \
-    DEPLOY_STRATEGY= FLYCTL="$flyctl" FLYCTL_VERSION="$version" FLY_API_TOKEN="$token" FLY_ACCESS_TOKEN="$token" "$@"
+    DEPLOY_STRATEGY= FLYCTL="$flyctl" FLYCTL_VERSION="$version" FLY_API_TOKEN="$token" FLY_ACCESS_TOKEN="$token" \
+    "${own_env[@]}" "$@"
 }
 plan p1
+reached="$(own_reached < "$work/calls.version-env" || echo '(no record) ')"
 if [[ "$rc" != 0 || "$(out p1 files)" != 5 || "$(out p1 deployed)" != false ]]; then
   bad "plan on the fixture's payload: exit $rc, files '$(out p1 files)', deployed '$(out p1 deployed)'"; show p1
 elif [[ "$(cat "$work/calls")" != "flyctl [version]" ]]; then
   bad "plan started flyctl as: $(tr '\n' ';' < "$work/calls"); expected version only"
 elif grep -q -e '^FLY_API_TOKEN=' -e '^FLY_ACCESS_TOKEN=' -e fm2_ "$work/calls.version-env"; then
   bad "plan gave flyctl the token"
+elif [[ -n "$reached" ]]; then
+  bad "plan: the caller's export of the script's own ${reached}reached flyctl version"
 elif grep -q "^HOME=$work/home\$" "$work/calls.version-env" || ! grep -q "^HOME=$rt/fly-deploy\..*/home\$" "$work/calls.version-env"; then
   bad "plan ran flyctl with the runner's HOME, not a private one"
 elif ! grep -q '^FLY_NO_UPDATE_CHECK=1$' "$work/calls.version-env" || ! grep -q '^FLY_SEND_METRICS=false$' "$work/calls.version-env"; then
@@ -560,7 +600,8 @@ plan p19; refused p19 "a flyctl that does not start" "the flyctl binary does not
 deploy() {
   local c="$1"; shift
   run "$c" deploy PAYLOAD_DIR="$payload" DEPLOY_APP=ci-helpers-fixture DEPLOY_CONFIG=fly.toml DEPLOY_IMAGE= \
-    DEPLOY_STRATEGY= FLYCTL="$flyctl" FLYCTL_VERSION="$version" FLY_API_TOKEN="$token" DEPLOY_OTHER=1 "$@"
+    DEPLOY_STRATEGY= FLYCTL="$flyctl" FLYCTL_VERSION="$version" FLY_API_TOKEN="$token" DEPLOY_OTHER=1 \
+    "${own_env[@]}" "$@"
 }
 deploy d1 FLY_API_TOKEN=; refused d1 "no token" "fly_api_token is not set"
 deploy d2 FLY_API_TOKEN=$'  \n'; refused d2 "a token of white space" "fly_api_token is not set"
@@ -572,6 +613,7 @@ deploy d5 FLY_API_TOKEN= FLY_ACCESS_TOKEN="$token"; refused d5 "a token under th
 deploy d6 FLY_API_TOKEN="$token"$'\r\n'
 want="flyctl [version]
 flyctl [deploy] [--app] [ci-helpers-fixture] [--config] [./fly.toml] [--remote-only]"
+reached="$(own_reached < "$work/calls.version-env" || echo '(no record) ')$(own_reached < "$work/calls.env" || echo '(no record) ')"
 if [[ "$rc" != 0 || "$(out d6 deployed)" != true || "$(out d6 files)" != 5 ]]; then
   bad "deploy with the stand-in flyctl: exit $rc, deployed '$(out d6 deployed)'"; show d6
 elif [[ "$(cat "$work/calls")" != "$want" ]]; then
@@ -580,6 +622,8 @@ elif ! grep -q -x -F "FLY_API_TOKEN=$token" "$work/calls.env"; then
   bad "flyctl deploy did not get the token, without its line end, as FLY_API_TOKEN"
 elif grep -q -e '^FLY_API_TOKEN=' -e fm2_ "$work/calls.version-env"; then
   bad "the version check got the token"
+elif [[ -n "$reached" ]]; then
+  bad "deploy: the caller's export of the script's own ${reached}reached flyctl"
 elif grep -q -F -- "$token" "$work/calls" "$work/d6.log" "$work/d6.out" "$work/d6.summary"; then
   bad "the token is an argument of flyctl or in the output"
 elif grep -q '^FLY_ACCESS_TOKEN=' "$work/calls.env"; then
@@ -624,10 +668,13 @@ else
 fi
 echo "STUB_AGENT=1" > "$work/stub.conf"
 deploy d10
+reached="$(own_reached < "$work/calls.agent-env" || echo '(no record) ')"
 if [[ "$rc" != 0 || "$(tail -n 1 "$work/calls")" != "flyctl [agent] [stop]" ]]; then
   bad "a deploy that leaves flyctl's agent running: exit $rc, last call '$(tail -n 1 "$work/calls")'; expected agent stop"; show d10
 elif grep -q -e '^FLY_API_TOKEN=' -e fm2_ "$work/calls.agent-env" || [[ -n "$(left_in_rt)" ]]; then
   bad "the agent stop got the token, or the private directory is left"
+elif [[ -n "$reached" ]]; then
+  bad "the caller's export of the script's own ${reached}reached flyctl agent stop"
 else
   echo "ok   deploy: an agent flyctl left running is stopped, without the token, before its home is removed"
 fi
