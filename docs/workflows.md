@@ -2878,7 +2878,7 @@ the POT was generated from.
 | missing | pushed, pull request opened |
 | exactly that one commit on the run's commit, same tree | nothing pushed; the open pull request is reported, or opened when there is none |
 | anything else (older base, other commits, other files) | replaced by the one commit, with `--force-with-lease` on the tip that was read |
-| has an open pull request into another base | the run fails and the branch is left as it is |
+| needs replacing, and has an open pull request into another base | the run fails and the branch is left as it is |
 
 Only pull requests from this repository's `branch` count: a fork's pull
 request from a branch of the same name is ignored.
