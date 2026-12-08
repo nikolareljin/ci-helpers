@@ -1,0 +1,224 @@
+name: wp-smoke
+# Smoke-test a WordPress plugin in a throwaway compose stack, once on the
+# oldest WordPress the plugin supports (the floor) and once on the latest:
+# it activates, the front page and every admin page it registers answer 200,
+# debug.log holds no PHP fatal error, warning or notice, its REST namespaces
+# answer 200, uninstall leaves no option or transient behind, and the same
+# holds network-activated on multisite. A plugin that raises a notice on the
+# floor only fails the floor leg, with the debug.log line.
+#
+# The rules live in script-helpers' ci_wp_smoke.sh, so
+# `scripts/ci_wp_smoke.sh --dir . --wp-image <image>` runs the same check
+# locally. The script writes the compose file itself (db, wordpress, wpcli),
+# publishes no port, mounts the plugin read-only and removes containers and
+# volumes on exit: a plugin repository carries no compose file for this.
+#
+# The plugin's PHP runs in the containers. `assert_script` runs on the
+# runner, as any step of the caller's would. The job holds `contents: read`
+# and no secret.
+on:
+  workflow_call:
+    inputs:
+      # A Linux runner with docker and docker compose.
+      runner:
+        type: string
+        default: ubuntu-latest
+      # The plugin directory. .wp-guards.yml is read from here.
+      working_directory:
+        type: string
+        default: "."
+      # Empty keys the group on the working directory, so two plugins in one
+      # repository do not cancel each other.
+      concurrency_key:
+        type: string
+        default: ""
+      submodules:
+        type: string
+        default: "false"
+      # The directory name under wp-content/plugins, which is what
+      # `wp plugin activate` takes. Empty: the name of the plugin directory.
+      slug:
+        type: string
+        default: ""
+      # The WordPress image of the floor leg: the oldest WordPress the plugin
+      # supports ("Requires at least"), an apache variant of the official
+      # image, tag and index digest. Resolved on 2026-12-07 with
+      # `docker buildx imagetools inspect wordpress:6.5.5-php8.3-apache`.
+      wp_floor_image:
+        type: string
+        default: "wordpress:6.5.5-php8.3-apache@sha256:a9ea04325159fcf4a724c7fdd2d2db5454befb2f99fa59934838a46dbe348398"
+      # The WordPress image of the latest leg. Resolved on 2026-12-07 with
+      # `docker buildx imagetools inspect wordpress:7.1.3-php8.4-apache`.
+      wp_latest_image:
+        type: string
+        default: "wordpress:7.1.3-php8.4-apache@sha256:15140904b9d401b9de03d46792d2707ccbaa6408ddde538d7f6c09308030985f"
+      # MariaDB or MySQL. Resolved on 2026-12-07 with
+      # `docker buildx imagetools inspect mariadb:10.11`.
+      db_image:
+        type: string
+        default: "mariadb:10.11@sha256:aed943ea1f5904cc600bc1459fb25fe09b1a4cf76b6c1ef9a65af57a8b9f1738"
+      # WP-CLI. Resolved on 2026-12-07 with
+      # `docker buildx imagetools inspect wordpress:cli-2.12-php8.3`.
+      cli_image:
+        type: string
+        default: "wordpress:cli-2.12-php8.3@sha256:fc50189ac8d3256891d0d964f8d80cf62189eb6262f53c7fd8bfc40debd71029"
+      # Comma- or newline-separated REST namespaces that must answer 200 at
+      # /wp-json/<namespace>, e.g. "my-plugin/v1". Empty: smoke.rest does not
+      # run.
+      rest_namespaces:
+        type: string
+        default: ""
+      # Comma- or newline-separated prefixes: after uninstall no option or
+      # transient may start with one, e.g. "my_plugin_". Empty: uninstall
+      # must still work, and what it leaves is not checked.
+      option_prefixes:
+        type: string
+        default: ""
+      # The plugin's own assertion script, a path relative to
+      # working_directory. It runs on the runner against the same stack while
+      # the plugin is active; a non-zero exit fails smoke.assert.
+      assert_script:
+        type: string
+        default: ""
+      # Longest wait, in seconds, for the stack to install WordPress.
+      wait_seconds:
+        type: number
+        default: 180
+      # error, warn or off for every rule not set in rule_levels. Empty keeps
+      # each rule's default: error, except smoke.php-deprecated (warn).
+      level:
+        type: string
+        default: ""
+      # "id=level,id=level", e.g. "smoke.multisite=off,smoke.php-deprecated=error".
+      rule_levels:
+        type: string
+        default: ""
+      # Per leg.
+      timeout_minutes:
+        type: number
+        default: 20
+
+concurrency:
+  group: >-
+    ci-helpers-wp-smoke-${{ github.workflow }}-${{ inputs.concurrency_key
+    || inputs.working_directory }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    permissions:
+      contents: read
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    strategy:
+      # Both legs report: a plugin can fail the floor and pass the latest.
+      fail-fast: false
+      matrix:
+        wordpress: [floor, latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: ${{ inputs.submodules }}
+
+      - name: Checkout script-helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+          repository: nikolareljin/script-helpers
+          ref: c6bd834fa1be30714268976eadc5cab704d2fb62 # 0.68.0
+          path: .script-helpers
+          fetch-depth: 1
+
+      # actions/checkout refuses a path outside the workspace, and the
+      # workspace holds the plugin. The plugin directory is mounted into the
+      # stack, so nothing but the plugin stays in it.
+      - name: Move script-helpers out of the plugin source
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "${RUNNER_TEMP}/script-helpers"
+          mv .script-helpers "${RUNNER_TEMP}/script-helpers"
+
+      # Values as environment, not interpolated: an input holding a quote
+      # would otherwise break the quoting or run as code. Both WordPress
+      # images are passed and the leg picks its own in the script: an
+      # expression that fell back from an empty floor image to the latest
+      # one would run the floor leg on the wrong WordPress and report it
+      # green.
+      - name: Smoke-test the plugin
+        shell: bash
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          SMOKE_LEG: ${{ matrix.wordpress }}
+          SMOKE_FLOOR_IMAGE: ${{ inputs.wp_floor_image }}
+          SMOKE_LATEST_IMAGE: ${{ inputs.wp_latest_image }}
+          SMOKE_DB_IMAGE: ${{ inputs.db_image }}
+          SMOKE_CLI_IMAGE: ${{ inputs.cli_image }}
+          SMOKE_SLUG: ${{ inputs.slug }}
+          SMOKE_REST_NAMESPACES: ${{ inputs.rest_namespaces }}
+          SMOKE_OPTION_PREFIXES: ${{ inputs.option_prefixes }}
+          SMOKE_ASSERT: ${{ inputs.assert_script }}
+          SMOKE_WAIT_SECONDS: ${{ inputs.wait_seconds }}
+          SMOKE_LEVEL: ${{ inputs.level }}
+          WP_GUARDS_RULE_LEVELS: ${{ inputs.rule_levels }}
+          HELPER: ${{ runner.temp }}/script-helpers/scripts/ci_wp_smoke.sh
+        run: |
+          set -euo pipefail
+          case "$SMOKE_LEG" in
+            floor) wp_image="$SMOKE_FLOOR_IMAGE" ;;
+            latest) wp_image="$SMOKE_LATEST_IMAGE" ;;
+            *) echo "::error::the matrix leg is neither floor nor latest"; exit 2 ;;
+          esac
+          # An empty image would fall back to the script's own tag, with no
+          # digest, and an empty floor would not be the plugin's floor.
+          if [[ -z "$SMOKE_FLOOR_IMAGE" || -z "$SMOKE_LATEST_IMAGE" || -z "$SMOKE_DB_IMAGE" || -z "$SMOKE_CLI_IMAGE" ]]; then
+            echo "::error::an image input is empty: pass wp_floor_image, wp_latest_image, db_image and cli_image as name:tag@sha256:<digest>"
+            exit 2
+          fi
+
+          # One entry per line from a comma- or newline-separated list, with
+          # the blanks around an entry dropped.
+          entries() {
+            local item
+            while IFS= read -r item || [[ -n "$item" ]]; do
+              item="${item#"${item%%[![:space:]]*}"}"
+              item="${item%"${item##*[![:space:]]}"}"
+              if [[ -n "$item" ]]; then printf '%s\n' "$item"; fi
+            done <<< "$(printf '%s' "$1" | tr ',\r' '\n\n')"
+          }
+          namespaces=()
+          while IFS= read -r item; do
+            if [[ -n "$item" ]]; then namespaces+=("$item"); fi
+          done <<< "$(entries "$SMOKE_REST_NAMESPACES")"
+          prefixes=()
+          while IFS= read -r item; do
+            if [[ -n "$item" ]]; then prefixes+=("$item"); fi
+          done <<< "$(entries "$SMOKE_OPTION_PREFIXES")"
+
+          # The script prints its help and exits 0 for -h or --help in any
+          # position, so an input that is an option would pass with no stack
+          # started.
+          for value in "$SMOKE_FLOOR_IMAGE" "$SMOKE_LATEST_IMAGE" "$SMOKE_DB_IMAGE" "$SMOKE_CLI_IMAGE" \
+                       "$SMOKE_SLUG" "$SMOKE_ASSERT" "$SMOKE_WAIT_SECONDS" "$SMOKE_LEVEL" \
+                       "${namespaces[@]+"${namespaces[@]}"}" "${prefixes[@]+"${prefixes[@]}"}"; do
+            if [[ "$value" == -* ]]; then
+              echo "::error::an input starts with '-': the image inputs, slug, rest_namespaces, option_prefixes, assert_script, wait_seconds and level take a value, not an option"
+              exit 2
+            fi
+          done
+
+          args=(--dir . --wp-image "$wp_image" --db-image "$SMOKE_DB_IMAGE" --cli-image "$SMOKE_CLI_IMAGE"
+            --wait-seconds "$SMOKE_WAIT_SECONDS")
+          if [[ -n "$SMOKE_SLUG" ]]; then args+=(--slug "$SMOKE_SLUG"); fi
+          for item in "${namespaces[@]+"${namespaces[@]}"}"; do args+=(--rest-namespace "$item"); done
+          for item in "${prefixes[@]+"${prefixes[@]}"}"; do args+=(--option-prefix "$item"); done
+          if [[ -n "$SMOKE_ASSERT" ]]; then args+=(--assert "$SMOKE_ASSERT"); fi
+          if [[ -n "$SMOKE_LEVEL" ]]; then args+=(--level "$SMOKE_LEVEL"); fi
+
+          # For assert_script, next to the script's own WP_SMOKE_* variables:
+          # the leg it runs on (SMOKE_LEG, from the step) and that leg's image.
+          export SMOKE_WP_IMAGE="$wp_image"
+          echo "WordPress ${SMOKE_LEG} leg"
+          "$HELPER" "${args[@]}"

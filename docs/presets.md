@@ -436,9 +436,9 @@ jobs:
 Workflows: `.github/workflows/wp-phpunit.yml`,
 `.github/workflows/wp-plugin-check.yml`, `.github/workflows/wp-build.yml`,
 `.github/workflows/wp-dist-guard.yml`, `.github/workflows/wp-release-gate.yml`,
-`.github/workflows/wp-pot.yml`
+`.github/workflows/wp-pot.yml`, `.github/workflows/wp-smoke.yml`
 
-Six workflows cover a WordPress plugin. Use any of them alone.
+Seven workflows cover a WordPress plugin. Use any of them alone.
 
 | Workflow | Runs | script-helpers |
 |---|---|---|
@@ -448,6 +448,7 @@ Six workflows cover a WordPress plugin. Use any of them alone.
 | [`wp-dist-guard.yml`](workflows.md#wp-dist-guardyml) | `wp-build.yml` with `verify_dist` on: the zip is checked, then uploaded with its manifest | [`ci_wp_verify_dist.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_verify_distsh) |
 | [`wp-release-gate.yml`](workflows.md#wp-release-gateyml) | On a `release/X.Y.Z` pull request or a version tag: `Version:`, `Stable tag:`, the version constant, `package.json`, `composer.json` and the changelog entries all name that version | [`ci_wp_release_gate.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_release_gatesh) |
 | [`wp-pot.yml`](workflows.md#wp-potyml) | On a push to the base branch: the POT is regenerated with stable headers and, when it changed, a pull request is opened with it | [`ci_wp_make_pot.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_make_potsh) |
+| [`wp-smoke.yml`](workflows.md#wp-smokeyml) | On the floor and the latest WordPress, in a Docker stack: the plugin activates, its pages answer 200 with nothing in `debug.log`, its REST namespaces answer, uninstall leaves nothing, and the same on multisite | [`ci_wp_smoke.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_smokesh) |
 
 Each one runs the script-helpers script, so the same command runs on a laptop.
 [`php-scan.yml`](workflows.md#php-scanyml) also detects WordPress and adds a
@@ -478,6 +479,9 @@ What the plugin needs:
   unless those rules are set to `off`.
 - For `wp-pot.yml`, a `Text Domain:` equal to `slug`, and a calling job that
   grants `contents: write` and `pull-requests: write`.
+- For `wp-smoke.yml`, `wp_floor_image` set to the WordPress the plugin names
+  in `Requires at least`. The workflow writes the stack; the plugin carries no
+  compose file for it.
 
 Services: every database and WordPress container is started by the workflow
 and removed afterwards (with `wp-plugin-check.yml`, unless `cleanup` is
