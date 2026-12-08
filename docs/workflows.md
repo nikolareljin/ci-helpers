@@ -2381,6 +2381,149 @@ jobs:
       ssh_known_hosts: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
 ```
 
+## ssh-deploy.yml
+
+Workflow: `.github/workflows/ssh-deploy.yml`
+
+Purpose: Deploy a directory to any Linux host reachable by SSH. The runner
+builds, rsync sends the files to `remote_path`, and an optional command runs
+on the host. One workflow covers a VPS, a cloud VM and a machine of your own;
+[`go-deploy.yml`](#go-deployyml) is the narrower one for a single Go binary.
+
+Two jobs:
+
+| Job | Holds | Does |
+|---|---|---|
+| `build` | `contents: read`, no secret | Checks out the caller, sets up the named toolchains, runs `build_command`, packs `source_dir` without `sync_excludes` as one tarball with a sha256 manifest |
+| `deploy` | `contents: read`, the four secrets in one step | Checks out nothing of the caller's. Checks the tarball against the manifest, unpacks it with `scripts/safe_untar.py`, checks `remote_path` and the other settings, then runs `scripts/ssh_deploy.sh` |
+
+Inputs:
+
+- `runner` (string, default `ubuntu-latest`; with `php_version` set, `ubuntu-latest` runs on `ubuntu-24.04`) - the `build` job
+- `deploy_runner` (string, default `ubuntu-latest`) - the `deploy` job, which holds the SSH key. It needs OpenSSH, rsync 3 and `/usr/bin/python3`. On a Linux runner with `apt-get`, a missing `ssh`, `ssh-keygen` or `rsync` is installed (`apt-get install -y --no-install-recommends rsync openssh-client`, through `sudo -n` when not root) before the step that reads the secrets; on any other runner a missing tool fails with its name
+- `working_directory` (string, default `"."`)
+- `fetch_depth` (number, default `1`), `submodules` (string, default `"false"`)
+- `node_version`, `python_version`, `go_version`, `php_version` (string, default `""`) - toolchains for `build_command`; empty sets none up. `go_version: go.mod` reads `<working_directory>/go.mod`
+- `build_command` (string, default `""`) - runs in `working_directory` before the files are packed; empty sends the tree as checked out
+- `source_dir` (string, default `"."`) - the directory to send, relative to `working_directory`; its content lands in `remote_path`. `dist` sends only what the build wrote
+- `remote_path` (string, required) - an absolute directory on the host, created when missing
+- `sync_excludes` (string, default `.git,node_modules`) - comma-separated rsync exclude patterns. A match is not sent, and with `sync_delete` it is not deleted on the host either
+- `sync_delete` (boolean, default `false`) - delete files in `remote_path` that are not in the payload (`rsync --delete`)
+- `post_deploy_command` (string, default `""`) - runs on the host in `remote_path` after the copy, as `<post_deploy_shell> -ec '<command>'`. Several lines are fine; the first failing line stops it and fails the job
+- `post_deploy_shell` (string, default `sh`) - `sh` or `bash`
+- `ssh_port` (number, default `22`)
+- `dry_run` (boolean, default `false`) - build, pack and check; the step with the secrets is skipped and no connection is made
+- `environment` (string, default `""`) - a GitHub Environment for the `deploy` job; not used by a dry run
+- `concurrency_key` (string, default `""`) - deploys to one `remote_path` run one at a time and are never cancelled; set a key per host when two hosts share a `remote_path`
+- `timeout_minutes` (number, default `60`) - applied to each job
+
+Secrets, each needed only by a run that deploys. Pass them by name, never
+with `secrets: inherit`:
+
+- `ssh_host` - host name or IP address, without `user@` and without a port
+- `ssh_user` - the account on the host
+- `ssh_key` - a private key without a passphrase (ed25519 or RSA)
+- `ssh_known_hosts` - known_hosts line(s) for `ssh_host`. An empty value fails the job before it connects
+
+Outputs: `deployed` (`true` when this run sent the files and
+`post_deploy_command` passed), `files` (the number of files in the payload).
+
+### The host key is pinned
+
+ssh runs with `StrictHostKeyChecking=yes` against `ssh_known_hosts` only. No
+input turns the check off, no host key is fetched at run time, and ssh reads
+no config file and no agent. Make the secret once, from a machine you trust:
+
+```bash
+ssh-keyscan -t ed25519 deploy.example.org > known_hosts
+ssh-keygen -lf known_hosts                                   # the fingerprint you got
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub             # on the host: the one it has
+```
+
+Store the content of `known_hosts` as the secret when the two fingerprints
+match. For a port other than 22, add `-p <port>` to `ssh-keyscan`. A host
+that presents another key fails the deploy with nothing sent.
+
+### What the deploy refuses
+
+| Refused | Why |
+|---|---|
+| `remote_path` that is `/`, a top-level directory (`/srv`), relative, or holds `.`, `..` or a control character | A typo there, with `sync_delete`, empties the wrong directory |
+| `remote_path` that is a home directory (`/home/<user>`, or on the host the account's own home or a directory above it, by any name or symlink) or an SSH configuration directory (`.ssh`, `/etc/ssh`) | It holds `authorized_keys`: `sync_delete` removes the key the deploy logged in with |
+| `remote_path` under `/boot`, `/dev`, `/proc`, `/sys`, `/run`, or a shared system directory such as `/usr/local` or `/var/lib` | Deploy into a directory below it |
+| A payload with no file | With `sync_delete` it empties `remote_path` |
+| A symlink that is absolute or holds `..`, a device, a fifo, a socket, a file name with a control character or a backslash | Leave it out with `sync_excludes` |
+| A payload over 8 GiB or 500000 entries | The limits of `scripts/safe_untar.py` |
+| An `ssh_host` or `ssh_user` that is not a plain name, an `ssh_key` OpenSSH cannot read without a passphrase | Checked before any connection |
+
+`/var/www/html`, `/srv/app`, `/opt/my-service` and `/home/deploy/app` are
+accepted. A refused `remote_path` fails the `deploy` job in a dry run too,
+in the step before the one that reads the secrets.
+
+### What arrives on the host
+
+- rsync compares content (`--checksum`): an unchanged file is not sent again.
+- A new file gets the account's umask. The execute bit follows the payload.
+  The mode of `remote_path` itself is left alone.
+- Relative symlinks that point down arrive as symlinks.
+- The key is written to a `0600` file in a private directory that is removed
+  when the step ends. It is never a command-line argument and never printed.
+- `post_deploy_command` is the caller's own shell text and runs with the
+  rights of `ssh_user`. The account's login shell must be a POSIX shell.
+
+Example (build a site, send `dist/`, reload the web server):
+
+```yaml
+name: Deploy
+on:
+  push:
+    branches: [ main ]
+
+jobs:
+  deploy:
+    uses: nikolareljin/ci-helpers/.github/workflows/ssh-deploy.yml@production
+    with:
+      node_version: "22"
+      build_command: npm ci && npm run build
+      source_dir: dist
+      remote_path: /var/www/example.org
+      sync_delete: true
+      post_deploy_command: sudo systemctl reload nginx
+    secrets:
+      ssh_host: ${{ secrets.DEPLOY_HOST }}
+      ssh_user: ${{ secrets.DEPLOY_USER }}
+      ssh_key: ${{ secrets.DEPLOY_SSH_KEY }}
+      ssh_known_hosts: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+```
+
+Example (a PHP application; the host keeps its own `.env` and `storage`):
+
+```yaml
+jobs:
+  deploy:
+    uses: nikolareljin/ci-helpers/.github/workflows/ssh-deploy.yml@production
+    with:
+      php_version: "8.3"
+      node_version: "22"
+      build_command: composer install --no-dev --prefer-dist && npm ci && npm run build
+      remote_path: /var/www/app
+      sync_excludes: ".git,node_modules,.env,storage"
+      sync_delete: true
+      environment: production
+      post_deploy_command: |
+        php artisan migrate --force
+        php artisan config:cache
+        sudo systemctl reload php8.3-fpm nginx
+    secrets:
+      ssh_host: ${{ secrets.DEPLOY_HOST }}
+      ssh_user: ${{ secrets.DEPLOY_USER }}
+      ssh_key: ${{ secrets.DEPLOY_SSH_KEY }}
+      ssh_known_hosts: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+```
+
+A pull request can call the same job with `dry_run: true` and no secrets: it
+builds, packs and checks, and sends nothing.
+
 ## wp-build.yml
 
 Workflow: `.github/workflows/wp-build.yml`
