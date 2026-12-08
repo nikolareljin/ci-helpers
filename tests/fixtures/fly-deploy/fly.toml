@@ -1,0 +1,11 @@
+# A config for an app that does not exist. fly-deploy.yml runs on it as a
+# dry run: it is packed and checked, and Fly.io is never contacted.
+app = "ci-helpers-fixture"
+primary_region = "ams"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[http_service]
+  internal_port = 8080
+  force_https = true

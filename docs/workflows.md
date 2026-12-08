@@ -320,6 +320,161 @@ jobs:
       config_glob: "dist/*/wrangler.json"
 ```
 
+## fly-deploy.yml
+
+Workflow: `.github/workflows/fly-deploy.yml`
+
+Purpose: Deploy an app to [Fly.io](https://fly.io) with `flyctl deploy`. The
+runner packs the app directory; Fly.io builds the image from the Dockerfile
+on its own builder (`--remote-only`), or rolls out a prebuilt `image`. No
+Docker runs on the runner.
+
+The app must exist, and the app directory must hold its config file: run
+`fly launch` once and commit `fly.toml`.
+
+Two jobs:
+
+| Job | Holds | Does |
+|---|---|---|
+| `build` | `contents: read`, no secret | Checks out the caller, records the sha256 of the config file, sets up the named toolchains, runs `build_command`, packs `working_directory` without `payload_excludes` as one tarball with a sha256 manifest |
+| `deploy` | `contents: read`, the token in one step | Checks out nothing of the caller's. Installs the pinned flyctl, checks the tarball against the manifest, unpacks it with `scripts/safe_untar.py`, checks the settings, the config file and that flyctl starts, then runs `scripts/fly_deploy.sh` |
+
+Inputs:
+
+- `runner` (string, default `ubuntu-latest`) - the `build` job. It needs `rsync` and `tar`; a missing one fails with its name
+- `deploy_runner` (string, default `ubuntu-latest`) - the `deploy` job, which holds the token. Linux or macOS, x86_64 or arm64, with `curl`, `tar` and a `/usr/bin/python3` that is 3.11 or later (the macOS system Python is older); any other platform fails before a download
+- `working_directory` (string, default `"."`) - the app directory: the config file and, without `image`, the Dockerfile. All of it is the build context
+- `fetch_depth` (number, default `1`), `submodules` (string, default `"false"`)
+- `node_version`, `python_version`, `go_version` (string, default `""`) - toolchains for `build_command`; empty sets none up. `go_version: go.mod` reads `<working_directory>/go.mod`
+- `build_command` (string, default `""`) - runs in `working_directory` before the files are packed, for files the Dockerfile copies and the repository does not hold; empty sends the tree as checked out
+- `app` (string, required) - the Fly.io app: lower-case letters, digits and `-`
+- `config` (string, default `fly.toml`) - the config file, relative to `working_directory`: a `.toml` file that is in the commit
+- `image` (string, default `""`) - a prebuilt image to roll out (`--image`), such as `registry.fly.io/my-app:v1`; empty builds the payload on Fly.io
+- `strategy` (string, default `""`) - `rolling`, `immediate`, `canary` or `bluegreen`; empty uses the `[deploy]` strategy of the config file
+- `payload_excludes` (string, default `.git`) - comma-separated rsync exclude patterns. A match is not packed, so it is not in the build context; `.dockerignore` still applies on top
+- `dry_run` (boolean, default `false`) - build, pack, install flyctl and check; the step with the secret is skipped and Fly.io is not contacted
+- `environment` (string, default `""`) - a GitHub Environment for the `deploy` job; not used by a dry run
+- `concurrency_key` (string, default `""`) - deploys of one `app` run one at a time and are never cancelled; a key replaces the app in the group name
+- `timeout_minutes` (number, default `30`) - applied to each job
+
+Secret, needed only by a run that deploys. Pass it by name, never with
+`secrets: inherit`:
+
+- `fly_api_token` - a token that may deploy the app. An empty value fails the job before `flyctl deploy` starts
+
+Outputs: `deployed` (`true` when this run ran `flyctl deploy` and it passed),
+`files` (the number of files in the payload).
+
+### The token
+
+flyctl has no GitHub OIDC login, so the deploy needs a stored token. Create
+one that can deploy this app and nothing else:
+
+```bash
+fly tokens create deploy --app my-app
+```
+
+Store the output as a secret of a GitHub Environment limited to the branch
+that deploys, and name that Environment in `environment`. flyctl reads the
+token from `FLY_API_TOKEN` in its environment: it is never a command-line
+argument, never printed, and never written to a file by this workflow.
+flyctl runs with a private `HOME` that is removed when the step ends, with
+its update check and its metrics off.
+
+### flyctl is pinned
+
+`scripts/install_flyctl.sh` downloads the release named by `FLYCTL_VERSION`
+in `toolchain-pins.env` from the flyctl GitHub releases and checks the
+archive against the sha256 pinned beside it before the binary is unpacked.
+No action, no install script and no checksums file is fetched. The check
+step then requires `flyctl version` to report that version. A dry run does
+both.
+
+### The config file is checked
+
+flyctl reads the config on the runner with the token in its environment, and
+a config can name local files that flyctl uploads to the app. Two checks keep
+a file of the runner's out of a deploy:
+
+- The `build` job records the sha256 of the config before `build_command`
+  runs and refuses to pack a config that differs. What is deployed is the
+  config in the commit; `build_command` cannot write it.
+- Before flyctl starts, in a dry run too, `scripts/fly_config_check.py`
+  parses the config as TOML and reads every key in every section:
+
+| Key | Rule |
+|---|---|
+| `dockerfile`, `ignorefile`, `local_path` | A relative path with no `..` that resolves inside the app directory, symlinks followed. An http(s) URL is refused: flyctl would download it at deploy time |
+| `guest_path` | Absolute with no `..` (a path in the image), or relative under the rule above (`[[statics]]` reads it on the runner) |
+| `machine_config`, `compose` | Refused, whatever the value: each names further files that are not read here |
+| `path`, `url_prefix`, `destination`, `index_document` | Not a runner file; not checked |
+| Any other key ending in `file`, `path`, `dir`, `directory`, `src`, `config` or `compose` | Refused as unknown: the list of keys that may name a file is closed |
+
+Keys are matched without regard to case. A key that is not ASCII letters,
+digits, `_` and `-` is refused. A flat `[env]`, `args`, `metadata`, `labels`,
+`headers` or `[processes]` table holds the caller's own names
+(`FILE = "/etc/app.conf"`) and is not read. The names of the tables under
+`[checks]` are the caller's too; the tables themselves are read.
+
+A config in a subdirectory (`config: deploy/staging.toml`) names its
+Dockerfile without `..`.
+
+### What the deploy refuses
+
+| Refused | Why |
+|---|---|
+| An app directory without the `config` file, or a `config` that is absolute, a symlink, not a `.toml` file, not valid TOML, or holds `.` or `..` | flyctl deploys an existing app from its config file, and only a TOML config is checked |
+| A config that `build_command` changed | The deployed config is the one in the commit |
+| A config that names a local file by an absolute path, with `..`, or through a symlink out of the app directory | flyctl would upload a file of the runner's |
+| A config with `machine_config` or `[build.compose]`, or with an unknown key named like a path | What they name is not checked |
+| An `app` that is not lower-case letters, digits and `-`, an `image` with a space or a leading `-`, a `strategy` outside the four | Each becomes one flyctl argument |
+| A symlink that is absolute or holds `..`, a device, a fifo, a socket, a file name with a control character or a backslash | Leave it out with `payload_excludes` |
+| A payload over 8 GiB or 500000 entries | The limits of `scripts/safe_untar.py` |
+| A question from flyctl | `--yes` is never passed: a deploy that would replace a Machine with a volume stops |
+
+A refused setting fails the `deploy` job in a dry run too, in the step
+before the one that reads the secret.
+
+Example (deploy on a push to `main`):
+
+```yaml
+name: Deploy
+on:
+  push:
+    branches: [ main ]
+
+jobs:
+  deploy:
+    uses: nikolareljin/ci-helpers/.github/workflows/fly-deploy.yml@production
+    with:
+      app: my-app
+      environment: production
+    secrets:
+      fly_api_token: ${{ secrets.FLY_API_TOKEN }}
+```
+
+Example (an app in a subdirectory, built assets, a blue-green rollout):
+
+```yaml
+jobs:
+  deploy:
+    uses: nikolareljin/ci-helpers/.github/workflows/fly-deploy.yml@production
+    with:
+      working_directory: services/api
+      node_version: "22"
+      build_command: npm ci && npm run build
+      payload_excludes: ".git,node_modules"
+      app: my-api
+      config: fly.production.toml
+      strategy: bluegreen
+      environment: production
+    secrets:
+      fly_api_token: ${{ secrets.FLY_API_TOKEN }}
+```
+
+A pull request can call the same job with `dry_run: true` and no secret: it
+builds, packs, installs flyctl and checks, and sends nothing.
+
 ## Release Build Overview
 
 Workflow: `.github/workflows/release-build.yml`
