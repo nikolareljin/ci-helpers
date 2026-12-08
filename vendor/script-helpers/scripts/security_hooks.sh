@@ -75,7 +75,7 @@ sec_scan_output() {
 
 # sec_guard <check> [args]: diagnostics stay local; CI only receives a verdict.
 sec_guard() (
-  local report py rc=0 report_owner="${BASHPID-$$}" report_level="${BASH_SUBSHELL:-0}"
+  local report report_dir py rc=0 report_owner="${BASHPID-$$}" report_level="${BASH_SUBSHELL:-0}"
   trap - EXIT HUP INT TERM
   py="$(security_python || true)"
   [[ -n "$py" ]] || { security_notice Security; return 1; }
@@ -84,7 +84,7 @@ sec_guard() (
       security_notice Security
       return 1
     }
-    trap 'if [[ ${BASHPID-$$} == "$report_owner" && ${BASH_SUBSHELL:-0} == "$report_level" ]]; then rm -rf -- "${report%/*}"; fi' EXIT
+    trap 'if [[ ${BASHPID-$$} == "$report_owner" && ${BASH_SUBSHELL:-0} == "$report_level" ]]; then report_dir="${report%/*}"; [[ -z "${report_dir//\//}" ]] || rm -rf -- "$report_dir"; fi' EXIT
     trap 'exit 1' HUP INT TERM
     if ! { printf 'SCRIPT_HELPERS_PRIVATE_SECURITY_REPORT_V1\n' >"$report"; } 2>/dev/null; then
       security_notice Security
@@ -734,7 +734,7 @@ sec_foxguard_warn() {
         while IFS= read -r r; do printf '[pre-push] foxguard (%s): %s\n' "$f" "$r"; done < <(printf '%s\n' "$out" | sed -n 1,3p) | sec_foxguard_show '' ;;
     esac
   done
-  if [[ -n "$probes" ]]; then rm -rf -- "$probes"; fi
+  if [[ -n "${probes//\//}" ]]; then rm -rf -- "$probes"; fi
   [[ "$failed" -gt 0 ]] && sec_loud "the foxguard scan did NOT run on $failed of ${#files[@]} file(s) (exit $frc)."
   [[ "$unread" -gt 0 ]] && sec_loud "foxguard did NOT read $unread of $total changed file(s) (named above as not scanned)."
   if [[ "$shown" -gt 0 ]]; then
@@ -1269,7 +1269,7 @@ sec_foxguard_block() (
   tmpfix="Check that $tmp_root is writable and has free space, then push again"
   work="$(mktemp -d "$tmp_root/sh-foxguard.XXXXXX")" || { sec_foxguard_refuse "$level" "no temporary directory" "$tmpfix"; exit 1; }
   owner="${BASHPID-$$}"
-  trap 'if [[ ${BASHPID-$$} == "$owner" ]]; then rm -rf -- "$work"; fi' EXIT
+  trap 'if [[ ${BASHPID-$$} == "$owner" && -n "${work//\//}" ]]; then rm -rf -- "$work"; fi' EXIT
   trap 'exit 1' HUP INT TERM
   n=0; blocked=0; warned=0; unscanned_block=0; nfiles=0
   while read -r lref lsha rref rsha; do

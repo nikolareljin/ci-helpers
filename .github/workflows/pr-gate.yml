@@ -285,7 +285,7 @@ jobs:
         with:
           persist-credentials: false
           repository: nikolareljin/script-helpers
-          ref: c6bd834fa1be30714268976eadc5cab704d2fb62 # 0.68.0
+          ref: 2dbc5710a72c3f05febceae93c6291efbcc9cd7e # 0.68.1
           path: .script-helpers
           fetch-depth: 1
 

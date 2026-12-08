@@ -157,7 +157,7 @@ jobs:
         with:
           persist-credentials: false
           repository: nikolareljin/script-helpers
-          ref: c6bd834fa1be30714268976eadc5cab704d2fb62 # 0.68.0
+          ref: 2dbc5710a72c3f05febceae93c6291efbcc9cd7e # 0.68.1
           path: .script-helpers
           fetch-depth: 1
 
@@ -195,8 +195,8 @@ jobs:
           HELPER: ${{ runner.temp }}/script-helpers/scripts/ci_wp_make_pot.sh
         run: |
           set -euo pipefail
-          # The script prints its help and exits 0 for -h or --help in any
-          # position, so an input that is an option would pass with no POT.
+          # The script refuses an option value that starts with '-' (exit 2);
+          # this check names the input that did.
           for value in "$POT_SLUG" "$POT_NAME" "$POT_BUGS_URL" "$POT_EXCLUDE" "$POT_MIN_STRINGS" "$POT_PATH" "$POT_IMAGE" "$POT_LEVEL"; do
             if [[ "$value" == -* ]]; then
               echo "::error::an input starts with '-': slug, product_name, bugs_url, exclude, min_strings, pot_path, image and level take a value, not an option"

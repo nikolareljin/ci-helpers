@@ -198,7 +198,9 @@ else
   trap_stack_pop() {
     local n=${#_setup_hooks_paths[@]}
     [[ "$n" -gt 0 ]] || return 0
-    [[ "${1:-}" == --keep || -z "${_setup_hooks_paths[n-1]}" ]] || rm -rf -- "${_setup_hooks_paths[n-1]}"
+    local p="${_setup_hooks_paths[n-1]}"
+    # Never an empty path or "/".
+    [[ "${1:-}" == --keep || -z "${p//\//}" ]] || rm -rf -- "$p"
     unset "_setup_hooks_paths[$((n-1))]"
   }
 fi
@@ -310,10 +312,11 @@ version_stamp() {
 }
 
 # dir_arg <var> <path>: sets <var> to <path>. Returns 1, setting nothing, for
-# an empty path or "/": "$dir/x" would then be a path at the root, and the
-# callers run rm -rf and mv on such paths.
+# an empty path or "/" (any run of slashes): "$dir/x" would then be a path at
+# the root, and the callers run rm -rf and mv on such paths.
 dir_arg() {
-  case "${2:-}" in ''|/) return 1 ;; esac
+  local _dir_arg_path="${2:-}"
+  [[ -n "${_dir_arg_path//\//}" ]] || return 1
   # checked above; printf -v marks the validated copy for the scanner
   printf -v "$1" '%s' "$2"
 }
@@ -876,7 +879,9 @@ install_global() {
 }
 
 uninstall_global() {
-  local cur prev
+  local cur prev dir
+  # SCRIPT_HELPERS_HOOKS_HOME=/ would make the paths removed below /lib and /scripts.
+  dir_arg dir "$global_dir" || { echo "[setup-hooks] ERROR: not a directory for the global hooks: '$global_dir'" >&2; exit 1; }
   cur="$(git config --global --get core.hooksPath 2>/dev/null || true)"
   if [[ "$cur" != "$global_hooks" ]]; then
     echo "[setup-hooks] global core.hooksPath is '${cur:-(unset)}', not $global_hooks; left as is." >&2
@@ -890,8 +895,8 @@ uninstall_global() {
       echo "[setup-hooks] global core.hooksPath restored to $prev"
     fi
   fi
-  rm -rf -- "${global_dir:?}/hooks" "${global_dir:?}/scripts" "${global_dir:?}/lib" "${global_dir:?}/config" "${global_dir:?}/helpers.sh" "${global_dir:?}/VERSION" "$backup_file"
-  rmdir "$global_dir" 2>/dev/null || true
+  rm -rf -- "${dir:?}/hooks" "${dir:?}/scripts" "${dir:?}/lib" "${dir:?}/config" "${dir:?}/helpers.sh" "${dir:?}/VERSION" "$backup_file"
+  rmdir "$dir" 2>/dev/null || true
   echo "[setup-hooks] global hooks removed"
 }
 

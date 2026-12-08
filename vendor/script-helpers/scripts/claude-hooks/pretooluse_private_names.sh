@@ -142,7 +142,7 @@ on_exit() {
   fi
   cat -- "$err_file" >&3 2>/dev/null
   [[ "$rc" -eq 2 ]] && deny_json
-  rm -rf -- "$work_dir"
+  [[ -z "${work_dir//\//}" ]] || rm -rf -- "$work_dir"
   exit "$rc"
 }
 # shellcheck disable=SC2154  # _rc is assigned inside the trap string

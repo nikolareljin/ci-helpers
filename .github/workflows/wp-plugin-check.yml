@@ -261,7 +261,7 @@ jobs:
         with:
           persist-credentials: false
           repository: nikolareljin/script-helpers
-          ref: c6bd834fa1be30714268976eadc5cab704d2fb62 # 0.68.0
+          ref: 2dbc5710a72c3f05febceae93c6291efbcc9cd7e # 0.68.1
           path: .script-helpers
           fetch-depth: 1
 
@@ -643,8 +643,8 @@ jobs:
           # and the meta-check name it: plugin_dir, else the first segment of
           # plugin_slug.
           slug="${BLOCK_PLUGIN_DIR:-${BLOCK_PLUGIN_SLUG%%/*}}"
-          # The script prints its help and exits 0 for -h or --help in any
-          # position, so a name that is an option would pass unchecked.
+          # The script refuses an option value that starts with '-' (exit 2);
+          # this check names the input that did.
           if [[ ! "$slug" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
             echo "::error::plugin_dir or plugin_slug does not name a plugin directory (letters, digits, . _ and -); block assets NOT checked"
             exit 2

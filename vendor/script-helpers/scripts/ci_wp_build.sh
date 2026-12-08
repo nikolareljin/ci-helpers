@@ -19,16 +19,17 @@
 #                                 Same bash requirement.
 #   --docker-user <user>          User for those images, as uid:gid (default: the invoking user).
 #   --zip <true|false>            Also produce <out-dir>/<slug>-<version>.zip (default: true).
-#   -h, --help                    Show this help message.
+#   -h, --help                    Show this help message. Read only as the first
+#                                 argument; anywhere else it is exit 2.
 # EXIT_CODES:
 #   0  Tree (and zip) built (also -h/--help).
 #   1  Symlinks that cannot be packaged, no PHP file at the staged root, or a
 #      packaging step failed.
-#   2  Bad arguments: unknown option, an option without its value, missing
-#      --workdir, a bad --slug, --version or --zip, a tool missing on PATH, an
-#      --out-dir that is the plugin directory or contains it, no usable
-#      Version: header, or --exclude-from not found. An --out-dir inside the
-#      plugin is allowed and left out of the package.
+#   2  Bad arguments: unknown option, an option without its value or with one
+#      that starts with '-', missing --workdir, a bad --slug, --version or --zip,
+#      a tool missing on PATH, an --out-dir that is the plugin directory or
+#      contains it, no usable Version: header, or --exclude-from not found. An
+#      --out-dir inside the plugin is allowed and left out of the package.
 #   N  A failing composer or asset command exits with its own code.
 # EXAMPLE:
 #   scripts/ci_wp_build.sh --workdir . --out-dir build
@@ -59,7 +60,7 @@ SCRIPT_HELPERS_DIR="${SCRIPT_HELPERS_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 
 # shellcheck source=/dev/null
 source "${SCRIPT_HELPERS_DIR}/helpers.sh"
-shlib_import logging help guards
+shlib_import logging help guards safe_rm
 
 # shown <text>: a plugin value as it may go into a log_* message. A command
 # the caller typed goes through guards_typed_e: shown as typed, not cleaned.
@@ -79,20 +80,24 @@ node_image=""
 docker_user="$(id -u):$(id -g)"
 make_zip="true"
 
+# Help is read only as the first argument: `--workdir --help` is no request
+# for help, and must not end a check with exit 0.
+case "${1:-}" in -h|--help) usage; exit 0 ;; esac
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --workdir) require_value "$@" || exit 2; workdir="$2"; shift 2 ;;
-    --slug) require_value "$@" || exit 2; slug="$2"; shift 2 ;;
-    --version) require_value "$@" || exit 2; version="$2"; shift 2 ;;
-    --out-dir) require_value "$@" || exit 2; out_dir="$2"; shift 2 ;;
-    --composer-command) require_value "$@" || exit 2; composer_command="$2"; shift 2 ;;
-    --asset-command) require_value "$@" || exit 2; asset_command="$2"; shift 2 ;;
-    --exclude-from) require_value "$@" || exit 2; exclude_from="$2"; shift 2 ;;
-    --php-image) require_value "$@" || exit 2; php_image="$2"; shift 2 ;;
-    --node-image) require_value "$@" || exit 2; node_image="$2"; shift 2 ;;
-    --docker-user) require_value "$@" || exit 2; docker_user="$2"; shift 2 ;;
-    --zip) require_value "$@" || exit 2; make_zip="$2"; shift 2 ;;
-    -h|--help) usage; exit 0 ;;
+    --workdir) guards_require_value "$@" || exit 2; workdir="$2"; shift 2 ;;
+    --slug) guards_require_value "$@" || exit 2; slug="$2"; shift 2 ;;
+    --version) guards_require_value "$@" || exit 2; version="$2"; shift 2 ;;
+    --out-dir) guards_require_value "$@" || exit 2; out_dir="$2"; shift 2 ;;
+    --composer-command) guards_require_value "$@" || exit 2; composer_command="$2"; shift 2 ;;
+    --asset-command) guards_require_value "$@" || exit 2; asset_command="$2"; shift 2 ;;
+    --exclude-from) guards_require_value "$@" || exit 2; exclude_from="$2"; shift 2 ;;
+    --php-image) guards_require_value "$@" || exit 2; php_image="$2"; shift 2 ;;
+    --node-image) guards_require_value "$@" || exit 2; node_image="$2"; shift 2 ;;
+    --docker-user) guards_require_value "$@" || exit 2; docker_user="$2"; shift 2 ;;
+    --zip) guards_require_value "$@" || exit 2; make_zip="$2"; shift 2 ;;
+    -h|--help) log_error "$1 is read only as the first argument"; exit 2 ;;
     *) log_error "Unknown argument: $1"; usage; exit 2 ;;
   esac
 done
@@ -278,7 +283,7 @@ else
 fi
 
 stage="${abs_out}/${slug}"
-rm -rf -- "$stage"
+safe_rm_rf --under "$abs_out" "$stage"
 mkdir -p "$stage"
 
 # An out-dir inside the plugin is copied into the package by the rsync below:
@@ -362,7 +367,7 @@ fi
 # usual case, so this costs nothing for a plugin without symlinks.
 if [[ "$have_links" -eq 1 ]]; then
   log_info "Resolving internal symlinks into regular files"
-  rm -rf -- "$stage"
+  safe_rm_rf --under "$abs_out" "$stage"
   mkdir -p "$stage"
   guards_run_untrusted rsync rsync -aL ${excludes[@]+"${excludes[@]}"} "${abs_workdir}/" "${stage}/"
 fi

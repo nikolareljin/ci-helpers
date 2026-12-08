@@ -147,7 +147,7 @@ tmp="$(mktemp -d "${TMPDIR:-/tmp}/check_sensitive.XXXXXX" 2>/dev/null)" && [[ -n
   exit 2
 }
 chmod 700 "$tmp" 2>/dev/null || true
-trap 'if [[ ${BASHPID-$$} == "$$" ]]; then rm -rf -- "$tmp"; fi' EXIT
+trap 'if [[ ${BASHPID-$$} == "$$" && -n "${tmp//\//}" ]]; then rm -rf -- "$tmp"; fi' EXIT
 
 # ---------------------------------------------------------------- public IP
 if [[ "$REFRESH_IP" == true ]]; then

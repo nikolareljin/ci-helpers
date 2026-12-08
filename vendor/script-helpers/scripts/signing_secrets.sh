@@ -67,7 +67,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT_HELPERS_DIR="${SCRIPT_HELPERS_DIR:-${ROOT_DIR}}"
 # shellcheck source=/dev/null
 source "${SCRIPT_HELPERS_DIR}/helpers.sh"
-shlib_import logging help
+shlib_import logging help safe_rm
 
 usage() { display_help; }
 
@@ -237,7 +237,7 @@ cleanup() {
   if [[ -d "$work/gnupg" ]]; then
     gpgconf --homedir "$work/gnupg" --kill gpg-agent >/dev/null 2>&1 || true
   fi
-  rm -rf -- "$work"
+  safe_rm_rf "$work"
 }
 trap 'if [[ ${BASHPID-$$} == "$$" ]]; then cleanup; fi' EXIT
 trap 'exit 130' INT
