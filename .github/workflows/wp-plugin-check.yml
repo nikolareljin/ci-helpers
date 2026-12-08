@@ -90,7 +90,7 @@ on:
       # plugin's blocks is registered, with every dependency. A block whose
       # editor script depends on react-jsx-runtime is dropped without a message
       # before WordPress 6.6, and Plugin Check and PHPUnit do not load the
-      # editor. The plugin's built assets must be in plugin_src.
+      # editor. No build runs here: the built assets must be in plugin_src.
       check_block_asset_deps:
         type: boolean
         default: false
@@ -548,6 +548,8 @@ jobs:
             --cleanup "$cleanup" || rc=$?
           # 0, 4 and 5 are the script's verdicts on the report: WordPress is
           # installed and the plugin active. Any other code is a setup failure.
+          # A lint or PHPUnit command that itself exits 4 or 5 reads as a
+          # verdict; the block step then finds no WordPress and exits 3.
           echo "rc=${rc}" >> "${GITHUB_OUTPUT:-/dev/null}"
           exit "$rc"
 
@@ -637,12 +639,10 @@ jobs:
         run: |
           set -euo pipefail
           [[ -f "$HELPER" ]] || { echo "::error::ci_wp_block_asset_deps.sh is not in the script-helpers checkout"; exit 1; }
-          # The plugin's directory in wp-content/plugins: plugin_dir, else the
-          # first segment of "dir/file.php", else a single file without .php.
-          if [[ -n "$BLOCK_PLUGIN_DIR" ]]; then slug="$BLOCK_PLUGIN_DIR"
-          elif [[ "$BLOCK_PLUGIN_SLUG" == */* ]]; then slug="${BLOCK_PLUGIN_SLUG%%/*}"
-          else slug="${BLOCK_PLUGIN_SLUG%.php}"
-          fi
+          # The plugin's directory in wp-content/plugins, as the stack step
+          # and the meta-check name it: plugin_dir, else the first segment of
+          # plugin_slug.
+          slug="${BLOCK_PLUGIN_DIR:-${BLOCK_PLUGIN_SLUG%%/*}}"
           # The script prints its help and exits 0 for -h or --help in any
           # position, so a name that is an option would pass unchecked.
           if [[ ! "$slug" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then

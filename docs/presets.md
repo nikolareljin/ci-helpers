@@ -467,8 +467,8 @@ What the plugin needs:
 - For `meta_check_script: default`, a `readme.txt` with Description,
   Installation and Changelog sections, and a header that agrees with it. See
   the [rules](workflows.md#default-meta-check).
-- For `check_block_asset_deps`, the built block assets in `plugin_src`, and
-  the lowest supported WordPress in `versions`. See
+- For `check_block_asset_deps`, the built block assets committed under
+  `plugin_src`, and the lowest supported WordPress in `versions`. See
   [block asset dependencies](workflows.md#block-asset-dependencies).
 - Optionally a `.distignore`. Without one, `wp-build.yml` applies a default
   exclude list and prints it.

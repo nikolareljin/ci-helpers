@@ -2731,10 +2731,10 @@ one rule:
 WordPress drops a script whose dependency is not registered, without a
 message, and the block is then missing in the editor. A build with a current
 `@wordpress/scripts` depends on `react-jsx-runtime`, which core registers from
-WordPress 6.6. A plugin that declares `Requires at least: 6.3` passes Plugin
-Check, PHPUnit and an E2E run on 6.3, because none of them load the editor.
-Put the lowest WordPress the plugin supports in `versions`, so the floor is
-checked on every run:
+WordPress 6.6. A plugin that declares `Requires at least: 6.3` still passes
+Plugin Check and PHPUnit on 6.3, because neither loads the editor. Put the
+lowest WordPress the plugin supports in `versions`, so the floor is checked on
+every run:
 
 ```yaml
 versions: '[{"wp":"6.5","php":"8.1"},{"wp":"6.8","php":"8.3"}]'
@@ -2774,9 +2774,10 @@ What it reads: the block types registered with the plugin loaded and not
 without it, so core's blocks and other plugins' are not checked. The registries
 are read after `init` in a wp-cli request, where `is_admin()` is false: a
 handle registered only in the admin, or later than `init`, is reported. Script
-modules (`viewScriptModule`) are not checked. The plugin's built assets
-(`build/`, with each `*.asset.php`) must be in `plugin_src`; in a repository
-that does not commit them, point `plugin_src` at the built plugin.
+modules (`viewScriptModule`) are not checked. The workflow runs no build: the
+built assets (`build/`, with each `*.asset.php`) must be in the checkout, under
+`plugin_src`. The check sees only what WordPress registers from the files
+that are there: a script without its `*.asset.php` has no dependency to report.
 
 The plugin is named by `plugin_dir`, else the first segment of `plugin_slug`.
 The step runs after Plugin Check and the meta-check, on the same WordPress,

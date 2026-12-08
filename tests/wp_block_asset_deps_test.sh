@@ -170,8 +170,9 @@ rc="$(STUB_SRC_ENV=PLUGIN_SRC run_case hostile)"
   || bad "compose_file and wpcli_service did not reach docker as text"
 [[ "$(cat "$work/hostile/args.docker.src")" == "$(cd "$work/hostile/plugin" && pwd -P)" ]] || bad "plugin_src_env PLUGIN_SRC is not exported"
 
-# 5. The plugin directory, the level and the no-blocks switch.
-for trio in "my-plugin/my-plugin.php::my-plugin" "my-plugin::my-plugin" "hello.php::hello" \
+# 5. The plugin directory, as the stack step mounts it and the meta-check
+#    names it; the level and the no-blocks switch.
+for trio in "my-plugin/my-plugin.php::my-plugin" "my-plugin::my-plugin" "hello.php::hello.php" \
             "other/main.php:mounted-here:mounted-here" "my-plugin/src/main.php::my-plugin"; do
   IFS=: read -r in_slug in_dir want <<< "$trio"
   block slug BLOCK_PLUGIN_SLUG "$in_slug" BLOCK_PLUGIN_DIR "$in_dir"
@@ -326,6 +327,28 @@ else:
 co = by["Checkout script-helpers"]
 if "if" in co:
     errs.append("the script-helpers checkout must be unconditional")
+# The three steps that name the plugin's directory derive it one way.
+for step, var in (("Generate the WordPress stack", "PLUGIN"), ("Plugin meta-check", "META_PLUGIN"),
+                  ("Block asset dependencies", "BLOCK_PLUGIN")):
+    if "${%s_DIR:-${%s_SLUG%%%%/*}}" % (var, var) not in by[step]["run"]:
+        errs.append(f"'{step}' no longer takes the plugin directory from plugin_dir, else the first segment of plugin_slug")
+# The self-test leg that must pass runs the WordPress of the vendored pin,
+# the one tests/wp_block_asset_deps_verdicts.sh passes on.
+import re
+pins = open(f"{root}/vendor/script-helpers/lib/ci_defaults.sh").read()
+m = re.search(r'CI_DEFAULT_WP_TEST_IMAGE="\$\{CI_DEFAULT_WP_TEST_IMAGE:-wordpress:([0-9.]+)-php([0-9.]+)-apache\}"', pins)
+st = yaml.safe_load(open(f"{root}/.github/workflows/self-test-web.yml"))
+leg = st["jobs"].get("wp-check-block-asset-deps-pass-where-the-handle-exists", {})
+if m is None:
+    errs.append("vendor/script-helpers/lib/ci_defaults.sh has no CI_DEFAULT_WP_TEST_IMAGE of the form wordpress:<wp>-php<php>-apache")
+else:
+    import json
+    w = leg.get("with", {})
+    if {"wp": m.group(1), "php": m.group(2)} not in json.loads(w.get("versions", "[]")) or w.get("check_block_asset_deps") is not True:
+        errs.append(f"the self-test leg must run WordPress {m.group(1)} with PHP {m.group(2)}, the vendored CI_DEFAULT_WP_TEST_IMAGE, with check_block_asset_deps on")
+    if "wp-check-block-asset-deps-pass-where-the-handle-exists" not in st["jobs"]["assert-ran"]["needs"] \
+            or "wp-check-block-asset-deps-real-verdicts" not in st["jobs"]["assert-ran"]["needs"]:
+        errs.append("assert-ran must need both block asset legs")
 for e in errs:
     print("FAIL", e)
 sys.exit(1 if errs else 0)
