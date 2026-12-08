@@ -39,9 +39,12 @@ Keys are matched without regard to case, as flyctl matches them, and a key
 that is not ASCII letters, digits, `_` and `-` is refused: Unicode case
 folding would let `machine_config` be spelled with U+017F.
 
-A flat table named `env`, `args`, `metadata`, `labels` or `headers` holds
-the caller's own names (an environment variable, a build argument) and is
-not read; the same name over a nested table is.
+A flat table named `env`, `args`, `metadata`, `labels`, `headers` or
+`processes` holds the caller's own names (an environment variable, a build
+argument, a process group) and is not read; the same name over a nested
+table is. The table names under `[checks]` are the caller's too; the tables
+are read. A host path that is an http(s) URL is refused: flyctl downloads
+it at deploy time, so the file is in no commit.
 
 Exit 0 when the config passes, 1 on a refusal, 2 on usage. Needs Python
 3.11 or later (tomllib).
@@ -55,7 +58,12 @@ REFUSED_KEYS = {"machine_config", "compose"}
 # Not files on the runner: a URL path, a path on the Machine.
 NOT_HOST_KEYS = {"path", "url_prefix", "destination", "index_document", "tls_server_name"}
 PATH_LIKE = re.compile(r"(file|path|dir|directory|src|config|compose)$")
-FREE_MAPS = {"env", "args", "metadata", "labels", "headers"}
+FREE_MAPS = {"env", "args", "metadata", "labels", "headers", "processes"}
+# Tables whose keys are the caller's names (a health check's name): the
+# names are not settings, the tables under them are still read.
+NAMED_TABLES = {"checks"}
+# flyctl downloads a `dockerfile` that is an http(s) URL, at deploy time.
+URL = re.compile(r"\s*https?:", re.IGNORECASE)
 # Every key outside a FREE_MAPS table. flyctl folds case when it matches a
 # key to a setting, and Unicode case folding maps letters such as U+017F to
 # ASCII: this check lowers ASCII only, so it refuses what it cannot fold.
@@ -82,6 +90,8 @@ def check_host_path(root, bases, where, value):
         fail(f"{where} is not a string; it names a local file.")
     if value == "" or BAD_CHARS.search(value):
         fail(f"{where} is empty or holds a control character or a backslash.")
+    if URL.match(value):
+        fail(f"{where} is a URL. flyctl would download it at deploy time; deploy the file from the commit instead.")
     if os.path.isabs(value) or value.startswith("~"):
         fail(f"{where} is an absolute path. A file the deploy reads must be in the app directory, named relative to it.")
     if ".." in value.split("/"):
@@ -102,7 +112,7 @@ def check_guest_path(root, bases, where, value):
     check_host_path(root, bases, where, value)
 
 
-def walk(root, bases, where, node):
+def walk(root, bases, where, node, names=False):
     if isinstance(node, list):
         for i, value in enumerate(node):
             walk(root, bases, f"{where}[{i}]", value)
@@ -133,10 +143,13 @@ def walk(root, bases, where, node):
             continue
         if name in NOT_HOST_KEYS and scalars(value) is not None:
             continue
+        if names and isinstance(value, dict):
+            walk(root, bases, here, value)
+            continue
         if PATH_LIKE.search(name) and name not in NOT_HOST_KEYS:
             fail(f"{here} is not a key this check knows, and its name is a path's. "
                  "Only dockerfile, ignorefile and local_path may name a file of the app directory.")
-        walk(root, bases, here, value)
+        walk(root, bases, here, value, names=not where and name in NAMED_TABLES)
 
 
 def main(argv):

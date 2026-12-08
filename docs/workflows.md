@@ -404,16 +404,17 @@ a file of the runner's out of a deploy:
 
 | Key | Rule |
 |---|---|
-| `dockerfile`, `ignorefile`, `local_path` | A relative path with no `..` that resolves inside the app directory, symlinks followed |
+| `dockerfile`, `ignorefile`, `local_path` | A relative path with no `..` that resolves inside the app directory, symlinks followed. An http(s) URL is refused: flyctl would download it at deploy time |
 | `guest_path` | Absolute with no `..` (a path in the image), or relative under the rule above (`[[statics]]` reads it on the runner) |
 | `machine_config`, `compose` | Refused, whatever the value: each names further files that are not read here |
 | `path`, `url_prefix`, `destination`, `index_document` | Not a runner file; not checked |
 | Any other key ending in `file`, `path`, `dir`, `directory`, `src`, `config` or `compose` | Refused as unknown: the list of keys that may name a file is closed |
 
 Keys are matched without regard to case. A key that is not ASCII letters,
-digits, `_` and `-` is refused. A flat `[env]`, `args`, `metadata`, `labels`
-or `headers` table holds the caller's own names (`FILE = "/etc/app.conf"`)
-and is not read.
+digits, `_` and `-` is refused. A flat `[env]`, `args`, `metadata`, `labels`,
+`headers` or `[processes]` table holds the caller's own names
+(`FILE = "/etc/app.conf"`) and is not read. The names of the tables under
+`[checks]` are the caller's too; the tables themselves are read.
 
 A config in a subdirectory (`config: deploy/staging.toml`) names its
 Dockerfile without `..`.

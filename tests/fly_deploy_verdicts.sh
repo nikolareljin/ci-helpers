@@ -758,6 +758,19 @@ cfg "$base"$'\n[env]\n  A = "1"\n[[env.files]]\n  local_path = "/etc/passwd"'
 cfg_refused "a local_path under a table named env" "env.files[0].local_path is an absolute path"
 cfg "$base"$'\n[build]\n  Dockerfile = "/etc/hostname"'
 cfg_refused "a key in another case" "build.Dockerfile is an absolute path"
+# flyctl downloads a dockerfile that is an http(s) URL at deploy time.
+cfg "$base"$'\n[build]\n  dockerfile = "https://example.com/Dockerfile"'
+cfg_refused "a dockerfile that is a URL" "build.dockerfile is a URL"
+cfg "$base"$'\n[build]\n  dockerfile = " HTTP:example.com/D"'
+cfg_refused "a dockerfile that is a malformed URL" "build.dockerfile is a URL"
+# Process group and check names are the caller's: one named like a path
+# passes, and the check under it is still read.
+cfg "$base"$'\n[processes]\n  config = "run"\n  web_dir = "serve"\n[checks.config]\n  type = "http"\n  port = 80\n  path = "/"'
+cfg_plan c7
+if [[ "$rc" != 0 ]]; then bad "plan refuses a process or check named config: exit $rc"; show c7
+else echo "ok   plan: a process group or a check named like a path passes"; fi
+cfg "$base"$'\n[checks.config]\n  machine_config = "m.json"'
+cfg_refused "a machine_config under a named check" "checks.config.machine_config is refused"
 cfg 'app = "ci-helpers-fixture'
 cfg_refused "a file that is not TOML" "fly.toml is not valid TOML"
 cfg '{"app": "ci-helpers-fixture", "build": {"dockerfile": "/etc/hostname"}}'
