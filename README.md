@@ -111,7 +111,7 @@ jobs:
 - `.github/workflows/wp-dist-guard.yml`: WordPress plugin release zip, checked for dev files, dotfiles, symlinks, secrets and size, uploaded with its manifest
 - `.github/workflows/wp-release-gate.yml`: WordPress plugin version consistency on release branches and tags (`Version:`, `Stable tag:`, version constant, `package.json`, `composer.json`, changelog entries)
 - `.github/workflows/wp-pot.yml`: WordPress plugin POT regenerated with stable headers (no dates, no e-mail placeholders); opens a pull request only when the POT changed
-- `.github/workflows/wp-org-deploy.yml`: WordPress plugin deploy to WordPress.org SVN on the release tag (build, payload check, version against the tag, probe, one commit to `/trunk`, `/tags/<version>` and `/assets`); a dry run on any other ref
+- `.github/workflows/wp-org-deploy.yml`: WordPress plugin deploy to WordPress.org SVN on the release tag (the zip from the GitHub Release or a build, payload check, version against the tag, probe, one commit to `/trunk`, `/tags/<version>` and `/assets`); a dry run on any other ref
 - `.github/workflows/wp-release-zip.yml`: WordPress plugin zip and its file manifest attached to an existing GitHub Release, only after the payload check passes; a second run replaces the assets
 - `.github/workflows/wp-smoke.yml`: WordPress plugin smoke test in a Docker stack on the floor and the latest WordPress (activation, pages without PHP errors, REST namespaces, uninstall leftovers, multisite)
 - `.github/workflows/laravel.yml`, `.github/workflows/django.yml`: Laravel and Django presets with a database in Docker

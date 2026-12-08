@@ -179,8 +179,14 @@ notes:
     WordPress.org repository and an account. `tests/wp_org_deploy_verdicts.sh`
     runs its deploy step as written, and `scripts/wp_org_deploy.sh`, against a
     local `svnserve` with one account, and checks that neither credential is
-    in the log, the outputs, the summary or an `svn` command line. What no
-    test here reaches is plugins.svn.wordpress.org itself: its HTTPS basic
+    in the log, the outputs, the summary or an `svn` command line. With
+    `release_tag` the `fetch` job replaces `build`; it never runs in a
+    self-test, because no release of this repository carries a plugin zip.
+    `tests/wp_org_deploy_release_asset_verdicts.sh` runs its fetch and verify
+    steps and the version step against a stand-in `gh`; the real
+    `gh release download`, the digest the API reports for a real asset and
+    the hand-over of that artifact to `check` and `deploy` are not reached.
+    What no test here reaches is plugins.svn.wordpress.org itself: its HTTPS basic
     authentication, a commit to a real plugin repository, the `environment`
     input with a real GitHub Environment, and GitHub's masking of the two
     secrets in a real run.

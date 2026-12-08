@@ -3079,13 +3079,12 @@ The calling job grants `contents: write`; with less, the run does not start.
 then stops: nothing is attached. A missing release or a tag on another commit
 is a notice in a dry run.
 
-With [`wp-org-deploy.yml`](#wp-org-deployyml) in the same release workflow:
-that workflow does not take this zip. It calls `wp-build.yml` itself, on the
-same commit, and deploys what it built. Give both the same `slug`, build
-commands, `exclude_from` and check inputs, so the release asset and
-`/tags/<version>` hold the same files; `<slug>-manifest.txt` is the list to
-compare. The two jobs need nothing from each other and can run in parallel
-after the release is created.
+[`wp-org-deploy.yml`](#wp-org-deployyml) deploys this zip to WordPress.org:
+call it after this workflow with `release_tag` set to the same tag and
+`zip_sha256` set to this workflow's `zip_sha256` output. It downloads
+`<slug>.zip` from the release, refuses it unless the sha256 and the manifest
+agree, and builds nothing, so the release and WordPress.org carry the same
+file. See the [release example](#wp-org-deployyml) there.
 
 Inputs:
 - `runner` (string, default `ubuntu-24.04`) - for the `build` job; `upload` runs on `ubuntu-latest`
@@ -3253,15 +3252,39 @@ Workflow: `.github/workflows/wp-org-deploy.yml`
 
 Purpose: Deploy a WordPress plugin to its WordPress.org Subversion repository from the run that publishes the GitHub Release.
 
-The zip is built once, checked, and committed: its files replace `/trunk`,
-`/trunk` is copied to `/tags/<version>`, and the files of `assets_dir` replace
-`/assets`, in one commit with the message `Release <version>`. Nothing is
-rebuilt after the check.
+One zip is checked and committed: its files replace `/trunk`, `/trunk` is
+copied to `/tags/<version>`, and the files of `assets_dir` replace `/assets`,
+in one commit with the message `Release <version>`.
+
+Where the zip comes from:
+
+| `release_tag` | Zip | Use |
+|---|---|---|
+| set | the asset `<slug>.zip` of that GitHub Release, as [`wp-release-zip.yml`](#wp-release-zipyml) attached it; nothing is built | a release: the GitHub Release and WordPress.org carry the same file |
+| empty (default) | built here with `wp-build.yml` | a pull request or a branch, where there is no release yet; a release that attaches no zip |
+
+With `release_tag` the `fetch` job downloads `<slug>.zip` and
+`<slug>-manifest.txt` from the release and refuses the zip unless all of these
+hold; a refusal fails the run before the probe and before any secret is read:
+
+- its sha256 is the digest GitHub recorded for the asset;
+- its sha256 is `zip_sha256`, when that input is set (pass the `zip_sha256`
+  output of `wp-release-zip.yml`). With no digest from GitHub and no
+  `zip_sha256` the run fails: there is no hash to compare with;
+- it holds one directory, `<slug>/`, with the files the manifest lists and no
+  other;
+- it passes the payload check again (`verify_dist`, with the `dist_*` inputs
+  and the `.wp-guards.yml` of `working_directory`);
+- its `Version:` is `release_tag` (`1.2.3` or `v1.2.3`), and on a tag the run
+  is on that tag.
+
+The release must be published: the job reads it with `contents: read`.
 
 | Job | Token | Does |
 |---|---|---|
 | `gate` | `contents: read` | [`wp-release-gate.yml`](#wp-release-gateyml): on a tag or a `release/X.Y.Z` pull request, every version source in the tree names that version; skipped with `release_gate: false` |
-| `build` | `contents: read` | [`wp-build.yml`](#wp-buildyml) with `zip` and `verify_dist`: builds the zip, checks it with script-helpers' [`ci_wp_verify_dist.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_verify_distsh) and uploads it as `artifact_name` |
+| `build` | `contents: read` | without `release_tag`. [`wp-build.yml`](#wp-buildyml) with `zip` and `verify_dist`: builds the zip, checks it with script-helpers' [`ci_wp_verify_dist.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_verify_distsh) and uploads it as `artifact_name` |
+| `fetch` | `contents: read` | with `release_tag`, in place of `build`: takes the zip and its manifest from the release, compares the hashes and the file list, runs `ci_wp_verify_dist.sh` on the zip and uploads it as `artifact_name`; runs no code from the plugin |
 | `check` | none | takes the artifact, compares the plugin's `Version:` with the tag, then asks `https://plugins.svn.wordpress.org/<slug>/` whether the repository exists |
 | `deploy` | `contents: read`, `SVN_USERNAME`, `SVN_PASSWORD` | installs Subversion with apt and commits the artifact with `scripts/wp_org_deploy.sh`; runs no code from the plugin |
 
@@ -3270,9 +3293,9 @@ What a run uploads:
 | Run | Probe | Result |
 |---|---|---|
 | on a tag, `dry_run: false` | 200 | `deploy` commits to WordPress.org |
-| any | 404 | built and checked; a notice says the plugin has no repository yet; nothing uploaded |
-| `dry_run: true`, a branch or a pull request | 200 | built and checked; a notice; nothing uploaded |
-| on a tag, a pre-release version (`1.2.3-rc.1`), `deploy_prerelease: false` | 200 | built and checked; a notice; nothing uploaded |
+| any | 404 | checked; a notice says the plugin has no repository yet; nothing uploaded |
+| `dry_run: true`, a branch or a pull request | 200 | checked; a notice; nothing uploaded |
+| on a tag, a pre-release version (`1.2.3-rc.1`), `deploy_prerelease: false` | 200 | checked; a notice; nothing uploaded |
 | any | anything else | the run fails |
 
 The `gate` job applies every rule of `wp-release-gate.yml` at its default
@@ -3295,7 +3318,8 @@ it publishes the GitHub Release and then calls this workflow.
 
 The chain is: merge `release/X.Y.Z` -> `auto-tag-release.yml` tags `X.Y.Z` and
 dispatches `release.yml` at the tag -> `create-github-release.yml` ->
-`wp-org-deploy.yml`.
+`wp-release-zip.yml` attaches the checked zip -> `wp-org-deploy.yml` deploys
+that asset.
 
 ```yaml
 # .github/workflows/auto-tag.yml
@@ -3329,22 +3353,33 @@ jobs:
     uses: nikolareljin/ci-helpers/.github/workflows/create-github-release.yml@production
     with:
       release_tag: ${{ inputs.release_tag }}
-  deploy:
+  release-zip:
     needs: release
-    # A manual run from a branch publishes the release and deploys nothing.
+    # A manual run from a branch publishes the release and attaches nothing.
     if: ${{ github.ref_type == 'tag' && github.ref_name == inputs.release_tag }}
+    permissions:
+      contents: write
+    uses: nikolareljin/ci-helpers/.github/workflows/wp-release-zip.yml@production
+    with:
+      slug: my-plugin
+      tag: ${{ inputs.release_tag }}
+  deploy:
+    needs: release-zip
     permissions:
       contents: read
     uses: nikolareljin/ci-helpers/.github/workflows/wp-org-deploy.yml@production
     with:
       slug: my-plugin
+      release_tag: ${{ inputs.release_tag }}
+      zip_sha256: ${{ needs.release-zip.outputs.zip_sha256 }}
       environment: wporg
     secrets:
       SVN_USERNAME: ${{ secrets.SVN_USERNAME }}
       SVN_PASSWORD: ${{ secrets.SVN_PASSWORD }}
 ```
 
-A dry run on pull requests builds, checks and probes, with no secrets:
+A dry run on pull requests builds its own zip (no `release_tag`), checks and
+probes, with no secrets:
 
 ```yaml
 on:
@@ -3394,19 +3429,21 @@ Inputs:
 - `main_file` (string, default `""`) - the file with the plugin header, in the plugin's root; empty: `<slug>.php`
 - `php_version` (string, default `8.3`)
 - `node_version` (string, default `22`)
+- `release_tag` (string, default `""`) - the tag of a GitHub Release that holds `<slug>.zip` and `<slug>-manifest.txt`; set: that zip is deployed and nothing is built, and `php_version`, `node_version`, `composer_command`, `asset_command` and `exclude_from` are not used. Empty: the workflow builds its own zip.
+- `zip_sha256` (string, default `""`) - with `release_tag`: the sha256 the release zip must have, the `zip_sha256` output of `wp-release-zip.yml`; empty: only the digest GitHub recorded is compared
 - `composer_command` (string, default `composer install --no-dev --optimize-autoloader --prefer-dist --no-interaction`) - as in `wp-build.yml`; empty skips it
 - `asset_command` (string, default `npm ci && npm run build`) - as in `wp-build.yml`; runs only when the plugin has a `package.json`
 - `exclude_from` (string, default `""`) - as in `wp-build.yml`; empty uses the plugin's `.distignore`
-- `verify_dist` (boolean, default `true`) - check the zip before it is uploaded; `false` deploys the zip unchecked
+- `verify_dist` (boolean, default `true`) - check the zip before it is uploaded, a built one and one from a release alike; `false` deploys the zip unchecked
 - `dist_level` (string, default `""`), `dist_rule_levels` (string, default `""`), `dist_max_size_kb` (string, default `""`), `dist_warn_size_kb` (string, default `""`), `dist_required_files` (string, default `""`), `dist_extra_forbidden` (string, default `""`), `dist_allow_entries` (string, default `""`), `dist_min_pot_strings` (string, default `""`), `dist_allow_trunk` (boolean, default `false`) - the `verify_dist` settings of `wp-build.yml`
 - `release_gate` (boolean, default `true`) - run `wp-release-gate.yml` on the tree; `false` when the caller runs it with its own inputs
 - `release_level` (string, default `""`) - `level` of `wp-release-gate.yml`
 - `release_rule_levels` (string, default `""`) - `rule_levels` of `wp-release-gate.yml`, e.g. `release.upgrade-notice=off`
 - `assets_dir` (string, default `.wordpress-org`) - banners, icons and screenshots for `/assets`, relative to `working_directory`; a plugin without the directory leaves `/assets` alone, and empty never touches it
-- `dry_run` (boolean, default `false`) - `true`: build, check and probe; upload nothing, on any ref
+- `dry_run` (boolean, default `false`) - `true`: build or fetch, check and probe; upload nothing, on any ref
 - `deploy_prerelease` (boolean, default `false`) - `true`: also upload a version with a pre-release suffix; WordPress.org serves `/trunk`'s `Stable tag` to every site
 - `environment` (string, default `""`) - a GitHub Environment for the `deploy` job
-- `artifact_name` (string, default `wp-org-deploy-package`) - the artifact that holds the zip and its manifest; one name per plugin in a run
+- `artifact_name` (string, default `wp-org-deploy-package`) - the artifact that holds the zip (with its manifest, from a build); one name per plugin in a run
 - `retention_days` (number, default `7`)
 - `timeout_minutes` (number, default `20`) - applied to each job
 

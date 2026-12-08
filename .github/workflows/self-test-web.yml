@@ -700,6 +700,34 @@ jobs:
           GITLEAKS_BIN: ${{ steps.gitleaks.outputs.gl_bin }}
         run: bash tests/wp_release_zip_verdicts.sh
 
+  # wp-org-deploy with `release_tag`, where the zip is the release asset and
+  # nothing is built. No release of this repository carries a plugin zip and
+  # a self-test must not attach one, so the fetch job's steps and the check
+  # job's version step run against a stand-in gh: the asset is taken when its
+  # sha256 and manifest agree, and refused when zip_sha256 names another
+  # file, the download is not the file GitHub recorded, or the zip holds a
+  # credential.
+  wp-org-deploy-release-asset-real-verdicts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: Install the pinned gitleaks
+        id: gitleaks
+        shell: bash
+        run: |
+          set -euo pipefail
+          GITLEAKS_VERSION="$(awk -F= '$1 == "GITLEAKS_VERSION" { print $2; exit }' scanner-pins.env)"
+          export GITLEAKS_VERSION
+          bash scripts/install_gitleaks.sh
+      - name: The release zip is taken, a zip that is not it is refused
+        shell: bash
+        env:
+          GITLEAKS_BIN: ${{ steps.gitleaks.outputs.gl_bin }}
+        run: bash tests/wp_org_deploy_release_asset_verdicts.sh
+
   # wp-smoke end to end on a plugin that meets every rule, on both legs: the
   # script-helpers checkout, the four images by digest, a REST namespace, an
   # option prefix and the plugin's own assertion script. That script fails
@@ -1648,6 +1676,7 @@ jobs:
       - wp-org-deploy-dry-run-uploads-nothing
       - wp-org-deploy-reports-the-skip
       - wp-org-deploy-real-verdicts
+      - wp-org-deploy-release-asset-real-verdicts
       - wp-smoke-passes-a-clean-plugin
       - wp-smoke-real-verdicts
       - laravel-runs-against-a-real-database

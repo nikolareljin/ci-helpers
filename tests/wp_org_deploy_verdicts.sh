@@ -56,7 +56,7 @@ d = yaml.safe_load(open(f"{root}/.github/workflows/wp-org-deploy.yml"))
 call = d[True]["workflow_call"]
 ins = call["inputs"]
 jobs = d["jobs"]
-gate, build, check, deploy = (jobs[k] for k in ("gate", "build", "check", "deploy"))
+gate, build, fetch, check, deploy = (jobs[k] for k in ("gate", "build", "fetch", "check", "deploy"))
 errs = []
 
 def step(job, name):
@@ -72,11 +72,11 @@ for s in (package, probe, isolate, install, svn, release):
     if "${{" in s["run"]:
         errs.append(f"{s['name']}: an expression is spliced into the run script")
 
-if list(jobs) != ["gate", "build", "check", "deploy"]:
-    errs.append(f"jobs are {list(jobs)}; expected gate, build, check, deploy")
+if list(jobs) != ["gate", "build", "fetch", "check", "deploy"]:
+    errs.append(f"jobs are {list(jobs)}; expected gate, build, fetch, check, deploy")
 if d.get("permissions") not in (None, {}):
     errs.append("no workflow-level permissions: each job states its own")
-want = {"gate": {"contents": "read"}, "build": {"contents": "read"}, "check": {}, "deploy": {"contents": "read"}}
+want = {"gate": {"contents": "read"}, "build": {"contents": "read"}, "fetch": {"contents": "read"}, "check": {}, "deploy": {"contents": "read"}}
 for name, perms in want.items():
     if jobs[name].get("permissions") != perms:
         errs.append(f"job {name} must hold permissions {perms}, nothing else")
@@ -108,8 +108,8 @@ if gate.get("uses") != "./.github/workflows/wp-release-gate.yml" or gate.get("if
     errs.append("gate must call wp-release-gate.yml, only when release_gate is on")
 if gate["with"].get("main_file") != "${{ inputs.main_file || format('{0}.php', inputs.slug) }}":
     errs.append("the gate must read the same main file as the check job")
-if build.get("uses") != "./.github/workflows/wp-build.yml":
-    errs.append("build must call wp-build.yml")
+if build.get("uses") != "./.github/workflows/wp-build.yml" or build.get("if") != "${{ inputs.release_tag == '' }}":
+    errs.append("build must call wp-build.yml, only when release_tag is empty")
 bw = build["with"]
 if bw.get("zip") is not True or bw.get("upload_artifact") is not True or bw.get("verify_dist") != "${{ inputs.verify_dist }}":
     errs.append("build must zip, upload, and verify the payload as verify_dist says")
@@ -120,10 +120,11 @@ for job in (gate, build):
         errs.append("a called workflow is handed secrets")
 
 # check: no checkout, no secret, the version before the probe.
-want_if = ("${{ !cancelled() && needs.build.result == 'success' && "
+# The artifact comes from build or from fetch (tests/wp_org_deploy_release_asset_verdicts.sh).
+want_if = ("${{ !cancelled() && (needs.build.result == 'success' || needs.fetch.result == 'success') && "
            "(needs.gate.result == 'success' || needs.gate.result == 'skipped') }}")
-if check.get("if") != want_if or check.get("needs") != ["gate", "build"]:
-    errs.append(f"check must need gate and build and run only if: {want_if}")
+if check.get("if") != want_if or check.get("needs") != ["gate", "build", "fetch"]:
+    errs.append(f"check must need gate, build and fetch and run only if: {want_if}")
 names = [s.get("name") for s in check["steps"]]
 if names != ["Download the package", "Check the package and the version", "Probe the WordPress.org SVN repository"]:
     errs.append(f"check steps are {names}")
@@ -160,8 +161,11 @@ for name, job in jobs.items():
         if "secrets." in str(s) and not (name == "deploy" and s is svn):
             errs.append(f"{name} step {s.get('name')} names a secret")
         uses = str(s.get("uses", ""))
-        if uses and not re.fullmatch(r"actions/[a-z-]+@[0-9a-f]{40}", uses):
-            errs.append(f"{name} step {s.get('name')} uses {uses}: not one of GitHub's actions at a commit")
+        # The fetch job's publication check is this library's own action,
+        # from its checkout at the workflow's commit.
+        own = name == "fetch" and uses == "./.ci-helpers-publication/.github/actions/publication-check"
+        if uses and not own and not re.fullmatch(r"actions/[a-z-]+@[0-9a-f]{40}", uses):
+            errs.append(f"{name} step {s.get('name')} uses {uses}: not one of GitHub's actions at a commit, nor this library's publication check")
         if uses.startswith("actions/checkout@") and (s.get("with") or {}).get("persist-credentials") is not False:
             errs.append(f"a checkout in {name} keeps its credentials")
 env = svn["env"]

@@ -1,7 +1,13 @@
 name: wp-org-deploy
 # Deploy a WordPress plugin to its WordPress.org Subversion repository:
-# build the zip, check it, and commit its files to /trunk, /tags/<version>
+# take the zip, check it, and commit its files to /trunk, /tags/<version>
 # and /assets in one commit.
+#
+# The zip is the one on the GitHub Release when `release_tag` is set: the
+# asset <slug>.zip that wp-release-zip.yml attached. Nothing is built, so
+# the release and WordPress.org carry the same file. With `release_tag`
+# empty this workflow builds its own zip; that is the mode for a pull
+# request or a branch, where there is no release yet.
 #
 # Call it from the workflow that publishes the GitHub Release, on the tag. A
 # tag pushed with GITHUB_TOKEN starts no workflow, so `on: push: tags:` never
@@ -12,9 +18,14 @@ name: wp-org-deploy
 # Jobs:
 #   gate    wp-release-gate.yml: on a tag or a release/X.Y.Z pull request,
 #           every version source in the tree names that version.
-#   build   wp-build.yml with verify_dist: the zip is built once, checked
-#           with script-helpers' ci_wp_verify_dist.sh and uploaded as an
-#           artifact. Nothing is rebuilt after this job.
+#   build   without release_tag. wp-build.yml with verify_dist: the zip is
+#           built once, checked with script-helpers' ci_wp_verify_dist.sh
+#           and uploaded as an artifact. Nothing is rebuilt after this job.
+#   fetch   with release_tag, in place of build. `contents: read`: takes
+#           <slug>.zip and <slug>-manifest.txt from that release, compares
+#           the zip with the digest GitHub recorded and with `zip_sha256`,
+#           and its file list with the manifest, runs ci_wp_verify_dist.sh
+#           on it and uploads it as the artifact.
 #   check   no secrets, no token scope: takes the artifact, compares the
 #           plugin's Version: with the tag, then asks
 #           plugins.svn.wordpress.org for the slug. 200: deploy. 404: the
@@ -113,6 +124,19 @@ on:
       dist_allow_trunk:
         type: boolean
         default: false
+      # The tag of a GitHub Release that holds <slug>.zip and
+      # <slug>-manifest.txt, as wp-release-zip.yml attaches them. Set: that
+      # zip is deployed and nothing is built; the build inputs above are not
+      # used. Empty: this workflow builds its own zip with wp-build.yml.
+      release_tag:
+        type: string
+        default: ""
+      # With release_tag: the sha256 the zip must have, the zip_sha256 output
+      # of wp-release-zip.yml. Empty: the digest GitHub recorded for the
+      # asset is the only hash compared.
+      zip_sha256:
+        type: string
+        default: ""
       # Run wp-release-gate.yml on the tree. false when the caller runs that
       # workflow itself, with its own inputs.
       release_gate:
@@ -215,6 +239,7 @@ jobs:
       timeout_minutes: ${{ inputs.timeout_minutes }}
 
   build:
+    if: ${{ inputs.release_tag == '' }}
     permissions:
       contents: read
     uses: ./.github/workflows/wp-build.yml
@@ -244,12 +269,420 @@ jobs:
       retention_days: ${{ inputs.retention_days }}
       timeout_minutes: ${{ inputs.timeout_minutes }}
 
+  # release_tag set: nothing is built. The zip is the asset <slug>.zip of
+  # that release, the file wp-release-zip.yml attached, taken with its
+  # manifest. It must be the file GitHub recorded (the asset's digest) and,
+  # when zip_sha256 is given, the file that workflow hashed; it must hold
+  # the files its manifest lists; and the payload check runs on it again.
+  # The check and deploy jobs then take it exactly as they take a build.
+  fetch:
+    if: ${{ inputs.release_tag != '' }}
+    permissions:
+      contents: read
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    outputs:
+      sha256: ${{ steps.assets.outputs.sha256 }}
+    steps:
+      # For .wp-guards.yml in working_directory, which sets rule levels as it
+      # does for a build. Nothing in the tree is run.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Checkout script-helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+          repository: nikolareljin/script-helpers
+          ref: c6bd834fa1be30714268976eadc5cab704d2fb62 # 0.68.0
+          path: .script-helpers
+          fetch-depth: 1
+
+      # actions/checkout refuses a path outside the workspace; the library is
+      # moved out so that it is not read as part of the plugin.
+      - name: Move script-helpers out of the plugin source
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "${RUNNER_TEMP}/script-helpers"
+          mv .script-helpers "${RUNNER_TEMP}/script-helpers"
+
+      # The library's scripts, at this workflow's commit, for the pinned
+      # gitleaks. A directory of that name already in the caller's tree is
+      # refused, not reused.
+      - name: Reserve ci-helpers scripts directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -e .ci-helpers-scripts || -L .ci-helpers-scripts ]]; then
+            echo "::error::.ci-helpers-scripts already exists in the checkout; the library's scripts run only from a fresh checkout at the workflow's commit"
+            exit 1
+          fi
+
+      - name: Check out ci-helpers scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-helpers-scripts
+          sparse-checkout: |
+            scripts
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Isolate ci-helpers scripts
+        id: ci_lib
+        shell: sh
+        env:
+          WF_SHA: ${{ job.workflow_sha }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 WF_SHA="$WF_SHA" RUNNER_TEMP="$RUNNER_TEMP" GITHUB_OUTPUT="$GITHUB_OUTPUT" /bin/bash --noprofile --norc .ci-helpers-scripts/scripts/lib_isolate.sh
+
+      # The one step of this job with a token, and it only reads. Values as
+      # environment, not interpolated.
+      - name: Fetch the zip and its manifest from the release
+        id: assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SLUG: ${{ inputs.slug }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          EXPECT_SHA256: ${{ inputs.zip_sha256 }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          command -v gh >/dev/null 2>&1 || fail "gh is not installed on this runner"
+          if [[ ! "$SLUG" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]; then
+            fail "slug is not a WordPress.org plugin slug: lower-case letters, digits and -"
+          fi
+          if [[ ! "$RELEASE_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._+@/-]*$ ]] || ! git check-ref-format "refs/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
+            fail "release_tag must be a tag name of letters, digits, '.', '_', '+', '@', '-' and '/', starting with a letter or digit"
+          fi
+          if [[ -n "$EXPECT_SHA256" && ! "$EXPECT_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            fail "zip_sha256 is not a sha256: 64 lower-case hex digits"
+          fi
+          zip_name="${SLUG}.zip"
+          manifest_name="${SLUG}-manifest.txt"
+          dir="${RUNNER_TEMP}/wp-org-release-asset"
+          rm -rf "$dir"; mkdir -p "$dir"
+
+          # What GitHub recorded for the asset when it was uploaded.
+          if ! listing="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | [.name, (.digest // "")] | @tsv')"; then
+            fail "could not read release ${RELEASE_TAG}. It must exist and be published; wp-release-zip.yml attaches the zip to it."
+          fi
+          digest=""; names=0
+          while IFS=$'\t' read -r name recorded; do
+            if [[ "$name" == "$zip_name" ]]; then digest="$recorded"; names=$((names + 1)); fi
+            if [[ "$name" == "$manifest_name" ]]; then names=$((names + 1)); fi
+          done <<< "$listing"
+          if [[ "$names" != 2 ]]; then
+            fail "release ${RELEASE_TAG} does not hold ${zip_name} and ${manifest_name}; run wp-release-zip.yml for it first"
+          fi
+
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir "$dir" \
+            --pattern "$zip_name" --pattern "$manifest_name"
+          zip="$dir/$zip_name"; manifest="$dir/$manifest_name"
+          got="$(cd "$dir" && find . -mindepth 1 | LC_ALL=C sort | tr '\n' ' ')"
+          if [[ "$got" != "./${manifest_name} ./${zip_name} " || ! -f "$zip" || -L "$zip" || ! -f "$manifest" || -L "$manifest" ]]; then
+            fail "the download did not leave exactly ${zip_name} and ${manifest_name}"
+          fi
+
+          # The download is the recorded file, and the file wp-release-zip.yml
+          # hashed. With neither hash there is nothing to compare with.
+          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
+          sum="$("${h[@]}" "$zip" | cut -d' ' -f1)"
+          if [[ -z "$digest" && -z "$EXPECT_SHA256" ]]; then
+            fail "GitHub reports no digest for ${zip_name} and zip_sha256 is empty; pass zip_sha256 (the zip_sha256 output of wp-release-zip.yml)"
+          fi
+          if [[ -n "$digest" && "$digest" != "sha256:${sum}" ]]; then
+            fail "the downloaded ${zip_name} is not the file GitHub recorded for the release; nothing is deployed"
+          fi
+          if [[ -n "$EXPECT_SHA256" && "$EXPECT_SHA256" != "$sum" ]]; then
+            fail "${zip_name} on release ${RELEASE_TAG} is not the zip zip_sha256 names; nothing is deployed"
+          fi
+
+          # The zip holds one directory, <slug>/, with the files the manifest
+          # lists and no other.
+          listed="$(mktemp)"
+          trap 'rm -f "$listed"' EXIT
+          if ! unzip -Z1 "$zip" > "$listed" 2>/dev/null; then
+            fail "${zip_name} is not a zip that can be listed"
+          fi
+          if grep -qv "^${SLUG}/" "$listed"; then
+            fail "${zip_name} holds an entry outside ${SLUG}/"
+          fi
+          if [[ "$(grep -v '/$' "$listed" | sed "s|^${SLUG}/||" | LC_ALL=C sort)" != "$(cat "$manifest")" ]]; then
+            fail "${zip_name} does not hold the files ${manifest_name} lists; nothing is deployed"
+          fi
+          {
+            echo "zip=${zip}"
+            echo "sha256=${sum}"
+          } >> "$GITHUB_OUTPUT"
+          echo "${zip_name} from release ${RELEASE_TAG}: sha256 ${sum}, $(wc -l < "$manifest" | tr -d ' ') files"
+
+      - name: Install gitleaks for the payload check
+        id: dist_gitleaks
+        if: ${{ inputs.verify_dist }}
+        shell: sh
+        env:
+          LIB: ${{ steps.ci_lib.outputs.lib }}
+          LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 STEP_PATH="$PATH" LIB="$LIB" LIB_HASH="$LIB_HASH" GITHUB_OUTPUT="$GITHUB_OUTPUT" RUNNER_TEMP="$RUNNER_TEMP" \
+            /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
+          [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
+          [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
+          run_lib="$(/usr/bin/mktemp -d "$LIB.run.XXXXXX")"
+          trap '/bin/chmod -R u+w "$run_lib"; /bin/rm -rf -- "$run_lib"' EXIT
+          /bin/cp -RP "$LIB/." "$run_lib/"
+          [[ -z "$(cd "$run_lib" && /usr/bin/find . ! -type f ! -type d -print)" ]] || { echo "::error::the library copy holds something other than files and directories."; exit 1; }
+          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
+          now="$(cd "$run_lib" && export LC_ALL=C && { /usr/bin/find . -type d -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 /usr/bin/printf 'd %s\n'; /usr/bin/find . -type f -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 "${h[@]}"; } | "${h[@]}" | /usr/bin/cut -d' ' -f1)"
+          [[ "$now" == "$LIB_HASH" ]] || { echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }
+          . "$run_lib/scripts/lib_path.sh"
+          GITLEAKS_VERSION="$(/usr/bin/awk -F= '$1 == "GITLEAKS_VERSION" { print $2; exit }' "$run_lib/scanner-pins.env")"
+          export GITLEAKS_VERSION
+          /bin/bash "$run_lib/scripts/install_gitleaks.sh"
+          CI_HELPERS_RUN
+          )"
+
+      # The same rules as a build's verify step, on the zip alone: there is
+      # no staged tree to compare it with. Values as environment.
+      - name: Verify the payload
+        id: dist
+        if: ${{ inputs.verify_dist }}
+        shell: bash
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          PACKAGE_ZIP: ${{ steps.assets.outputs.zip }}
+          SLUG: ${{ inputs.slug }}
+          DIST_LEVEL: ${{ inputs.dist_level }}
+          WP_GUARDS_RULE_LEVELS: ${{ inputs.dist_rule_levels }}
+          MAX_SIZE_KB: ${{ inputs.dist_max_size_kb }}
+          WARN_SIZE_KB: ${{ inputs.dist_warn_size_kb }}
+          REQUIRED_FILES: ${{ inputs.dist_required_files }}
+          EXTRA_FORBIDDEN: ${{ inputs.dist_extra_forbidden }}
+          ALLOW_ENTRIES: ${{ inputs.dist_allow_entries }}
+          MIN_POT_STRINGS: ${{ inputs.dist_min_pot_strings }}
+          ALLOW_TRUNK: ${{ inputs.dist_allow_trunk }}
+          GITLEAKS_BIN: ${{ steps.dist_gitleaks.outputs.gl_bin }}
+          HELPER: ${{ runner.temp }}/script-helpers/scripts/ci_wp_verify_dist.sh
+        run: |
+          set -euo pipefail
+          # One flag per non-empty item of a comma- or newline-separated list.
+          add_list() {
+            local flag="$1" item
+            while IFS= read -r item; do
+              item="${item#"${item%%[![:space:]]*}"}"
+              item="${item%"${item##*[![:space:]]}"}"
+              [[ -n "$item" ]] && args+=("$flag" "$item")
+            done < <(printf '%s\n' "${2//,/$'\n'}")
+            return 0
+          }
+          [[ -n "$GITLEAKS_BIN" ]] || { echo "::error::no gitleaks from the install step"; exit 1; }
+          export GITLEAKS_BIN
+          [[ -n "$PACKAGE_ZIP" ]] || { echo "::error::no zip from the fetch step"; exit 1; }
+          # The manifest the script writes goes to the runner's temp: the one
+          # from the release was compared with the zip in the step before.
+          args=(--zip "$PACKAGE_ZIP" --slug "$SLUG" --manifest "${RUNNER_TEMP}/wp-org-release-asset.manifest.txt")
+          [[ -n "$DIST_LEVEL" ]] && args+=(--level "$DIST_LEVEL")
+          [[ -n "$MAX_SIZE_KB" ]] && args+=(--max-size-kb "$MAX_SIZE_KB")
+          [[ -n "$WARN_SIZE_KB" ]] && args+=(--warn-size-kb "$WARN_SIZE_KB")
+          [[ -n "$MIN_POT_STRINGS" ]] && args+=(--min-pot-strings "$MIN_POT_STRINGS")
+          [[ "$ALLOW_TRUNK" == "true" ]] && args+=(--allow-trunk)
+          add_list --required "$REQUIRED_FILES"
+          add_list --extra-forbidden "$EXTRA_FORBIDDEN"
+          add_list --allow-entry "$ALLOW_ENTRIES"
+          "$HELPER" "${args[@]}"
+
+      - name: Reserve trusted publication action directory
+        id: ci_publication_prepare
+        if: ${{ success() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -e .ci-helpers-publication || -L .ci-helpers-publication ]]; then
+            echo "Security checks failed. Run repository checks locally first. https://nikolareljin.github.io/leak-lock/"
+            exit 1
+          fi
+
+      - name: Check out trusted publication action
+        id: ci_publication_checkout
+        if: ${{ success() && steps.ci_publication_prepare.outcome == 'success' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-helpers-publication
+          sparse-checkout: |
+            .github/actions/publication-check
+            vendor/script-helpers
+          persist-credentials: false
+
+      - name: Verify publication action revision
+        id: ci_publication_verify
+        if: ${{ success() && steps.ci_publication_checkout.outcome == 'success' }}
+        shell: bash
+        env:
+          TRUSTED_SHA: ${{ job.workflow_sha }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+        run: |
+          set -euo pipefail
+          git=; for g in /usr/bin/git /mingw64/bin/git.exe /clangarm64/bin/git.exe /cmd/git.exe; do if [[ -x "$g" ]]; then git="$g"; break; fi; done; [[ -n "$git" ]] || { echo "::error::no git at a fixed path"; exit 1; }
+          genv=(/usr/bin/env -i PATH=/usr/bin:/bin); [[ ! -x /usr/bin/cygpath ]] || genv=(/usr/bin/env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_COMMON_DIR -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_EXEC_PATH)
+          [[ "$TRUSTED_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$("${genv[@]}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$git" -c core.fsmonitor= -c core.hooksPath=/dev/null -C .ci-helpers-publication rev-parse HEAD)" == "$TRUSTED_SHA" ]] || exit 1
+          if [[ -L .git || ( -e .git && ! -d .git ) ]]; then
+            echo "::warning::.git is not a plain directory; not adding the publication checkout to its exclude file"
+          elif [[ -d .git ]]; then
+            gd="$(pwd -P)/.git"; exclude=$("${genv[@]}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$git" -c core.fsmonitor= -c core.hooksPath=/dev/null rev-parse --git-path info/exclude) || { echo "::error::git cannot read .git; refusing to edit its exclude file"; exit 1; }
+            [[ "$exclude" == ".git/info/exclude" && ! -L "$gd/info" && ! -L "$gd/info/exclude" ]] || { echo "::error::.git/info/exclude resolves outside .git or through a symlink; refusing to edit it"; exit 1; }
+            exclude="$gd/info/exclude"
+            [[ -d "$gd/info" ]] || /bin/mkdir "$gd/info" || { echo "::error::cannot create .git/info; refusing to edit its exclude file"; exit 1; }
+            [[ ! -e "$exclude" || ( -f "$exclude" && -z "$(/usr/bin/find "$exclude" -prune -links +1)" ) ]] || { echo "::error::.git/info/exclude is not a plain file with one link; refusing to edit it"; exit 1; }
+            printf '\n/.ci-helpers-publication/\n' >> "$exclude"
+          fi
+
+      - name: Check publication files
+        id: ci_publication_check_1
+        if: ${{ (success()) && steps.ci_publication_verify.outcome == 'success' }}
+        uses: ./.ci-helpers-publication/.github/actions/publication-check
+        env:
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+        with:
+          metadata: |
+            name: ${{ inputs.artifact_name }}
+          mode: artifact
+          paths: ${{ steps.assets.outputs.zip }}
+
+      # The zip only, under the name it has on the release. The check and
+      # deploy jobs take it by the artifact name, as they take a build.
+      - name: Upload the package
+        if: ${{ (success()) && steps.ci_publication_check_1.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 @ 2026-10-07
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: ${{ steps.ci_publication_check_1.outputs.paths }}
+          retention-days: ${{ inputs.retention_days }}
+          if-no-files-found: error
+
+      # The copies are read-only; a self-hosted runner clears its _temp
+      # between jobs and needs them writable again.
+      - name: Release ci-helpers library copy
+        if: ${{ always() }}
+        shell: sh
+        env:
+          LIB_0: ${{ steps.ci_lib.outputs.lib }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          for d in "$LIB_0" "$LIB_1"; do
+            if [ -n "$d" ] && [ -d "$d" ]; then /bin/chmod -R u+w "$d"; /bin/rm -rf -- "$d"; fi
+          done
+
   # No checkout, no secret and no token scope: the artifact, the tag and one
-  # anonymous request. A skipped gate is the caller's choice (release_gate);
-  # a failed one stops here.
+  # anonymous request. The artifact comes from build or from fetch, whichever
+  # ran. A skipped gate is the caller's choice (release_gate); a failed one
+  # stops here.
   check:
-    needs: [gate, build]
-    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.gate.result == 'success' || needs.gate.result == 'skipped') }}
+    needs: [gate, build, fetch]
+    if: ${{ !cancelled() && (needs.build.result == 'success' || needs.fetch.result == 'success') && (needs.gate.result == 'success' || needs.gate.result == 'skipped') }}
     permissions: {}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: ${{ inputs.timeout_minutes }}
@@ -276,6 +709,8 @@ jobs:
           SLUG: ${{ inputs.slug }}
           MAIN_FILE: ${{ inputs.main_file }}
           PACKAGE_DIR: ${{ runner.temp }}/wp-org-deploy-package
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          FETCHED_SHA256: ${{ needs.fetch.outputs.sha256 }}
         run: |
           set -euo pipefail
           version_re='^[0-9]+\.[0-9]+(\.[0-9]+)*(-[0-9A-Za-z.]+)?$'
@@ -289,20 +724,21 @@ jobs:
             exit 2
           fi
 
-          # Exactly one zip for the slug. The slug holds no pattern
-          # characters, so the glob is literal up to the *.
+          # Exactly one zip for the slug: <slug>-<version>.zip from a build,
+          # <slug>.zip from a release. The slug holds no pattern characters,
+          # so the glob is literal up to the *.
           zip=""; found=0
-          for candidate in "$PACKAGE_DIR/${SLUG}-"*.zip; do
+          for candidate in "$PACKAGE_DIR/${SLUG}-"*.zip "$PACKAGE_DIR/${SLUG}.zip"; do
             [[ -f "$candidate" && ! -L "$candidate" ]] || continue
             zip="$candidate"; found=$((found + 1))
           done
           if [[ "$found" -ne 1 ]]; then
-            echo "::error::the build artifact holds ${found} files named ${SLUG}-*.zip; expected one"
+            echo "::error::the artifact holds ${found} files named ${SLUG}-*.zip or ${SLUG}.zip; expected one"
             exit 1
           fi
           package="$(basename "$zip")"
-          if [[ ! "$package" =~ ^[a-z0-9-]+-[0-9A-Za-z.+-]+\.zip$ ]]; then
-            echo "::error::the zip in the build artifact is not named <slug>-<version>.zip"
+          if [[ "$package" != "${SLUG}.zip" && ! "$package" =~ ^[a-z0-9-]+-[0-9A-Za-z.+-]+\.zip$ ]]; then
+            echo "::error::the zip in the artifact is not named <slug>-<version>.zip or <slug>.zip"
             exit 1
           fi
 
@@ -339,10 +775,29 @@ jobs:
             fi
           fi
 
+          # A zip from a release is that release: its Version: is the tag of
+          # the release, and on a tag the run is on that tag.
+          release_tag="${RELEASE_TAG:-}"
+          if [[ -n "$release_tag" ]]; then
+            if [[ "${release_tag#[vV]}" != "$version" ]]; then
+              echo "::error::release_tag does not name Version: ${version}, which ${main} in the zip of that release says; nothing was sent to WordPress.org"
+              exit 1
+            fi
+            if [[ "${GITHUB_REF_TYPE:-}" == "tag" && "$release_tag" != "${GITHUB_REF_NAME:-}" ]]; then
+              echo "::error::release_tag is not the tag this run is on; nothing was sent to WordPress.org"
+              exit 1
+            fi
+          fi
+
           if command -v sha256sum >/dev/null 2>&1; then
             sha256="$(sha256sum < "$zip" | cut -d' ' -f1)"
           else
             sha256="$(shasum -a 256 < "$zip" | cut -d' ' -f1)"
+          fi
+          # From a release: the artifact is the file the fetch job checked.
+          if [[ -n "$release_tag" && "$sha256" != "${FETCHED_SHA256:-}" ]]; then
+            echo "::error::the zip in the artifact is not the file the fetch job took from the release; nothing was sent to WordPress.org"
+            exit 1
           fi
           {
             echo "version=${version}"
@@ -378,16 +833,16 @@ jobs:
 
           if [[ "$svn" == missing ]]; then
             mode=skip
-            why="plugins.svn.wordpress.org has no repository for ${SLUG} (HTTP 404). The zip was built and checked; nothing was uploaded."
+            why="plugins.svn.wordpress.org has no repository for ${SLUG} (HTTP 404). The zip was checked; nothing was uploaded."
           elif [[ "$DRY_RUN" == "true" ]]; then
             mode=skip
-            why="dry_run is on. The zip was built and checked and the repository exists; nothing was uploaded."
+            why="dry_run is on. The zip was checked and the repository exists; nothing was uploaded."
           elif [[ "${GITHUB_REF_TYPE:-}" != "tag" ]]; then
             mode=skip
-            why="This run is not on a tag. The zip was built and checked; nothing was uploaded."
+            why="This run is not on a tag. The zip was checked; nothing was uploaded."
           elif [[ "$VERSION" == *-* && "$DEPLOY_PRERELEASE" != "true" ]]; then
             mode=skip
-            why="${VERSION} is a pre-release and deploy_prerelease is off. The zip was built and checked; nothing was uploaded."
+            why="${VERSION} is a pre-release and deploy_prerelease is off. The zip was checked; nothing was uploaded."
           else
             mode=deploy
             why="${SLUG} ${VERSION} goes to WordPress.org in the deploy job."
