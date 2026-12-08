@@ -331,13 +331,14 @@ own_env=()
 while IFS= read -r own_name; do own_env+=("$own_name=caller-$own_name"); done < "$work/own-names"
 [[ ${#own_env[@]} -ge 20 ]] || { echo "FAIL premise: fly_deploy.sh has ${#own_env[@]} variables of its own; expected 20 or more" >&2; exit 1; }
 # own_reached < <env record>: the lower-case names in it. An empty record
-# is reported too, and the callers count a missing one: neither shows
+# is reported too, and the callers report a missing one: neither shows
 # that nothing reached the tool.
 own_reached() {
   local line seen=0
   while IFS= read -r line; do
     seen=1
-    case "$line" in _=*) ;; [a-z_]*=*) printf '%s ' "${line%%=*}" ;; esac
+    line="${line%%=*}"
+    if [[ "$line" != _ && "$line" =~ ^[a-z_][a-z0-9_]*$ ]]; then printf '%s ' "$line"; fi
   done
   [[ "$seen" == 1 ]] || printf '(an empty record) '
 }
@@ -533,14 +534,15 @@ plan() {
     "${own_env[@]}" "$@"
 }
 plan p1
+reached="$(own_reached < "$work/calls.version-env" || echo '(no record) ')"
 if [[ "$rc" != 0 || "$(out p1 files)" != 5 || "$(out p1 deployed)" != false ]]; then
   bad "plan on the fixture's payload: exit $rc, files '$(out p1 files)', deployed '$(out p1 deployed)'"; show p1
 elif [[ "$(cat "$work/calls")" != "flyctl [version]" ]]; then
   bad "plan started flyctl as: $(tr '\n' ';' < "$work/calls"); expected version only"
 elif grep -q -e '^FLY_API_TOKEN=' -e '^FLY_ACCESS_TOKEN=' -e fm2_ "$work/calls.version-env"; then
   bad "plan gave flyctl the token"
-elif [[ -n "$(own_reached < "$work/calls.version-env" || echo missing)" ]]; then
-  bad "plan: the caller's export of the script's own $(own_reached < "$work/calls.version-env")reached flyctl version"
+elif [[ -n "$reached" ]]; then
+  bad "plan: the caller's export of the script's own ${reached}reached flyctl version"
 elif grep -q "^HOME=$work/home\$" "$work/calls.version-env" || ! grep -q "^HOME=$rt/fly-deploy\..*/home\$" "$work/calls.version-env"; then
   bad "plan ran flyctl with the runner's HOME, not a private one"
 elif ! grep -q '^FLY_NO_UPDATE_CHECK=1$' "$work/calls.version-env" || ! grep -q '^FLY_SEND_METRICS=false$' "$work/calls.version-env"; then
@@ -611,6 +613,7 @@ deploy d5 FLY_API_TOKEN= FLY_ACCESS_TOKEN="$token"; refused d5 "a token under th
 deploy d6 FLY_API_TOKEN="$token"$'\r\n'
 want="flyctl [version]
 flyctl [deploy] [--app] [ci-helpers-fixture] [--config] [./fly.toml] [--remote-only]"
+reached="$(own_reached < "$work/calls.version-env" || echo '(no record) ')$(own_reached < "$work/calls.env" || echo '(no record) ')"
 if [[ "$rc" != 0 || "$(out d6 deployed)" != true || "$(out d6 files)" != 5 ]]; then
   bad "deploy with the stand-in flyctl: exit $rc, deployed '$(out d6 deployed)'"; show d6
 elif [[ "$(cat "$work/calls")" != "$want" ]]; then
@@ -619,8 +622,8 @@ elif ! grep -q -x -F "FLY_API_TOKEN=$token" "$work/calls.env"; then
   bad "flyctl deploy did not get the token, without its line end, as FLY_API_TOKEN"
 elif grep -q -e '^FLY_API_TOKEN=' -e fm2_ "$work/calls.version-env"; then
   bad "the version check got the token"
-elif [[ -n "$(own_reached < "$work/calls.version-env" || echo missing)$(own_reached < "$work/calls.env" || echo missing)" ]]; then
-  bad "deploy: the caller's export of the script's own $(own_reached < "$work/calls.version-env")$(own_reached < "$work/calls.env")reached flyctl"
+elif [[ -n "$reached" ]]; then
+  bad "deploy: the caller's export of the script's own ${reached}reached flyctl"
 elif grep -q -F -- "$token" "$work/calls" "$work/d6.log" "$work/d6.out" "$work/d6.summary"; then
   bad "the token is an argument of flyctl or in the output"
 elif grep -q '^FLY_ACCESS_TOKEN=' "$work/calls.env"; then
@@ -665,12 +668,13 @@ else
 fi
 echo "STUB_AGENT=1" > "$work/stub.conf"
 deploy d10
+reached="$(own_reached < "$work/calls.agent-env" || echo '(no record) ')"
 if [[ "$rc" != 0 || "$(tail -n 1 "$work/calls")" != "flyctl [agent] [stop]" ]]; then
   bad "a deploy that leaves flyctl's agent running: exit $rc, last call '$(tail -n 1 "$work/calls")'; expected agent stop"; show d10
 elif grep -q -e '^FLY_API_TOKEN=' -e fm2_ "$work/calls.agent-env" || [[ -n "$(left_in_rt)" ]]; then
   bad "the agent stop got the token, or the private directory is left"
-elif [[ -n "$(own_reached < "$work/calls.agent-env" || echo missing)" ]]; then
-  bad "the caller's export of the script's own $(own_reached < "$work/calls.agent-env")reached flyctl agent stop"
+elif [[ -n "$reached" ]]; then
+  bad "the caller's export of the script's own ${reached}reached flyctl agent stop"
 else
   echo "ok   deploy: an agent flyctl left running is stopped, without the token, before its home is removed"
 fi

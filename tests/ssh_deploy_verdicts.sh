@@ -461,13 +461,14 @@ own_env=()
 while IFS= read -r own_name; do own_env+=("$own_name=caller-$own_name"); done < "$work/own-names"
 [[ ${#own_env[@]} -ge 20 ]] || { echo "FAIL premise: ssh_deploy.sh has ${#own_env[@]} variables of its own; expected 20 or more" >&2; exit 1; }
 # own_reached < <env record>: the lower-case names in it. An empty record
-# is reported too, and the callers count a missing one: neither shows
+# is reported too, and the callers report a missing one: neither shows
 # that nothing reached the tool.
 own_reached() {
   local line seen=0
   while IFS= read -r line; do
     seen=1
-    case "$line" in _=*) ;; [a-z_]*=*) printf '%s ' "${line%%=*}" ;; esac
+    line="${line%%=*}"
+    if [[ "$line" != _ && "$line" =~ ^[a-z_][a-z0-9_]*$ ]]; then printf '%s ' "$line"; fi
   done
   [[ "$seen" == 1 ]] || printf '(an empty record) '
 }
@@ -579,9 +580,10 @@ else
     bad "the key is in ssh's arguments or environment, or in the output"
   fi
   if grep -q "^SSH_KEY=" "$calls.env"; then bad "SSH_KEY is in the environment ssh was started with"; fi
-  if [[ -n "$(own_reached < "$calls.env" || echo missing)$(own_reached < "$calls.rsync-env" || echo missing)" ]]; then
-    bad "the caller's export of the script's own $(own_reached < "$calls.env")reached ssh, $(own_reached < "$calls.rsync-env")reached rsync"
-  fi
+  reached="$(own_reached < "$calls.env" || echo '(no record) ')"
+  [[ -z "$reached" ]] || bad "the caller's export of the script's own ${reached}reached ssh"
+  reached="$(own_reached < "$calls.rsync-env" || echo '(no record) ')"
+  [[ -z "$reached" ]] || bad "the caller's export of the script's own ${reached}reached rsync"
   [[ "$(cat "$calls.keymode")" == 600 && "$(cat "$calls.dirmode")" == 700 ]] \
     || bad "the key file is $(cat "$calls.keymode") in a $(cat "$calls.dirmode") directory; expected 600 in 700"
   [[ "$(cat "$calls.known")" == "$known_stub" ]] || bad "the known_hosts file ssh read is not ssh_known_hosts"
