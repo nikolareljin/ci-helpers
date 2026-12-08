@@ -718,7 +718,7 @@ command, run against a stand-in for the API with a token in its environment
 |---|---|
 | Runs `build.command` of `netlify.toml` | In the command's environment |
 | Loads and runs every `[[plugins]]` package | In the plugin's environment |
-| Bundles the functions directory, and edge functions with a Deno it downloads | In the bundler's environment |
+| Bundles the functions directory and the edge functions | In the bundler's environment |
 | Asks the API for the account, the site and their environment variables before it deploys | Sent in each request |
 
 The `deploy` job runs none of it. `scripts/netlify_api.py` speaks the
@@ -758,7 +758,7 @@ carry, so a site does not go live without it:
 
 | Refused in `build` | Why |
 |---|---|
-| `[[redirects]]` or `[[headers]]` in `netlify.toml` | They would not apply. Move them to `_redirects` and `_headers` in `publish_dir` |
+| `[[redirects]]` or `[[headers]]` in `netlify.toml`, at the top or in a `[context.<name>]` | They would not apply. Move them to `_redirects` and `_headers` in `publish_dir` |
 | `[[plugins]]` in `netlify.toml` | A build plugin runs in a Netlify build only |
 | `[[edge_functions]]` in `netlify.toml`, or files in `netlify/edge-functions` (or `build.edge_functions`) | Edge functions are not deployed |
 | Files in `netlify/functions` (or `functions.directory`, `build.functions`) | Functions are not deployed |
@@ -772,7 +772,7 @@ A `netlify.toml` with `[build]` settings only passes.
 |---|---|
 | A `netlify.toml` at the top of `publish_dir` | Netlify reads a file of that name in a deploy as its configuration. Leave it out with `payload_excludes` |
 | A file name with `#` or `?` | Netlify refuses the deploy |
-| A symlink that is absolute, holds `..` or points at something that is not packed; a device, a fifo, a socket; a file name with a control character or a backslash | Leave it out with `payload_excludes` |
+| A symlink that is absolute, holds `..`, points at something that is not packed or points at a directory it is in; a device, a fifo, a socket; a file name with a control character or a backslash | Leave it out with `payload_excludes` |
 | An empty `publish_dir` | Nothing is deployed from it |
 | A `site_id` that is not a site ID | It names the site in the API path |
 | A symlink or a dot name in the payload the `deploy` job unpacks | The pack step leaves none, so the tarball was not made by it |

@@ -386,6 +386,15 @@ stage j10 "$work/prj"; stage_refused j10 "functions in the directory build.funct
 toml '[functions]
   directory = "../outside"'
 stage j11 "$work/prj"; stage_refused j11 "a functions directory that leaves the project" "is not a relative directory inside the project"
+toml '[[context.production.headers]]
+  for = "/*"
+  [context.production.headers.values]
+    X-Test = "1"'
+stage j11b "$work/prj"; stage_refused j11b "headers in a deploy context" "netlify.toml holds [[context.production.headers]]"
+toml '[context.deploy-preview]
+  functions = "preview-fn"'
+mkdir "$work/prj/preview-fn"; echo x > "$work/prj/preview-fn/hello.js"
+stage j11c "$work/prj"; stage_refused j11c "functions in the directory a deploy context names" "the project has functions in preview-fn"
 # The check's own refusal where the Python has no TOML reader.
 rc=0
 python3 -I - "$root/scripts/netlify_site_check.py" "$fixture" > "$work/j12.log" 2>&1 <<'PY' || rc=$?
@@ -457,6 +466,8 @@ project; ln -s ../netlify.toml "$work/prj/site/config.txt"
 stage s5 "$work/prj"; stage_refused s5 "a symlink that leaves publish_dir" "is absolute or holds '..'"
 project; ln -s drafts/note.txt "$work/prj/site/note.txt"
 stage s6 "$work/prj"; stage_refused s6 "a symlink to a file that is left out" "points at nothing that is packed"
+project; ln -s . "$work/prj/site/loop"
+stage s6b "$work/prj"; stage_refused s6b "a symlink to the directory it is in" "or at a directory it is in"
 project; mkfifo "$work/prj/site/pipe"
 stage s7 "$work/prj"; stage_refused s7 "a fifo" "is a device, fifo or socket"
 project; echo x > "$work/prj/site/a#b.html"

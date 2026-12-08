@@ -12,9 +12,10 @@ project  The build job, on working_directory. A site that needs what this
          deploy cannot carry would go live without it, so these are
          refused: a netlify.toml that is not valid TOML or holds
          [[redirects]], [[headers]], [[plugins]] or [[edge_functions]],
-         and a functions or edge functions directory with something in it
-         (netlify/functions and netlify/edge-functions, or the directories
-         netlify.toml names). Reading netlify.toml takes Python 3.11.
+         at the top or in a [context.<name>], and a functions or edge
+         functions directory with something in it (netlify/functions and
+         netlify/edge-functions, and the directories netlify.toml names).
+         Reading netlify.toml takes Python 3.11.
 
 check    Both jobs, on the directory that is deployed. Refused: anything
          but regular files and directories, an empty tree, a name that is
@@ -86,17 +87,34 @@ def project(root):
                 config = tomllib.load(handle)
         except (OSError, ValueError) as exc:
             fail(f"netlify.toml cannot be read as TOML: {shown(str(exc))}")
+    # The top level, and each [context.<name>]: a deploy context holds the
+    # same settings.
+    contexts = config.get("context") if isinstance(config.get("context"), dict) else {}
+    tables = [("", config)] + [(f"context.{name}.", table) for name, table in sorted(contexts.items())
+                               if isinstance(table, dict)]
+    dirs = []
+    for prefix, table in tables:
         for key, label, hint in SECTIONS:
-            if config.get(key):
-                fail(f"netlify.toml holds {label}, and this deploy sends the files of publish_dir only: "
+            if table.get(key):
+                label = label.replace("[[", f"[[{prefix}")
+                fail(f"netlify.toml holds {shown(label)}, and this deploy sends the files of publish_dir only: "
                      f"netlify.toml is not sent, so they would not apply. {hint}")
-    build = config.get("build") if isinstance(config.get("build"), dict) else {}
-    functions = config.get("functions") if isinstance(config.get("functions"), dict) else {}
-    dirs = (
-        ("functions", named_dir(functions, "directory") or named_dir(build, "functions") or "netlify/functions"),
-        ("edge functions", named_dir(build, "edge_functions") or "netlify/edge-functions"),
-    )
-    for label, rel in dirs:
+        build = table.get("build") if isinstance(table.get("build"), dict) else {}
+        functions = table.get("functions") if isinstance(table.get("functions"), dict) else {}
+        named = (
+            ("functions", named_dir(functions, "directory")),
+            ("functions", named_dir(build, "functions")),
+            # In a context the build settings sit in the table itself.
+            ("functions", named_dir(table, "functions") if prefix and not functions else None),
+            ("edge functions", named_dir(build, "edge_functions")),
+            ("edge functions", named_dir(table, "edge_functions") if prefix else None),
+        )
+        dirs += [(label, rel, not prefix) for label, rel in named if rel]
+    # The directories Netlify reads when the top level names none.
+    for label, rel in (("functions", "netlify/functions"), ("edge functions", "netlify/edge-functions")):
+        if not any(found == label and top for found, _, top in dirs):
+            dirs.append((label, rel, True))
+    for label, rel, _ in dirs:
         if holds_something(os.path.join(root, rel)):
             fail(f"the project has {label} in {shown(rel)}, and this deploy sends the files of publish_dir only: "
                  f"the site would go live without them. Netlify {label} are not deployed by this workflow.")

@@ -11,7 +11,8 @@
 #           .well-known (.git, .env, .netlify), and __MACOSX. A symlink is
 #           packed as the file or directory it points at. Refused: a
 #           source outside SOURCE_ROOT, a device, fifo or socket, a symlink
-#           that is absolute, holds `..` or points at nothing, a name with
+#           that is absolute, holds `..`, points at nothing or points at a
+#           directory it is in, a name with
 #           a control character or a backslash, and what plan refuses in
 #           the payload.
 #   plan    Check PAYLOAD_DIR (scripts/netlify_site_check.py check) and the
@@ -180,7 +181,7 @@ stage() {
   # Netlify takes files. A link is sent as what it points at, copied here,
   # in the job with no token; a link to something left out points at nothing.
   rsync -aL -- "$tree/links/" "$tree/payload/" \
-    || fail "a symlink in publish_dir points at nothing that is packed. Leave it out with payload_excludes."
+    || fail "a symlink in publish_dir points at nothing that is packed, or at a directory it is in. Leave it out with payload_excludes."
   rm -rf -- "$tree/links"
   # What the deploy job refuses, refused here first.
   checked="$("$pypath" -I "$here/netlify_site_check.py" check "$tree/payload")" \
