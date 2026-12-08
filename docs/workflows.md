@@ -598,6 +598,7 @@ measures: the config and git both run.
 | A `.vc-config.json` in the build output whose `filePathMap` holds a value that is absolute, holds `..`, or is not a file in the payload | The CLI would upload a file of the runner's, or fail on a missing one |
 | A config whose `bulkRedirectsPath` is absolute or holds `..` | Same |
 | A config whose `env` or `build.env` is not an object of strings | See above |
+| A config with `scope`, `projectId` or `orgId` | The CLI sends them to the API beside `project_id`: `scope` as a team lookup with the token, the other two in the deployment body |
 | A `vercel.ts` or `vercel.toml` with no `.vercel/vercel.json` beside it, or beside a `vercel.json` | The deploy job compiles and runs no config |
 | Anything in `.vercel` but `output`, `routes.json` and `vercel.json`; a `.git`, `.now` or `now.json` at the root | The CLI reads them |
 | A `builds.json` that records a failed build or another target | Nothing is deployed from it |

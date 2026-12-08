@@ -855,6 +855,12 @@ cfg '{"bulkRedirectsPath": "/etc/hostname"}'
 pl_refused "an absolute bulkRedirectsPath" "bulkRedirectsPath is an absolute path"
 cfg '{"bulkRedirectsPath": "../redirects.csv"}'
 pl_refused "a bulkRedirectsPath with .." "bulkRedirectsPath holds a '..' segment"
+# The 68.6.0 CLI sends these to the API beside project_id (scope: a team
+# lookup with the token; projectId, orgId: in the deployment body).
+for key in scope projectId orgId; do
+  cfg "{\"$key\": \"team_other\"}"
+  pl_refused "a config that names a project or team ($key)" "$key names a project or team"
+done
 cfg '{"bulkRedirectsPath": 7}'
 pl_refused "a bulkRedirectsPath that is not a string" "bulkRedirectsPath is not a string"
 cfg '["cleanUrls"]'

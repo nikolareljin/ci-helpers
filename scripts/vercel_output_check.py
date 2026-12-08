@@ -43,7 +43,9 @@ check  PAYLOAD_DIR is the deploy directory, TARGET `production` or
          - a local config that is not a JSON object, whose `env` or
            `build.env` is not an object of strings (the CLI fills a name
            without a value from its own environment), or whose
-           `bulkRedirectsPath` is not a relative path with no `..`;
+           `bulkRedirectsPath` is not a relative path with no `..`, or
+           that holds `scope`, `projectId` or `orgId` (the CLI sends them
+           to the API beside the project it was given);
          - a `vercel.ts`, `vercel.toml` or the like with no JSON beside
            it: the CLI would have to run or compile it in this job.
        Prints `local_config=<path relative to PAYLOAD_DIR>`, empty when the
@@ -68,6 +70,7 @@ VERCEL_DIR_ALLOWED = ("output", "routes.json", "vercel.json")
 # in 68.6.0, and vercel.toml).
 CONFIG_SOURCES = tuple("vercel." + ext for ext in ("ts", "mts", "cts", "js", "mjs", "cjs", "toml"))
 TARGETS = ("production", "preview")
+PROJECT_KEYS = ("scope", "projectId", "orgId")
 
 
 class Refused(Exception):
@@ -260,6 +263,12 @@ def check_local_config(root):
         if not isinstance(env, dict) or not all(isinstance(v, str) for v in env.values()):
             raise Refused(f"{label}: {name} is not an object of strings. A name without a value "
                           "would be filled from the environment of the deploy step")
+    # The CLI sends these to the API beside the project it was given:
+    # scope as a team lookup with the token, projectId and orgId in the
+    # deployment body. project_id and org_id name the project.
+    for key in PROJECT_KEYS:
+        if key in data:
+            raise Refused(f"{label}: {key} names a project or team; project_id and org_id do. Remove it")
     redirects = data.get("bulkRedirectsPath")
     if redirects is not None:
         rel_path(redirects, f"{label}: bulkRedirectsPath")
