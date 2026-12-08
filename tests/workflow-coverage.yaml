@@ -176,6 +176,40 @@ notes:
     GitHub's masking of the secret in a real run, a `deploy_runner` that is
     macOS or arm64, and the `image`, `config`, `node_version`,
     `python_version`, `go_version` and `submodules` inputs.
+  vercel-deploy.yml: >-
+    Driven as a dry run on `tests/fixtures/vercel-deploy`: a build command,
+    the real `vercel build` of the pinned CLI with no token, the payload
+    packed without its excludes, the artifact handed to the `deploy` job,
+    the pinned CLI downloaded and checked against its sha256 in both jobs,
+    the manifest check, the unpack, the payload and settings check and
+    `vercel --version` on the real binary, with the outputs asserted
+    (at least 8 files, nothing deployed, no url). The step that reads the
+    secret is skipped there. `tests/vercel_deploy_verdicts.sh` runs that
+    step as written, and `scripts/vercel_deploy.sh`,
+    `scripts/vercel_output_check.py` and `scripts/install_vercel.sh`, with
+    a stand-in CLI and a stand-in download: the arguments, the token in
+    the environment of one call only, the emptied environment, the empty
+    PATH, the private HOME and the refusals. `tests/vercel_deploy_real_cli.sh`
+    runs the script with the real pinned CLI against a stand-in for the
+    API on 127.0.0.1: the token in the Authorization header only, the
+    files uploaded, the config sent, the URL on stdout, and a `vercel.ts`
+    and a `.git` that are not run, with two controls that show both would
+    run without the script's measures. What no test here reaches is
+    Vercel: a real `vercel deploy` (the token accepted, the upload of file
+    contents, which the stand-in never asks for, the deployment becoming
+    ready, an alias), the answers of the real API where they differ from
+    the stand-in's, a project with a Root Directory setting, a framework
+    build (Next.js and its `filePathMap`), `vercel build` beside a
+    committed `.vercel/project.json` with settings, a `vercel.ts` compiled
+    by the real `vercel build`, a microfrontends config, bulk redirects
+    with the real CLI, a config key or a build output file the CLI opens
+    on the runner that `scripts/vercel_output_check.py` does not know, the
+    `environment` input with a real GitHub Environment, GitHub's masking of
+    the secret in a real run, a `deploy_runner` or `runner` that is macOS
+    or arm64, a payload large enough to leave as parts, and the
+    `production: false`, `vercel_build: false`, `node_version`,
+    `python_version`, `go_version` and `submodules` inputs in a workflow
+    run.
   release-rc-pr.yml: >-
     Needs `GH_PAT` because the default token cannot open a pull request that
     triggers further workflows. A 403 used to log a warning while the job
