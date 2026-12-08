@@ -3,9 +3,10 @@ name: wp-smoke
 # oldest WordPress the plugin supports (the floor) and once on the latest:
 # it activates, the front page and every admin page it registers answer 200,
 # debug.log holds no PHP fatal error, warning or notice, its REST namespaces
-# answer 200, uninstall leaves no option or transient behind, and the same
-# holds network-activated on multisite. A plugin that raises a notice on the
-# floor only fails the floor leg, with the debug.log line.
+# answer 200, uninstall leaves no option or transient with a given prefix,
+# and the same pages load network-activated on multisite. A plugin that
+# raises a notice on the floor only fails the floor leg, with the debug.log
+# line.
 #
 # The rules live in script-helpers' ci_wp_smoke.sh, so
 # `scripts/ci_wp_smoke.sh --dir . --wp-image <image>` runs the same check

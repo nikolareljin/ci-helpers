@@ -3078,7 +3078,8 @@ plugin is not counted: the same pages are loaded once before activation.
 With `smoke.multisite=off` the multisite part does not run; with
 `smoke.uninstall=off` the plugin is only deactivated. A stack that does not
 start, or a WordPress that does not install within `wait_seconds`, fails the
-run at every level.
+run at every level. A `wp_floor_image` older than the plugin's
+`Requires at least` fails `smoke.activate`: WordPress refuses the activation.
 
 `assert_script` is the plugin's own assertion script. It runs on the runner
 while the plugin is active, with these variables:
@@ -3090,6 +3091,7 @@ while the plugin is active, with these variables:
 | `WP_SMOKE_URL` | the site URL for `WP_SMOKE_CURL` (`http://localhost`) |
 | `WP_SMOKE_COOKIES` | a cookie file in that container, logged in as the administrator: `"$WP_SMOKE_CURL" -b "$WP_SMOKE_COOKIES" ...` |
 | `WP_SMOKE_SLUG` | the plugin slug |
+| `WP_SMOKE_PROJECT`, `WP_SMOKE_COMPOSE_FILE` | the compose project and file of the stack |
 | `SMOKE_LEG` | `floor` or `latest` |
 | `SMOKE_WP_IMAGE` | the WordPress image of this leg |
 
