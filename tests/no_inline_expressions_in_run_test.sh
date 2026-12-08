@@ -27,6 +27,7 @@ strict = [
     ".github/workflows/flutter-release.yml",
     ".github/workflows/fpc-release.yml",
     ".github/workflows/wp-release-gate.yml",
+    ".github/workflows/wp-pot.yml",
 ]
 # Each ${{ ... }} in full, so a format('{0}', inputs.x) is read whole.
 expression = re.compile(r"\$\{\{(.*?)\}\}", re.S)
