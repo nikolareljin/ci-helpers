@@ -22,7 +22,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT_HELPERS_DIR="${SCRIPT_HELPERS_DIR:-${ROOT_DIR}}"
 # shellcheck source=/dev/null
 source "${SCRIPT_HELPERS_DIR}/helpers.sh"
-shlib_import logging help
+shlib_import logging help safe_rm
 
 usage() { display_help; }
 
@@ -66,7 +66,7 @@ mkdir -p "$dist_dir"
 tmp_dir="$(mktemp -d)"
 # Removed on any exit, an interrupt included. Guarded: a subshell inherits
 # this trap. ${BASHPID-$$}: bash 3.2 has no BASHPID.
-trap 'if [[ ${BASHPID-$$} == "$$" ]]; then rm -rf -- "$tmp_dir"; fi' EXIT
+trap 'if [[ ${BASHPID-$$} == "$$" ]]; then safe_rm_rf "$tmp_dir"; fi' EXIT
 pkg_dir="$tmp_dir/$name-$version"
 mkdir -p "$pkg_dir"
 
@@ -94,6 +94,6 @@ rsync "${rsync_args[@]+"${rsync_args[@]}"}" "$repo_dir/" "$pkg_dir/"
 
 tarball="$dist_dir/$name-$version.tar.gz"
 tar -czf "$tarball" -C "$tmp_dir" "$name-$version"
-rm -rf -- "$tmp_dir"
+safe_rm_rf "$tmp_dir"
 
 log_info "Built Homebrew tarball: $tarball"

@@ -54,7 +54,7 @@ SCRIPT_HELPERS_DIR="${SCRIPT_HELPERS_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 
 # shellcheck source=/dev/null
 source "$SCRIPT_HELPERS_DIR/helpers.sh"
-shlib_import help logging os foxguard gitleaks
+shlib_import help logging os foxguard gitleaks safe_rm
 
 QUICK=false
 USE_DOCKER=false
@@ -491,7 +491,7 @@ _pf_tmp="$(mktemp -d "${TMPDIR:-/tmp}/preflight.XXXXXX" 2>/dev/null)" && [[ -n "
 }
 chmod 700 "$_pf_tmp" 2>/dev/null || true
 # Guarded: a subshell inherits an EXIT trap (see the pre-push hook).
-trap 'if [[ ${BASHPID-$$} == "$$" ]]; then rm -rf -- "$_pf_tmp"; fi' EXIT
+trap 'if [[ ${BASHPID-$$} == "$$" ]]; then safe_rm_rf "$_pf_tmp"; fi' EXIT
 
 # The projects whose dependencies the security step audits, kept before the
 # security-only mode empties PAIRS: a dependency audit reads a project's

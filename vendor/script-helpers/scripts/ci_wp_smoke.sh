@@ -23,13 +23,14 @@
 #   --rule-level <id=level>   Level for one rule; off skips it. Repeatable.
 #   --config <file>           Rule levels file (default: .wp-guards.yml in the current
 #                             directory).
-#   -h, --help                Show this help message.
+#   -h, --help                Show this help message. Read only as the first
+#                             argument; anywhere else it is exit 2.
 # EXIT_CODES:
 #   0  No error-level rule failed (also -h/--help).
 #   1  An error-level rule failed.
-#   2  Bad input: unknown option, an option without its value, a bad level,
-#      slug, image, namespace, prefix or number, a missing --dir or --assert
-#      file, or a --dir docker cannot mount.
+#   2  Bad input: unknown option, an option without its value or with one that
+#      starts with '-', a bad level, slug, image, namespace, prefix or number, a
+#      missing --dir or --assert file, or a --dir docker cannot mount.
 #   3  The stack could not run: docker or docker compose is missing, the stack
 #      did not start, WordPress did not install, or WordPress without the
 #      plugin did not answer. No level lowers this.
@@ -89,7 +90,7 @@ SCRIPT_HELPERS_DIR="${SCRIPT_HELPERS_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 
 # shellcheck source=/dev/null
 source "${SCRIPT_HELPERS_DIR}/helpers.sh"
-shlib_import logging help guards
+shlib_import logging help guards safe_rm
 # shellcheck source=/dev/null
 source "${SCRIPT_HELPERS_DIR}/lib/ci_defaults.sh"
 
@@ -105,7 +106,9 @@ for r in $RULES; do
   esac
 done
 
-for a in "$@"; do case "$a" in -h|--help) usage; exit 0 ;; esac; done
+# Help is read only as the first argument: `--dir --help` is no request
+# for help, and must not end a check with exit 0.
+case "${1:-}" in -h|--help) usage; exit 0 ;; esac
 
 guards_load_config || exit 2
 guards_parse_args "$@" || exit 2
@@ -117,15 +120,16 @@ namespaces=(); prefixes=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --dir) require_value "$@" || exit 2; dir="$2"; shift 2 ;;
-    --slug) require_value "$@" || exit 2; slug="$2"; shift 2 ;;
-    --wp-image) require_value "$@" || exit 2; wp_image="$2"; shift 2 ;;
-    --db-image) require_value "$@" || exit 2; db_image="$2"; shift 2 ;;
-    --cli-image) require_value "$@" || exit 2; cli_image="$2"; shift 2 ;;
-    --rest-namespace) require_value "$@" || exit 2; namespaces+=("$2"); shift 2 ;;
-    --option-prefix) require_value "$@" || exit 2; prefixes+=("$2"); shift 2 ;;
-    --assert) require_value "$@" || exit 2; assert="$2"; shift 2 ;;
-    --wait-seconds) require_value "$@" || exit 2; wait_seconds="$2"; shift 2 ;;
+    --dir) guards_require_value "$@" || exit 2; dir="$2"; shift 2 ;;
+    --slug) guards_require_value "$@" || exit 2; slug="$2"; shift 2 ;;
+    --wp-image) guards_require_value "$@" || exit 2; wp_image="$2"; shift 2 ;;
+    --db-image) guards_require_value "$@" || exit 2; db_image="$2"; shift 2 ;;
+    --cli-image) guards_require_value "$@" || exit 2; cli_image="$2"; shift 2 ;;
+    --rest-namespace) guards_require_value "$@" || exit 2; namespaces+=("$2"); shift 2 ;;
+    --option-prefix) guards_require_value "$@" || exit 2; prefixes+=("$2"); shift 2 ;;
+    --assert) guards_require_value "$@" || exit 2; assert="$2"; shift 2 ;;
+    --wait-seconds) guards_require_value "$@" || exit 2; wait_seconds="$2"; shift 2 ;;
+    -h|--help) die2 "$1 is read only as the first argument" ;;
     *) usage >&2; die2 "unknown option: $1" ;;
   esac
 done
@@ -208,7 +212,7 @@ cleanup() {
     dc down -v --remove-orphans --timeout 5 >/dev/null 2>&1 \
       || echo "ci_wp_smoke: docker compose down failed: remove project $project by hand" >&2
   fi
-  rm -rf -- "$tmp"
+  safe_rm_rf "$tmp"
 }
 # Guarded: a subshell inherits this trap. See tests/run_bounded_test.sh.
 trap 'if [[ ${BASHPID-$$} == "$$" ]]; then cleanup; fi' EXIT

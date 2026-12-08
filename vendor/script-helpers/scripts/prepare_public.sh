@@ -47,6 +47,9 @@ umask 077
 export LC_ALL=C
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# safe_rm_rf: rm -rf that refuses an empty path and "/".
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/../lib/safe_rm.sh"
 # An exported GIT_DIR or GIT_WORK_TREE (a hook, a wrapper) wins over git -C: the
 # filter-repo run and the ref deletions in clean would land in that repository,
 # which can be the source.
@@ -61,7 +64,7 @@ say()  { echo "$TAG $*" >&2; }
 SCRATCH=()
 # Not through $(...): a subshell would record the directory and forget it.
 scratch() { SCRATCH_DIR="$(mktemp -d)"; SCRATCH+=("$SCRATCH_DIR"); }
-cleanup() { [[ ${#SCRATCH[@]} -eq 0 ]] || rm -rf -- "${SCRATCH[@]}"; }
+cleanup() { [[ ${#SCRATCH[@]} -eq 0 ]] || safe_rm_rf "${SCRATCH[@]}"; }
 # Guarded: a subshell inherits the trap and must not delete the owner's scratch.
 trap 'if [[ ${BASHPID-$$} == "$$" ]]; then cleanup; fi' EXIT
 trap 'exit 130' INT
@@ -482,11 +485,11 @@ case "$CMD" in
     printf 'source=%s\nself=%s\n' "$SOURCE" "$SELF" > "$WORK/$MARKER"
     say "mirror clone of $SOURCE"
     git clone -q --mirror --no-hardlinks -- "$SOURCE" "$WORK/source.git" \
-      || { rm -rf -- "$WORK"; die "could not clone $SOURCE"; }
+      || { safe_rm_rf "$WORK"; die "could not clone $SOURCE"; }
     # The mirror must not be able to reach the source again: no remote.
     git -C "$WORK/source.git" remote remove origin 2>/dev/null || true
     stamp="$(date -u +%Y%m%d-%H%M%S)"
-    tar -czf "$WORK/source-$stamp.tar.gz" -C "$WORK" source.git || { rm -rf -- "$WORK"; die "could not archive the mirror"; }
+    tar -czf "$WORK/source-$stamp.tar.gz" -C "$WORK" source.git || { safe_rm_rf "$WORK"; die "could not archive the mirror"; }
     say "archived: $WORK/source-$stamp.tar.gz"
     rc=0; audit_repo "$WORK/source.git" "$WORK/report" head || rc=$?
     [[ $rc -eq 0 ]] || say "next: write a plan (plan-example), then clean --work $WORK --plan <file>"
@@ -528,7 +531,7 @@ case "$CMD" in
     [[ -s "$t/refs" ]] || die "the plan names no ref to keep (ref <pattern>)"
 
     pub="$WORK/public.git"
-    rm -rf -- "$pub"
+    safe_rm_rf --under "$WORK" "$pub"
     git clone -q --mirror --no-hardlinks "$WORK/source.git" "$pub" || die "could not copy the mirror"
     git -C "$pub" remote remove origin 2>/dev/null || true
     kept=0

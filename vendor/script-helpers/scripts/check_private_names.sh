@@ -188,7 +188,7 @@ chmod 700 "$work" 2>/dev/null || true
 # than $BASHPID alone: bash 3.2, which macOS ships, does not define BASHPID,
 # and $$ is the top-level shell's pid in every subshell, so the comparison
 # degrades to always-true there rather than to always-false.
-trap 'if [[ ${BASHPID-$$} == "$$" ]]; then rm -rf -- "$work"; fi' EXIT
+trap 'if [[ ${BASHPID-$$} == "$$" && -n "${work//\//}" ]]; then rm -rf -- "$work"; fi' EXIT
 hard="$work/hard"
 ambiguous="$work/ambiguous"
 context="$work/context"

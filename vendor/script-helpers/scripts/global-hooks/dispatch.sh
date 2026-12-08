@@ -36,7 +36,7 @@ self_wrapper="$install_dir/hooks/$hook"
 
 stdin_file=""
 stdin_dir=""
-cleanup() { [[ -n "$stdin_dir" ]] && rm -rf -- "$stdin_dir"; }
+cleanup() { [[ -n "${stdin_dir//\//}" ]] && rm -rf -- "$stdin_dir"; }
 trap 'if [[ ${BASHPID-$$} == "$$" ]]; then cleanup; fi' EXIT
 case "$hook" in
   pre-push|post-rewrite|reference-transaction|pre-receive|post-receive|proc-receive)

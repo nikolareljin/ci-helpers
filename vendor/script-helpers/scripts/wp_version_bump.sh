@@ -19,15 +19,16 @@
 #                             or const NAME = 'X'.
 #   --constant-file <file>    File that defines the constant (default: the main file).
 #   --dry-run                 Print what would change; write nothing.
-#   -h, --help                Show this help message.
+#   -h, --help                Show this help message. Read only as the first
+#                             argument; anywhere else it is exit 2.
 # EXIT_CODES:
 #   0  Bumped (or nothing to change), or --show printed the sources (also -h/--help).
 #   1  A source is missing, holds more than one version, disagrees with Version:
 #      on a major/minor/patch bump, is a symlink, is not plain text (NUL bytes), or
 #      a file could not be written. Nothing is written when any check fails.
-#   2  Bad arguments: unknown option, an option without its value, neither or both
-#      of --bump and --show, a bad version or constant name, a missing --workdir,
-#      or awk missing.
+#   2  Bad arguments: unknown option, an option without its value or with one
+#      that starts with '-', neither or both of --bump and --show, a bad version
+#      or constant name, a missing --workdir, or awk missing.
 # EXAMPLE:
 #   scripts/wp_version_bump.sh --bump minor --version-constant MY_PLUGIN_VERSION
 # ----------------------------------------------------
@@ -51,7 +52,7 @@ SCRIPT_HELPERS_DIR="${SCRIPT_HELPERS_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 
 # shellcheck source=/dev/null
 source "${SCRIPT_HELPERS_DIR}/helpers.sh"
-shlib_import logging help guards
+shlib_import logging help guards safe_rm
 
 usage() { show_help "${BASH_SOURCE[0]}"; }
 # The plugin is untrusted: its file names and version values are printed
@@ -66,18 +67,22 @@ problem() { echo "wp_version_bump: $(shown "$*")" >&2; problems=$((problems + 1)
 workdir="."; main_file=""; readme=""; no_readme=false
 constant=""; constant_file=""; bump=""; show=false; dry_run=false
 
+# Help is read only as the first argument: `--main-file --help` is no request
+# for help, and must not end a check with exit 0.
+case "${1:-}" in -h|--help) usage; exit 0 ;; esac
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    -h|--help) usage; exit 0 ;;
-    --bump) require_value "$@" || exit 2; bump="$2"; shift 2 ;;
+    --bump) guards_require_value "$@" || exit 2; bump="$2"; shift 2 ;;
     --show) show=true; shift ;;
-    --workdir) require_value "$@" || exit 2; workdir="$2"; shift 2 ;;
-    --main-file) require_value "$@" || exit 2; main_file="$2"; shift 2 ;;
-    --readme) require_value "$@" || exit 2; readme="$2"; shift 2 ;;
+    --workdir) guards_require_value "$@" || exit 2; workdir="$2"; shift 2 ;;
+    --main-file) guards_require_value "$@" || exit 2; main_file="$2"; shift 2 ;;
+    --readme) guards_require_value "$@" || exit 2; readme="$2"; shift 2 ;;
     --no-readme) no_readme=true; shift ;;
-    --version-constant) require_value "$@" || exit 2; constant="$2"; shift 2 ;;
-    --constant-file) require_value "$@" || exit 2; constant_file="$2"; shift 2 ;;
+    --version-constant) guards_require_value "$@" || exit 2; constant="$2"; shift 2 ;;
+    --constant-file) guards_require_value "$@" || exit 2; constant_file="$2"; shift 2 ;;
     --dry-run) dry_run=true; shift ;;
+    -h|--help) die2 "$1 is read only as the first argument" ;;
     *) usage >&2; die2 "unknown option: $1" ;;
   esac
 done
@@ -107,7 +112,7 @@ cleanup() {
   [[ ${BASHPID-$$} == "$$" ]] || return 0
   local p
   for p in "${pending[@]+"${pending[@]}"}"; do rm -f -- "$p"; done
-  rm -rf -- "$tmp"
+  safe_rm_rf "$tmp"
 }
 trap 'if [[ ${BASHPID-$$} == "$$" ]]; then cleanup; fi' EXIT
 

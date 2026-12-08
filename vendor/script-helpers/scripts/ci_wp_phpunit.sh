@@ -20,6 +20,7 @@
 #   --db-name <name>              Database name (default: wordpress_test).
 #   --db-user <user>              Database user (default: wordpress).
 #   --db-password <password>      Database password (default: wordpress).
+#                                 A password may start with '-'.
 #   --db-image <image>            Start this database in Docker and stop it afterwards. Empty means
 #                                 the database already exists (default: empty).
 #   --db-wait-seconds <seconds>   Max seconds to wait for a started database (default: 60).
@@ -30,18 +31,19 @@
 #                                 image's default, usually root (default: the invoking user).
 #   --test-command <command>      Command that runs the tests (default: ./vendor/bin/phpunit).
 #   --skip-provision <true|false> Reuse an existing test library rather than downloading (default: false).
-#   -h, --help                    Show this help message.
+#   -h, --help                    Show this help message. Read only as the first
+#                                 argument; anywhere else it is exit 2.
 # EXIT_CODES:
 #   0  The tests passed (also -h/--help).
 #   1  The database did not start, the WordPress test library could not be
 #      provisioned, the cloned tag does not point at the pinned commit, or a
 #      step failed.
-#   2  Bad arguments: unknown option, an option without its value, a relative
-#      or unsafe --wp-tests-dir or --wp-core-dir, missing --workdir, a
-#      database host a container cannot reach, a --wp-commit that is not 40
-#      hex digits, an unreadable --wp-pins, a --wp-version that is not X.Y.Z,
-#      X.Y or latest, or a WordPress tag or minor the pins file does not list
-#      (without --allow-unpinned-wp true).
+#   2  Bad arguments: unknown option, an option without its value or with one
+#      that starts with '-', a relative or unsafe --wp-tests-dir or
+#      --wp-core-dir, missing --workdir, a database host a container cannot
+#      reach, a --wp-commit that is not 40 hex digits, an unreadable --wp-pins, a
+#      --wp-version that is not X.Y.Z, X.Y or latest, or a WordPress tag or minor
+#      the pins file does not list (without --allow-unpinned-wp true).
 #   N  The PHPUnit command exits with its own code.
 # EXAMPLE:
 #   scripts/ci_wp_phpunit.sh --db-image mysql:8.0 --wp-version 6.5
@@ -78,7 +80,7 @@ SCRIPT_HELPERS_DIR="${SCRIPT_HELPERS_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 
 # shellcheck source=/dev/null
 source "${SCRIPT_HELPERS_DIR}/helpers.sh"
-shlib_import logging help docker ci_stack fetch trap_stack guards
+shlib_import logging help docker ci_stack fetch trap_stack guards safe_rm
 
 usage() { show_help "${BASH_SOURCE[0]}"; }
 
@@ -102,28 +104,32 @@ docker_user="$(id -u):$(id -g)"
 test_command="./vendor/bin/phpunit"
 skip_provision="false"
 
+# Help is read only as the first argument: `--workdir --help` is no request
+# for help, and must not end a check with exit 0.
+case "${1:-}" in -h|--help) usage; exit 0 ;; esac
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --wp-version) require_value "$@" || exit 2; wp_version="$2"; shift 2 ;;
-    --wp-commit) require_value "$@" || exit 2; wp_commit="$2"; shift 2 ;;
-    --wp-pins) require_value "$@" || exit 2; wp_pins="$2"; shift 2 ;;
-    --allow-unpinned-wp) require_value "$@" || exit 2; allow_unpinned_wp="$2"; shift 2 ;;
-    --wp-tests-dir) require_value "$@" || exit 2; wp_tests_dir="$2"; shift 2 ;;
-    --wp-core-dir) require_value "$@" || exit 2; wp_core_dir="$2"; shift 2 ;;
-    --multisite) require_value "$@" || exit 2; multisite="$2"; shift 2 ;;
-    --db-host) require_value "$@" || exit 2; db_host="$2"; shift 2 ;;
-    --db-port) require_value "$@" || exit 2; db_port="$2"; shift 2 ;;
-    --db-name) require_value "$@" || exit 2; db_name="$2"; shift 2 ;;
-    --db-user) require_value "$@" || exit 2; db_user="$2"; shift 2 ;;
+    --wp-version) guards_require_value "$@" || exit 2; wp_version="$2"; shift 2 ;;
+    --wp-commit) guards_require_value "$@" || exit 2; wp_commit="$2"; shift 2 ;;
+    --wp-pins) guards_require_value "$@" || exit 2; wp_pins="$2"; shift 2 ;;
+    --allow-unpinned-wp) guards_require_value "$@" || exit 2; allow_unpinned_wp="$2"; shift 2 ;;
+    --wp-tests-dir) guards_require_value "$@" || exit 2; wp_tests_dir="$2"; shift 2 ;;
+    --wp-core-dir) guards_require_value "$@" || exit 2; wp_core_dir="$2"; shift 2 ;;
+    --multisite) guards_require_value "$@" || exit 2; multisite="$2"; shift 2 ;;
+    --db-host) guards_require_value "$@" || exit 2; db_host="$2"; shift 2 ;;
+    --db-port) guards_require_value "$@" || exit 2; db_port="$2"; shift 2 ;;
+    --db-name) guards_require_value "$@" || exit 2; db_name="$2"; shift 2 ;;
+    --db-user) guards_require_value "$@" || exit 2; db_user="$2"; shift 2 ;;
     --db-password) require_value "$@" || exit 2; db_password="$2"; shift 2 ;;
-    --db-image) require_value "$@" || exit 2; db_image="$2"; shift 2 ;;
-    --db-wait-seconds) require_value "$@" || exit 2; db_wait_seconds="$2"; shift 2 ;;
-    --workdir) require_value "$@" || exit 2; workdir="$2"; shift 2 ;;
-    --php-image) require_value "$@" || exit 2; php_image="$2"; shift 2 ;;
-    --docker-user) require_value "$@" || exit 2; docker_user="$2"; shift 2 ;;
-    --test-command) require_value "$@" || exit 2; test_command="$2"; shift 2 ;;
-    --skip-provision) require_value "$@" || exit 2; skip_provision="$2"; shift 2 ;;
-    -h|--help) usage; exit 0 ;;
+    --db-image) guards_require_value "$@" || exit 2; db_image="$2"; shift 2 ;;
+    --db-wait-seconds) guards_require_value "$@" || exit 2; db_wait_seconds="$2"; shift 2 ;;
+    --workdir) guards_require_value "$@" || exit 2; workdir="$2"; shift 2 ;;
+    --php-image) guards_require_value "$@" || exit 2; php_image="$2"; shift 2 ;;
+    --docker-user) guards_require_value "$@" || exit 2; docker_user="$2"; shift 2 ;;
+    --test-command) guards_require_value "$@" || exit 2; test_command="$2"; shift 2 ;;
+    --skip-provision) guards_require_value "$@" || exit 2; skip_provision="$2"; shift 2 ;;
+    -h|--help) log_error "$1 is read only as the first argument"; exit 2 ;;
     *) log_error "Unknown argument: $1"; usage; exit 2 ;;
   esac
 done
@@ -362,7 +368,7 @@ else
     fi
   fi
 
-  rm -rf -- "$wp_tests_dir" "$wp_core_dir"
+  safe_rm_rf "$wp_tests_dir" "$wp_core_dir"
   mkdir -p "$wp_tests_dir" "$wp_core_dir"
 
   tmp="$(mktemp -d)"
@@ -372,7 +378,7 @@ else
   # than $BASHPID alone: bash 3.2, which macOS ships, does not define BASHPID,
   # and $$ is the top-level shell's pid in every subshell, so the comparison
   # degrades to always-true there rather than to always-false.
-  trap 'if [[ ${BASHPID-$$} == "$$" ]]; then rm -rf -- "$tmp"; cleanup; fi' EXIT
+  trap 'if [[ ${BASHPID-$$} == "$$" ]]; then safe_rm_rf "$tmp"; cleanup; fi' EXIT
   root="${tmp}/wordpress-develop"
   if ! guards_run_untrusted git git clone -q --depth 1 --branch "$wp_tag" -c advice.detachedHead=false \
       https://github.com/WordPress/wordpress-develop.git "$root"; then

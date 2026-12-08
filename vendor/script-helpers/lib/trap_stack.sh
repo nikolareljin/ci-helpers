@@ -61,7 +61,7 @@ _TRAP_STACK_CODES=(0 129 130 143)
 # change what is removed.
 # With --run, "<function> <path>" is called instead of rm -rf. <function>
 # must be a shell function defined at the push.
-# Returns: 0 registered; 2 an empty path, "/", or --run without a defined
+# Returns: 0 registered; 2 an empty path, "/" or "//", or --run without a defined
 # function.
 # Output: stderr the usage line on a bad argument.
 trap_stack_push() {
@@ -71,7 +71,7 @@ trap_stack_push() {
     [[ -n "$run" ]] && shift 2 || set --
   fi
   path="${1:-}"
-  if [[ -z "$path" || "$path" == / ]] || { [[ -n "$run" ]] && ! declare -F -- "$run" >/dev/null; }; then
+  if [[ -z "${path//\//}" ]] || { [[ -n "$run" ]] && ! declare -F -- "$run" >/dev/null; }; then
     printf '[ERROR] trap_stack_push: usage: trap_stack_push [--run <function>] <path>\n' >&2
     return 2
   fi

@@ -16,17 +16,23 @@
 #   --runner <auto|wp|docker> Where wp-cli runs (default: auto: wp on PATH, else docker).
 #   --image <image>           wp-cli image for --runner docker (default:
 #                             CI_DEFAULT_WP_CLI_IMAGE from lib/ci_defaults.sh).
+#   --repo-root <dir>         Repository root: a failure names a file by its path
+#                             from there (default: GITHUB_WORKSPACE, else the
+#                             current directory, when --dir is inside).
 #   --level <error|warn|off>  Level for every rule not set by id.
 #   --rule-level <id=level>   Level for one rule. Repeatable.
 #   --config <file>           Rule levels file (default: .wp-guards.yml in the current
 #                             directory).
-#   -h, --help                Show this help message.
+#   -h, --help                Show this help message. Read only as the first
+#                             argument; anywhere else it is exit 2.
 # EXIT_CODES:
 #   0  The POT is up to date or was replaced; no error-level rule failed (also -h/--help).
 #   1  An error-level rule failed; the POT was not replaced.
-#   2  Bad arguments: unknown option, an option without its value, a missing
-#      --slug, --name or --bugs-url, a bad slug, name, URL, number or level, a
-#      missing --dir, a bad --pot or one outside --dir, or a --dir docker cannot mount.
+#   2  Bad arguments: unknown option, an option without its value or with one
+#      that starts with '-', a missing --slug, --name or --bugs-url, a bad slug,
+#      name, URL, number or level, a missing --dir, a bad --pot or one outside
+#      --dir, or a --dir docker cannot mount. Also a --repo-root that is no
+#      directory or does not hold --dir.
 #   3  The POT could not be generated: neither wp nor docker is available, or
 #      wp i18n make-pot failed or wrote no POT, or the POT could not be
 #      written. No level lowers this.
@@ -57,7 +63,7 @@ SCRIPT_HELPERS_DIR="${SCRIPT_HELPERS_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 
 # shellcheck source=/dev/null
 source "${SCRIPT_HELPERS_DIR}/helpers.sh"
-shlib_import logging help guards
+shlib_import logging help guards safe_rm
 # shellcheck source=/dev/null
 source "${SCRIPT_HELPERS_DIR}/lib/ci_defaults.sh"
 
@@ -69,7 +75,9 @@ shown() { guards_clean "$1" 0; }
 
 for r in pot.min-strings pot.headers; do guards_rule_register "$r" error || exit 2; done
 
-for a in "$@"; do case "$a" in -h|--help) usage; exit 0 ;; esac; done
+# Help is read only as the first argument: `--dir --help` is no request
+# for help, and must not end a check with exit 0.
+case "${1:-}" in -h|--help) usage; exit 0 ;; esac
 
 guards_load_config || exit 2
 guards_parse_args "$@" || exit 2
@@ -81,15 +89,17 @@ excludes=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --slug) require_value "$@" || exit 2; slug="$2"; shift 2 ;;
-    --name) require_value "$@" || exit 2; name="$2"; shift 2 ;;
-    --bugs-url) require_value "$@" || exit 2; bugs_url="$2"; shift 2 ;;
-    --dir) require_value "$@" || exit 2; dir="$2"; shift 2 ;;
-    --pot) require_value "$@" || exit 2; pot="$2"; shift 2 ;;
-    --exclude) require_value "$@" || exit 2; excludes+=("$2"); shift 2 ;;
-    --min-strings) require_value "$@" || exit 2; min_strings="$2"; shift 2 ;;
-    --runner) require_value "$@" || exit 2; runner="$2"; shift 2 ;;
-    --image) require_value "$@" || exit 2; image="$2"; shift 2 ;;
+    --slug) guards_require_value "$@" || exit 2; slug="$2"; shift 2 ;;
+    --name) guards_require_value "$@" || exit 2; name="$2"; shift 2 ;;
+    --bugs-url) guards_require_value "$@" || exit 2; bugs_url="$2"; shift 2 ;;
+    --dir) guards_require_value "$@" || exit 2; dir="$2"; shift 2 ;;
+    --pot) guards_require_value "$@" || exit 2; pot="$2"; shift 2 ;;
+    --exclude) guards_require_value "$@" || exit 2; excludes+=("$2"); shift 2 ;;
+    --min-strings) guards_require_value "$@" || exit 2; min_strings="$2"; shift 2 ;;
+    --runner) guards_require_value "$@" || exit 2; runner="$2"; shift 2 ;;
+    --image) guards_require_value "$@" || exit 2; image="$2"; shift 2 ;;
+    --repo-root) guards_require_value "$@" || exit 2; guards_set_repo_root "$2" || exit 2; shift 2 ;;
+    -h|--help) die2 "$1 is read only as the first argument" ;;
     *) usage >&2; die2 "unknown option: $1" ;;
   esac
 done
@@ -113,6 +123,10 @@ for e in "${excludes[@]+"${excludes[@]}"}"; do
 done
 [[ -d "$dir" ]] || die2 "--dir not found: $dir"
 dir="$(cd "$dir" && pwd)"
+# Annotations attach only to a path from the repository root: --repo-root,
+# else the workspace, else the current directory (lib/guards.sh). Checked
+# here, so a --repo-root without the plugin is refused before wp runs.
+rel="$(guards_file_prefix "$dir" "$PWD")" || exit 2
 [[ -n "$pot" ]] || pot="$dir/languages/$slug.pot"
 case "$pot" in /*) ;; *) pot="$PWD/$pot" ;; esac
 case "$pot" in
@@ -144,7 +158,7 @@ guards_level pot.headers >/dev/null || exit 2
 
 tmp="$(mktemp -d)"
 # Guarded: a subshell inherits this trap. See tests/run_bounded_test.sh.
-trap 'if [[ ${BASHPID-$$} == "$$" ]]; then rm -rf -- "$tmp"; fi' EXIT
+trap 'if [[ ${BASHPID-$$} == "$$" ]]; then safe_rm_rf "$tmp"; fi' EXIT
 mkdir "$tmp/out"
 # wp-cli reads wp-cli.yml (and runs its require: PHP files) from the current
 # directory and its parents, and a global config from WP_CLI_CONFIG_PATH. The
@@ -225,8 +239,13 @@ POT_NAME="$name" POT_BUGS="$bugs_url" awk '
 ' "$tmp/out/new.pot" > "$tmp/new.pot" || die3 "could not rewrite the POT header"
 grep '^msgid ""$' "$tmp/new.pot" >/dev/null 2>&1 || die3 "wp i18n make-pot wrote no POT header"
 
-# Annotations attach only to a path relative to the workspace.
-pot_rel="${pot#"$PWD"/}"
+# The path a failure names: the POT's path from the repository root, or in
+# the plugin when the plugin is outside it. A --pot given through another
+# name of --dir (a symlink) is named from the current directory, as typed.
+case "$pot" in
+  "$dir"/*) pot_rel="$(guards_repo_file "$rel" "${pot#"$dir"/}")" ;;
+  *) pot_rel="${pot#"$PWD"/}" ;;
+esac
 
 # -------------------------------------------------------------- min-strings
 # Every msgid except the header's empty one (msgid_plural is not a string).

@@ -82,7 +82,7 @@ _check_refs="$_push_refs"
 # than $BASHPID alone: bash 3.2, which macOS ships, does not define BASHPID,
 # and $$ is the top-level shell's pid in every subshell, so the comparison
 # degrades to always-true there rather than to always-false.
-trap 'if [[ ${BASHPID-$$} == "$$" ]]; then rm -rf "$_push_tmp"; fi' EXIT
+trap 'if [[ ${BASHPID-$$} == "$$" && -n "${_push_tmp//\//}" ]]; then rm -rf -- "$_push_tmp"; fi' EXIT
 cat > "$_push_refs" || { echo "[pre-push] could not read the ref lines; refused." >&2; exit 1; }
 
 if _push_is_deletions_only < "$_push_refs"; then

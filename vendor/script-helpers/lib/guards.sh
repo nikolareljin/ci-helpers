@@ -22,6 +22,7 @@ _GUARDS_CLI_LEVEL=""
 _GUARDS_CLI_RULES=""
 _GUARDS_FILE_LEVEL=""
 _GUARDS_FILE_RULES=""
+_GUARDS_REPO_ROOT=""
 GUARDS_REST=()
 
 # Usage: _guards_err <message...>; usage error on stderr. The message quotes
@@ -94,6 +95,7 @@ guards_reset() {
   _GUARDS_IDS=(); _GUARDS_DEFAULTS=(); _GUARDS_RESULTS=()
   _GUARDS_CLI_LEVEL=""; _GUARDS_CLI_RULES=""
   _GUARDS_FILE_LEVEL=""; _GUARDS_FILE_RULES=""
+  _GUARDS_REPO_ROOT=""
   GUARDS_REST=()
 }
 
@@ -131,13 +133,16 @@ guards_set_rule_level() {
 
 # Usage: guards_parse_args "$@"; takes --level X, --level=X, --rule-level id=X,
 # --rule-level=id=X and --config FILE; everything else lands in GUARDS_REST.
-# Returns: 0; 2 on a missing value or an invalid level.
+# A FILE that starts with '-' is refused; --config=FILE takes any name.
+# Returns: 0; 2 on a missing value, an invalid level or such a FILE.
 guards_parse_args() {
   GUARDS_REST=()
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --level|--rule-level|--config)
         if [[ $# -lt 2 ]]; then _guards_err "$1 needs a value"; return 2; fi
+        # --level and --rule-level refuse such a value as a bad level.
+        if [[ "$1" == --config ]]; then guards_require_value "$@" || return 2; fi
         case "$1" in
           --level) guards_set_level "$2" || return 2 ;;
           --rule-level) guards_set_rule_level "$2" || return 2 ;;
@@ -150,6 +155,115 @@ guards_parse_args() {
       *) GUARDS_REST+=("$1"); shift ;;
     esac
   done
+}
+
+# Usage: guards_require_value "$@"   (inside an option loop, with $1 the option)
+# Checks that the option in $1 has a value after it, and that the value does
+# not start with '-': `--main-file --help` and `--slug --dir x` are a missing
+# value, not a file named --help or a slug named --dir. An empty value passes.
+# For an option whose value may start with '-' (a password) call
+# require_value (lib/help.sh), which checks only that a value follows.
+# Returns: 0; 2 when $1 is the last argument or the value starts with '-'.
+# Output: stderr "<script>: <option> needs a value" on 2, with the refused
+# value through guards_clean.
+guards_require_value() {
+  local me opt="${1:-option}"
+  me="$(basename "${0:-script}")"
+  if [[ $# -lt 2 ]]; then echo "$me: $opt needs a value" >&2; return 2; fi
+  case "$2" in
+    -*) echo "$me: $opt needs a value, and '$(guards_clean "$2")' starts with '-'" >&2; return 2 ;;
+  esac
+  return 0
+}
+
+# Usage: guards_set_repo_root <dir>; the repository root named on the command
+# line (--repo-root), which guards_file_prefix then uses alone.
+# Returns: 0; 2 when <dir> is empty or no directory.
+guards_set_repo_root() {
+  local root="${1:-}"
+  if [[ -z "$root" || ! -d "$root" ]]; then
+    _guards_err "--repo-root is not a directory: $root"; return 2
+  fi
+  case "$root" in /*) ;; *) root="$PWD/$root" ;; esac
+  _GUARDS_REPO_ROOT="$root"
+}
+
+# Usage: _guards_under <dir> <root>; prints <dir> relative to <root>: nothing
+# when they are equal. Both absolute. Returns 1 when <dir> is not in <root>.
+_guards_under() {
+  local dir="$1" root="$2"
+  # '/' as the root: every absolute path is under it.
+  [[ "$dir" == / ]] || dir="${dir%/}"
+  root="${root%/}"
+  if [[ "$dir" == "$root" || ( -z "$root" && "$dir" == / ) ]]; then return 0; fi
+  case "$dir" in "$root"/*) printf '%s' "${dir#"$root"/}"; return 0 ;; esac
+  return 1
+}
+
+# Usage: guards_file_prefix <dir> [fallback-root...]; prints the path of
+# <dir> (the plugin directory) relative to the repository root, without a
+# final '/': nothing when <dir> is the root. A guard puts it before the
+# plugin-relative path it hands to guards_fail, so `file=` in an annotation
+# names the file in the repository: `plugins/my-plugin/readme.txt`, not
+# `readme.txt`.
+# The root is the first of these that holds <dir>: GITHUB_WORKSPACE, then
+# each <fallback-root> (a guard that has always named files from the current
+# directory passes "$PWD"). After guards_set_repo_root it is that directory
+# alone. Paths are compared as given and, when both exist, with symlinks
+# resolved. A <dir> in none of them gives no prefix.
+# Returns: 0; 2 when <dir> is empty or not in the --repo-root directory.
+guards_file_prefix() {
+  local dir="${1:-}" root dir_phys="" root_phys rel
+  if [[ -z "$dir" ]]; then _guards_err "guards_file_prefix: no directory"; return 2; fi
+  shift
+  case "$dir" in /*) ;; *) dir="$PWD/$dir" ;; esac
+  if [[ -d "$dir" ]]; then dir_phys="$(cd -P -- "$dir" 2>/dev/null && pwd -P)" || dir_phys=""; fi
+  for root in "$_GUARDS_REPO_ROOT" "${GITHUB_WORKSPACE:-}" "$@"; do
+    [[ -n "$root" ]] || continue
+    # A relative GITHUB_WORKSPACE names no directory a path can be compared to.
+    case "$root" in /*) ;; *) continue ;; esac
+    if rel="$(_guards_under "$dir" "$root")"; then printf '%s' "$rel"; return 0; fi
+    if [[ -n "$dir_phys" && -d "$root" ]]; then
+      root_phys="$(cd -P -- "$root" 2>/dev/null && pwd -P)" || root_phys=""
+      if [[ -n "$root_phys" ]] && rel="$(_guards_under "$dir_phys" "$root_phys")"; then
+        printf '%s' "$rel"; return 0
+      fi
+    fi
+    if [[ -n "$_GUARDS_REPO_ROOT" ]]; then
+      _guards_err "--repo-root $root does not hold $dir"; return 2
+    fi
+  done
+  return 0
+}
+
+# Usage: guards_repo_file <prefix> <path>; prints <path> (relative to the
+# plugin directory) as a path from the repository root: <prefix>/<path> with
+# '.' parts dropped and 'x/..' pairs resolved by name, so --changelog
+# ../CHANGELOG.md under plugins/my-plugin is plugins/CHANGELOG.md.
+# With an empty prefix (the plugin is the root, or outside it), and for an
+# absolute or empty path, the path is printed unchanged.
+guards_repo_file() {
+  local prefix="${1:-}" path="${2:-}" rest part out=""
+  case "$path" in ''|/*) printf '%s' "$path"; return 0 ;; esac
+  if [[ -z "$prefix" ]]; then printf '%s' "$path"; return 0; fi
+  rest="$prefix/$path"
+  while [[ -n "$rest" ]]; do
+    part="${rest%%/*}"
+    if [[ "$rest" == */* ]]; then rest="${rest#*/}"; else rest=""; fi
+    case "$part" in
+      ''|.) ;;
+      ..)
+        if [[ -z "$out" || "${out##*/}" == .. ]]; then
+          out="${out:+$out/}.."
+        elif [[ "$out" == */* ]]; then
+          out="${out%/*}"
+        else
+          out=""
+        fi ;;
+      *) out="${out:+$out/}$part" ;;
+    esac
+  done
+  printf '%s' "${out:-.}"
 }
 
 # Usage: _guards_unquote <value>; strips one pair of surrounding quotes.

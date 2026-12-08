@@ -1,4 +1,4 @@
-![script-helpers: reusable Bash and PowerShell helpers. 49 Bash modules, 32 PowerShell mirrors, runs on the bash 3.2 macOS ships.](docs/assets/hero.svg)
+![script-helpers: reusable Bash and PowerShell helpers. 50 Bash modules, 32 PowerShell mirrors, runs on the bash 3.2 macOS ships.](docs/assets/hero.svg)
 
 Reusable Bash and PowerShell helpers. Source modules you need (docker, logging, dialog, file, json, ports, etc.) and reuse them across scripts.
 
@@ -248,6 +248,7 @@ Loader and modules
 - `browser.sh` - `open_url`, `open_frontend_when_ready`.
 - `traps.sh` - cleanup and signal traps.
 - `trap_stack.sh`: temp files and directories removed on exit or interrupt (`trap_stack_push`, `trap_stack_pop`); registrations nest.
+- `safe_rm.sh`: `rm -rf` that refuses an empty path, `/`, and a path outside a given parent (`safe_rm_rf`).
 - `certs.sh` - self-signed cert creation and trust-store helpers.
 - `hosts.sh` - `/etc/hosts` helpers.
 - `clipboard.sh` - `copy_to_clipboard`.
