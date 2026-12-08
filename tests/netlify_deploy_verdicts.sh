@@ -630,6 +630,14 @@ elif [[ "$(api count poll)" -lt 6 ]] || ! grep -q "4 uploaded" "$work/d8.summary
 else
   echo "ok   deploy: a file Netlify already holds is not uploaded, and a deploy that is slow to prepare and process is waited for"
 fi
+all_known="$(python3 -c 'import json,sys; print(json.dumps(sorted(set(json.loads(sys.argv[1]).values()))))' "$(digests "$payload")")"
+conf "{\"token\": \"$token\", \"known\": $all_known}"
+deploy d8b
+if [[ "$rc" != 0 || "$(out d8b deployed)" != true || "$(api count upload)" != 0 ]] || ! grep -q "0 uploaded" "$work/d8b.summary"; then
+  bad "a deploy where Netlify holds every file: exit $rc, $(api count upload) upload(s)"; show d8b
+else
+  echo "ok   deploy: a deploy of files Netlify already holds uploads nothing and is still a deploy"
+fi
 conf "{\"token\": \"$token\", \"final_state\": \"error\"}"
 deploy d9
 if [[ "$rc" != 1 || "$(out d9 deployed)" == true || -n "$(out d9 url)" ]] || ! grep -q "Netlify reports the deploy failed: the stand-in was told to fail this deploy" "$work/d9.log"; then
