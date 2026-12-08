@@ -63,7 +63,7 @@ on:
       # requirements Plugin Check does not cover (header against readme,
       # license, readme sections, .pot, leftovers). It reads the files as text
       # and runs no PHP. Any other value is a `wp eval-file` script of the
-      # caller's, a path the wpcli container can read, as before.
+      # caller's, a path the wpcli container can read.
       meta_check_script:
         type: string
         default: ""
@@ -572,8 +572,9 @@ jobs:
             /*) out="$META_OUT_DIR" ;;
             *) out="$PWD/$META_OUT_DIR" ;;
           esac
+          # The script refuses a report path that is a symlink, or that leaves
+          # the plugin through one, so nothing here touches the file itself.
           mkdir -p "$out"
-          rm -f -- "$out/meta-check.json"
           args+=(--json "$out/meta-check.json")
           # From the plugin's directory, so its .wp-guards.yml is read.
           cd -- "$META_PLUGIN_SRC"
@@ -667,16 +668,20 @@ jobs:
           NODE_OPTIONS: ""
         with:
           metadata: |
-            name: ${{ inputs.artifact_name }}
+            name: ${{ inputs.artifact_name }}${{ strategy.job-total > 1 && format('-{0}', matrix.combo.label) || '' }}
           mode: artifact
           paths: ${{ inputs.out_dir }}
 
+      # One artifact per leg: with more than one, each is named
+      # <artifact_name>-<leg>, e.g. plugin-check-results-wp7.1-php8.4. Two legs
+      # uploading one name fail the second with a conflict. A single leg keeps
+      # the plain name.
       - name: Upload artifacts
         if: ${{ (inputs.upload_artifact) && steps.ci_publication_check_1.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 @ 2026-10-07
         with:
           include-hidden-files: true
-          name: ${{ inputs.artifact_name }}
+          name: ${{ inputs.artifact_name }}${{ strategy.job-total > 1 && format('-{0}', matrix.combo.label) || '' }}
           path: ${{ steps.ci_publication_check_1.outputs.paths }}
           if-no-files-found: warn
 

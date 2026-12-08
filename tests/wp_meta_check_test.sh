@@ -7,7 +7,8 @@
 #              meta-check" step must pass its inputs to
 #              ci_wp_plugin_meta_check.sh as text, split meta_exclude into one
 #              flag per item, write the report into out_dir, run from the
-#              plugin's directory, and fail when the script fails. The real
+#              plugin's directory, and fail when the script fails. Every
+#              leg's report must be uploaded under its own name. The real
 #              script on real plugins: tests/wp_meta_check_verdicts.sh.
 # USAGE: bash tests/wp_meta_check_test.sh
 # NEEDS: python3 with PyYAML.
@@ -123,17 +124,19 @@ $(cd "$work/hostile" && pwd -P)/out/meta-check.json"
 [[ -d "$work/hostile/out" ]] || bad "out_dir was not created"
 
 # 5. defaults: slug from plugin_slug, no --main-file for a bare slug, no
-#    --level, an absolute out_dir kept, a stale report removed.
+#    --level, an absolute out_dir kept. The step leaves the report file to
+#    the script, which refuses a symlink: it neither writes nor removes it.
 render plain "Plugin meta-check" "$(python3 -c 'import json,sys; print(json.dumps({
   "META_PLUGIN_SRC": ".", "META_PLUGIN_SLUG": "my-plugin", "META_OUT_DIR": sys.argv[1]}))' "$work/abs-out")"
-mkdir -p "$work/abs-out"; echo stale > "$work/abs-out/meta-check.json"
+mkdir -p "$work/abs-target"; echo kept > "$work/abs-target/meta-check.json"
+ln -s "$work/abs-target" "$work/abs-out"
 rc="$(run_case plain)"
 [[ "$rc" == 0 ]] || bad "plain case exited $rc"
 [[ "$(after plain --slug)" == "my-plugin" ]] || bad "slug from plugin_slug: '$(after plain --slug)'"
 [[ "$(after plain --main-file)" == "<absent>" ]] || bad "a bare slug should pass no --main-file"
 [[ "$(after plain --level)" == "<absent>" ]] || bad "an empty meta_level should pass no --level"
 [[ "$(after plain --json)" == "$work/abs-out/meta-check.json" ]] || bad "absolute out_dir: --json '$(after plain --json)'"
-[[ ! -e "$work/abs-out/meta-check.json" ]] || bad "a report from an earlier run was left in out_dir"
+[[ "$(cat "$work/abs-target/meta-check.json" 2>/dev/null)" == "kept" ]] || bad "the step itself removed or wrote a file through a symlinked out_dir"
 [[ "$(cat "$work/plain/args.rules")" == "" ]] || bad "an empty meta_rule_levels should leave WP_GUARDS_RULE_LEVELS empty"
 
 # 6. "dir/file.php" gives slug and main file; a deeper path or a file that is
@@ -193,6 +196,15 @@ else:
         errs.append("the meta-check step must not be continue-on-error")
     if not names.index("WordPress plugin check") < names.index("Plugin meta-check") < names.index("Check publication files"):
         errs.append("the meta-check step must sit after Plugin Check and before the upload")
+# The report of every leg is uploaded: with more than one leg each needs its
+# own artifact name, and the publication check must see the name that is used.
+name = "${{ inputs.artifact_name }}${{ strategy.job-total > 1 && format('-{0}', matrix.combo.label) || '' }}"
+up = next(s for s in steps if s.get("name") == "Upload artifacts")
+pc = next(s for s in steps if s.get("id") == "ci_publication_check_1")
+if up["with"].get("name") != name:
+    errs.append("the artifact name must carry the leg when there is more than one")
+if pc["with"].get("metadata", "").strip() != f"name: {name}":
+    errs.append("the publication check must be given the artifact name the upload uses")
 co = next(s for s in steps if s.get("name") == "Checkout script-helpers")
 if "if" in co:
     errs.append("the script-helpers checkout must be unconditional")

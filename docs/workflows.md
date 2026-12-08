@@ -2627,7 +2627,7 @@ Inputs:
 - `fail_on_findings` (boolean, default `false`)
 - `cleanup` (boolean, default `true`)
 - `upload_artifact` (boolean, default `false`)
-- `artifact_name` (string, default `plugin-check-results`)
+- `artifact_name` (string, default `plugin-check-results`) - with more than one leg, each leg uploads `<artifact_name>-<leg>`, for example `plugin-check-results-wp6.2-php8.0`
 
 Set `wp_version` (or `versions`) and the workflow generates the WordPress
 stack itself, so a plugin repository carries no compose file. `compose_file` still wins when set, for a
@@ -2709,9 +2709,9 @@ holds every rule with its `level`, `status` (`pass`, `fail` or `off`) and
 }
 ```
 
-A script of your own in `meta_check_script` works as before: it runs through
-`wp eval-file`, its JSON goes to `meta-check.json`, and `fail_on_findings`
-counts each entry of `checks` with `"ok": false`. The three `meta_*` inputs do
+A script of your own in `meta_check_script` runs through `wp eval-file`. Its
+JSON goes to `meta-check.json`, and `fail_on_findings` counts each entry of
+`checks` with `"ok": false`. The three `meta_*` inputs do
 not apply to it. For a script file named `default`, pass `./default`.
 
 Example:
