@@ -157,7 +157,7 @@ gen() {
   rc=0
   ( cd "$dir" && env "${envs[@]}" bash "$work/gen.sh" ) >"$work/$c.log" 2>&1 || rc=$?
 }
-copy() { mkdir -p "$work/$1"; cp -R "$fixture" "$work/$1/wp-pot"; }
+copy() { mkdir -p "$work/$1"; ( cd "$work/$1" && cp -R "$fixture" wp-pot ); }
 ran() { grep -q '^Running wp i18n make-pot' "$work/$1.log"; }
 
 # Refused before the script or docker starts: no image is needed.
@@ -349,7 +349,7 @@ chmod +x "$work/bin/gh"
 origin() {
   git init -q --bare -b main "$work/$1.git"
   git clone -q "$work/$1.git" "$work/$1.seed" 2>/dev/null
-  cp -R "$fixture/." "$work/$1.seed/"
+  ( cd "$work/$1.seed" && cp -R "$fixture/." . )
   git -C "$work/$1.seed" add -A
   git -C "$work/$1.seed" commit -q -m "plugin"
   git -C "$work/$1.seed" push -q origin HEAD:main
@@ -368,10 +368,10 @@ check() {
     bash "$work/check.sh" >"$work/$c.log" 2>&1 || rc=$?
 }
 # commit <case> <origin> [NAME=value ...]: the commit step in a fresh shallow
-# clone of the origin's main, as actions/checkout leaves it.
+# clone of the origin's main, as actions/checkout leaves it. One clone per
+# case name.
 commit() {
   local c="$1" o="$2"; shift 2
-  rm -rf "$work/$c.repo"
   git clone -q --depth 1 --branch main "file://$work/$o.git" "$work/$c.repo"
   : > "$work/$c.out"
   rc=0
@@ -467,13 +467,14 @@ one_commit() {
     && [[ "$(git -C "$work/$1.git" diff --name-only "$t^" "$t")" == languages/wp-pot.pot ]] \
     && git -C "$work/$1.git" show "$t:languages/wp-pot.pot" | cmp -s - "$work/$2.tmp/wp-pot-in/update.pot"
 }
-# seed_branch <origin> <subject> <file> [<pot file>]: chore/update-pot on the
-# origin, one commit over main with that subject, adding <file> and, when
-# given, the POT.
+# seed_branch <origin> <subject> <file>: chore/update-pot on the origin, one
+# commit over main with that subject, adding <file> and, when $seed_pot names
+# a file, that file as the POT.
+seed_pot=""
 seed_branch() {
   git -C "$work/$1.seed" checkout -q -B chore/update-pot "$(< "$work/$1.sha")"
   echo x > "$work/$1.seed/$3"; git -C "$work/$1.seed" add -- "$3"
-  if [[ -n "${4:-}" ]]; then cp "$4" "$work/$1.seed/languages/wp-pot.pot"; git -C "$work/$1.seed" add languages/wp-pot.pot; fi
+  if [[ -n "$seed_pot" ]]; then ( cd "$work/$1.seed/languages" && cp "$seed_pot" wp-pot.pot ); git -C "$work/$1.seed" add languages/wp-pot.pot; fi
   git -C "$work/$1.seed" commit -q -m "$2"
   git -C "$work/$1.seed" push -q -f origin chore/update-pot
 }
@@ -482,7 +483,9 @@ seed_branch() {
 # with the workflow's subject and the same POT, plus one more file, is not
 # the commit this run would make: it is rebuilt.
 origin c; pot_in c1 "$entry"
-seed_branch c "chore(i18n): update languages/wp-pot.pot" .github-extra.yml "$work/c1.tmp/wp-pot-in/update.pot"
+seed_pot="$work/c1.tmp/wp-pot-in/update.pot"
+seed_branch c "chore(i18n): update languages/wp-pot.pot" .github-extra.yml
+seed_pot=""
 tc="$(tip c)"
 commit c1 c
 if [[ "$rc" != 0 || "$(tip c)" == "$tc" ]] || ! one_commit c c1 || [[ -n "$(git -C "$work/c.git" ls-tree -r --name-only "$(tip c)" | grep -F .github-extra.yml)" ]]; then

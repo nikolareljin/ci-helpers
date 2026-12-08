@@ -443,7 +443,7 @@ Six workflows cover a WordPress plugin. Use any of them alone.
 | Workflow | Runs | script-helpers |
 |---|---|---|
 | [`wp-phpunit.yml`](workflows.md#wp-phpunityml) | The plugin's PHPUnit tests against the WordPress test library and a MySQL container | [`ci_wp_phpunit.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_phpunitsh) |
-| [`wp-plugin-check.yml`](workflows.md#wp-plugin-checkyml) | WordPress Plugin Check (`wp plugin check`) in a Docker stack, optionally over a WordPress/PHP matrix | [`ci_wp_plugin_check.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_plugin_checksh) |
+| [`wp-plugin-check.yml`](workflows.md#wp-plugin-checkyml) | WordPress Plugin Check (`wp plugin check`) in a Docker stack, optionally over a WordPress/PHP matrix; with `meta_check_script: default`, also the header, readme and license rules Plugin Check does not cover | [`ci_wp_plugin_check.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_plugin_checksh), [`ci_wp_plugin_meta_check.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_plugin_meta_checksh) |
 | [`wp-build.yml`](workflows.md#wp-buildyml) | The release zip: production Composer dependencies, built assets, `.distignore` applied | [`ci_wp_build.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_buildsh) |
 | [`wp-dist-guard.yml`](workflows.md#wp-dist-guardyml) | `wp-build.yml` with `verify_dist` on: the zip is checked, then uploaded with its manifest | [`ci_wp_verify_dist.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_verify_distsh) |
 | [`wp-release-gate.yml`](workflows.md#wp-release-gateyml) | On a `release/X.Y.Z` pull request or a version tag: `Version:`, `Stable tag:`, the version constant, `package.json`, `composer.json` and the changelog entries all name that version | [`ci_wp_release_gate.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_release_gatesh) |
@@ -466,6 +466,9 @@ What the plugin needs:
   generates the WordPress stack. Without either, it uses the compose file named
   by `compose_file` (default `test/docker-compose.yml`), which the plugin then
   carries.
+- For `meta_check_script: default`, a `readme.txt` with Description,
+  Installation and Changelog sections, and a header that agrees with it. See
+  the [rules](workflows.md#default-meta-check).
 - Optionally a `.distignore`. Without one, `wp-build.yml` applies a default
   exclude list and prints it.
 - For `wp-dist-guard.yml`, a `readme.txt` whose `Stable tag:` equals the
@@ -507,6 +510,7 @@ jobs:
     with:
       plugin_slug: my-plugin
       versions: '[{"wp":"6.8","php":"8.1"},{"wp":"6.8","php":"8.3"}]'
+      meta_check_script: default
       fail_on_findings: true
 
   build:

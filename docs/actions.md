@@ -629,7 +629,7 @@ Inputs:
 - `db_wait_seconds` (default `"30"`)
 - `multisite` (default `"true"`), `activate_network` (default `"true"`)
 - `admin_user` (default `admin`), `admin_password` (default `""`: a random password per run), `admin_email` (default `admin@example.com`), `site_title` (default `WP Test Site`)
-- `meta_check_script` (default `""`) - a `wp eval-file` script for your own checks
+- `meta_check_script` (default `""`) - a `wp eval-file` script for your own checks. The [default meta-check](workflows.md#default-meta-check) is in the workflow only; the action takes a path
 - `out_dir` (default `test/tmp`)
 - `php_version` (optional for lint/PHPUnit)
 - `php_lint_command` (optional, errors only)
