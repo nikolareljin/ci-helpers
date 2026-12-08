@@ -59,7 +59,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT_HELPERS_DIR="${SCRIPT_HELPERS_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 source "${SCRIPT_HELPERS_DIR}/helpers.sh"
-shlib_import logging help ci_stack guards
+shlib_import logging help ci_stack guards safe_rm
 
 usage() { show_help "${BASH_SOURCE[0]}"; }
 
@@ -186,7 +186,7 @@ cleanup() {
   # Packages installed for a --python-image run live inside the project so they
   # survive between steps; they should not survive the run itself.
   if [[ -n "$python_image" && -d "${abs_workdir}/.ci-python-packages" ]]; then
-    rm -rf -- "${abs_workdir}/.ci-python-packages"
+    safe_rm_rf "${abs_workdir}/.ci-python-packages"
   fi
   ci_stack_remove ${db_container:+--container "$db_container"} ${db_network:+--network "$db_network"}
 }

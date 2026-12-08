@@ -15,16 +15,21 @@
 #   --constant-file <file>    File that defines it (default: the main file).
 #   --changelog <file>        Changelog, relative to --workdir (default: CHANGELOG.md).
 #   --allow-trunk             Accept "Stable tag: trunk".
+#   --repo-root <dir>         Repository root: a failure names a file by its path
+#                             from there (default: GITHUB_WORKSPACE, when
+#                             --workdir is inside it).
 #   --level <error|warn|off>  Level for every rule not set by id.
 #   --rule-level <id=level>   Level for one rule. Repeatable.
 #   --config <file>           Rule levels file (default: .wp-guards.yml in the current directory).
-#   -h, --help                Show this help message.
+#   -h, --help                Show this help message. Read only as the first
+#                             argument; anywhere else it is exit 2.
 # EXIT_CODES:
 #   0  Every error-level rule passed (also -h/--help).
 #   1  An error-level rule failed, or the version sources could not be read.
-#   2  Bad arguments: unknown option, an option without its value, neither or both
-#      of --version and --ref, a version that is not X.Y.Z[-pre], a bad level,
-#      a missing --workdir, or awk missing.
+#   2  Bad arguments: unknown option, an option without its value or with one
+#      that starts with '-', neither or both of --version and --ref, a version
+#      that is not X.Y.Z[-pre], a bad level, a missing --workdir, or awk missing.
+#      Also a --repo-root that is no directory or does not hold --workdir.
 # EXAMPLE:
 #   scripts/ci_wp_release_gate.sh --ref "$GITHUB_HEAD_REF" --version-constant MY_PLUGIN_VERSION
 # ----------------------------------------------------
@@ -51,7 +56,7 @@ SCRIPT_HELPERS_DIR="${SCRIPT_HELPERS_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 
 # shellcheck source=/dev/null
 source "${SCRIPT_HELPERS_DIR}/helpers.sh"
-shlib_import logging help guards
+shlib_import logging help guards safe_rm
 
 usage() { show_help "${BASH_SOURCE[0]}"; }
 die2() { echo "ci_wp_release_gate: $(guards_clean "$*" 0)" >&2; exit 2; }
@@ -59,7 +64,9 @@ die2() { echo "ci_wp_release_gate: $(guards_clean "$*" 0)" >&2; exit 2; }
 RULES="release.version release.changelog release.readme-changelog release.upgrade-notice"
 for r in $RULES; do guards_rule_register "$r" error || exit 2; done
 
-for a in "$@"; do case "$a" in -h|--help) usage; exit 0 ;; esac; done
+# Help is read only as the first argument: `--main-file --help` is no request
+# for help, and must not end a check with exit 0.
+case "${1:-}" in -h|--help) usage; exit 0 ;; esac
 
 guards_load_config || exit 2
 guards_parse_args "$@" || exit 2
@@ -71,15 +78,17 @@ readme=""; no_readme=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --version) require_value "$@" || exit 2; version="$2"; shift 2 ;;
-    --ref) require_value "$@" || exit 2; ref="$2"; shift 2 ;;
-    --workdir) require_value "$@" || exit 2; workdir="$2"; shift 2 ;;
+    --version) guards_require_value "$@" || exit 2; version="$2"; shift 2 ;;
+    --ref) guards_require_value "$@" || exit 2; ref="$2"; shift 2 ;;
+    --workdir) guards_require_value "$@" || exit 2; workdir="$2"; shift 2 ;;
     --main-file|--version-constant|--constant-file)
-      require_value "$@" || exit 2; pass+=("$1" "$2"); shift 2 ;;
-    --readme) require_value "$@" || exit 2; readme="$2"; pass+=("$1" "$2"); shift 2 ;;
+      guards_require_value "$@" || exit 2; pass+=("$1" "$2"); shift 2 ;;
+    --readme) guards_require_value "$@" || exit 2; readme="$2"; pass+=("$1" "$2"); shift 2 ;;
     --no-readme) no_readme=true; pass+=("$1"); shift ;;
-    --changelog) require_value "$@" || exit 2; changelog="$2"; shift 2 ;;
+    --changelog) guards_require_value "$@" || exit 2; changelog="$2"; shift 2 ;;
     --allow-trunk) allow_trunk=true; shift ;;
+    --repo-root) guards_require_value "$@" || exit 2; guards_set_repo_root "$2" || exit 2; shift 2 ;;
+    -h|--help) die2 "$1 is read only as the first argument" ;;
     *) usage >&2; die2 "unknown option: $1" ;;
   esac
 done
@@ -101,10 +110,14 @@ done
 [[ -d "$workdir" ]] || die2 "--workdir not found: $workdir"
 workdir="$(cd "$workdir" && pwd)"
 command -v awk >/dev/null 2>&1 || die2 "awk is not installed"
+# ann <path in the plugin>: the path a failure names, from the repository
+# root when the plugin is a subdirectory of it (lib/guards.sh).
+rel="$(guards_file_prefix "$workdir")" || exit 2
+ann() { guards_repo_file "$rel" "$1"; }
 
 tmp="$(mktemp -d)"
 # Guarded: a subshell inherits this trap. See tests/run_bounded_test.sh.
-trap 'if [[ ${BASHPID-$$} == "$$" ]]; then rm -rf -- "$tmp"; fi' EXIT
+trap 'if [[ ${BASHPID-$$} == "$$" ]]; then safe_rm_rf "$tmp"; fi' EXIT
 
 echo "Release $version in $(guards_clean "$workdir" 0)"
 
@@ -129,19 +142,19 @@ else
   while IFS=$'\t' read -r kind file ln val; do
     [[ -n "$kind" ]] || continue
     if [[ "$ln" == - ]]; then
-      guards_fail release.version "no $(label "$kind") found (expected $version)" "$file"
+      guards_fail release.version "no $(label "$kind") found (expected $version)" "$(ann "$file")"
       continue
     fi
     if [[ "$kind" == "$prev_kind" ]]; then
-      guards_fail release.version "more than one $(label "$kind") (lines $prev_ln and $ln)" "$file" "$ln"
+      guards_fail release.version "more than one $(label "$kind") (lines $prev_ln and $ln)" "$(ann "$file")" "$ln"
     fi
     prev_kind="$kind"; prev_ln="$ln"
     if [[ "$kind" == stable-tag && "$val" == trunk ]]; then
-      [[ "$allow_trunk" == true ]] || guards_fail release.version "Stable tag: trunk, release is $version (pass --allow-trunk to accept trunk)" "$file" "$ln"
+      [[ "$allow_trunk" == true ]] || guards_fail release.version "Stable tag: trunk, release is $version (pass --allow-trunk to accept trunk)" "$(ann "$file")" "$ln"
       continue
     fi
     if [[ "$val" != "$version" ]]; then
-      guards_fail release.version "$(label "$kind") is '$val', release is '$version'" "$file" "$ln"
+      guards_fail release.version "$(label "$kind") is '$val', release is '$version'" "$(ann "$file")" "$ln"
     fi
   done < "$tmp/sources"
   guards_pass release.version
@@ -179,9 +192,9 @@ has_entry() {
 }
 
 if [[ -f "$workdir/$changelog" ]]; then
-  has_entry "$workdir/$changelog" md || guards_fail release.changelog "no '## [$version]' heading" "$changelog"
+  has_entry "$workdir/$changelog" md || guards_fail release.changelog "no '## [$version]' heading" "$(ann "$changelog")"
 else
-  guards_fail release.changelog "changelog not found (--changelog, or switch off release.changelog)" "$changelog"
+  guards_fail release.changelog "changelog not found (--changelog, or switch off release.changelog)" "$(ann "$changelog")"
 fi
 guards_pass release.changelog
 
@@ -196,13 +209,13 @@ if [[ "$no_readme" != true ]]; then
   for pair in "release.readme-changelog:Changelog" "release.upgrade-notice:Upgrade Notice"; do
     id="${pair%%:*}"; sec="${pair#*:}"
     if [[ ! -f "$workdir/$readme" ]]; then
-      guards_fail "$id" "readme not found" "$readme"
+      guards_fail "$id" "readme not found" "$(ann "$readme")"
     else
       rc=0; has_entry "$workdir/$readme" readme "$sec" || rc=$?
       case $rc in
         0) ;;
-        2) guards_fail "$id" "no '== $sec ==' section" "$readme" ;;
-        *) guards_fail "$id" "no '= $version =' entry under '== $sec =='" "$readme" ;;
+        2) guards_fail "$id" "no '== $sec ==' section" "$(ann "$readme")" ;;
+        *) guards_fail "$id" "no '= $version =' entry under '== $sec =='" "$(ann "$readme")" ;;
       esac
     fi
     guards_pass "$id"

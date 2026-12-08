@@ -34,7 +34,7 @@ set -euo pipefail
 SH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=/dev/null
 source "${SH_DIR}/helpers.sh"
-shlib_import logging help python ports serve docs_site
+shlib_import logging help python ports serve docs_site safe_rm
 
 mode="serve"
 repo=""
@@ -88,14 +88,14 @@ case "$mode" in
     if [[ -e "$out" ]]; then
       out_real="$(cd "$out" && pwd -P)"
       case "$out_real" in
-        "$repo"/?*) rm -rf -- "$out_real"; log_info "docs_site: removed ${out_real}" ;;
+        "$repo"/?*) safe_rm_rf --under "$repo" "$out_real"; log_info "docs_site: removed ${out_real}" ;;
         *) log_error "docs_site: not removing ${out_real}: the site directory must be inside ${repo}"; exit 1 ;;
       esac
     fi
     venv="${DOCS_VENV:-${XDG_CACHE_HOME:-$HOME/.cache}/nr-docs-venv/$(basename "$repo")}"
     if [[ -e "$venv" ]]; then
       if [[ -f "$venv/pyvenv.cfg" ]]; then
-        rm -rf -- "$venv"; log_info "docs_site: removed the virtualenv ${venv}"
+        safe_rm_rf "$venv"; log_info "docs_site: removed the virtualenv ${venv}"
       else
         log_error "docs_site: not removing ${venv}: it is not a virtualenv (no pyvenv.cfg)"; exit 1
       fi

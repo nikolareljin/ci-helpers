@@ -128,7 +128,7 @@ jobs:
         with:
           persist-credentials: false
           repository: nikolareljin/script-helpers
-          ref: c6bd834fa1be30714268976eadc5cab704d2fb62 # 0.68.0
+          ref: 2dbc5710a72c3f05febceae93c6291efbcc9cd7e # 0.68.1
           path: .script-helpers
           fetch-depth: 1
 
@@ -198,9 +198,8 @@ jobs:
             if [[ -n "$item" ]]; then prefixes+=("$item"); fi
           done <<< "$(entries "$SMOKE_OPTION_PREFIXES")"
 
-          # The script prints its help and exits 0 for -h or --help in any
-          # position, so an input that is an option would pass with no stack
-          # started.
+          # The script refuses an option value that starts with '-' (exit 2);
+          # this check names the input that did.
           for value in "$SMOKE_FLOOR_IMAGE" "$SMOKE_LATEST_IMAGE" "$SMOKE_DB_IMAGE" "$SMOKE_CLI_IMAGE" \
                        "$SMOKE_SLUG" "$SMOKE_ASSERT" "$SMOKE_WAIT_SECONDS" "$SMOKE_LEVEL" \
                        "${namespaces[@]+"${namespaces[@]}"}" "${prefixes[@]+"${prefixes[@]}"}"; do

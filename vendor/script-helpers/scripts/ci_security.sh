@@ -71,7 +71,7 @@ SCRIPT_HELPERS_DIR="${SCRIPT_HELPERS_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 
 # shellcheck source=/dev/null
 source "$SCRIPT_HELPERS_DIR/helpers.sh"
-shlib_import help logging ci_defaults foxguard gitleaks guards
+shlib_import help logging ci_defaults foxguard gitleaks guards safe_rm
 
 # in_dir <dir> <command...>; the command, in that directory. For
 # guards_run_untrusted (lib/guards.sh), which runs it in a subshell: what the
@@ -174,7 +174,7 @@ if ! _sec_tmp="$(mktemp -d "${TMPDIR:-/tmp}/ci_security.XXXXXX" 2>/dev/null)" ||
 fi
 chmod 700 "$_sec_tmp" 2>/dev/null || true
 # Guarded: a subshell inherits an EXIT trap (see the pre-push hook).
-trap 'if [[ ${BASHPID-$$} == "$$" ]]; then rm -rf -- "$_sec_tmp"; fi' EXIT
+trap 'if [[ ${BASHPID-$$} == "$$" ]]; then safe_rm_rf "$_sec_tmp"; fi' EXIT
 
 # Resolve images: --*-image overrides take precedence over --*-version defaults.
 if [[ -n "$PY_IMAGE_OVERRIDE" ]]; then

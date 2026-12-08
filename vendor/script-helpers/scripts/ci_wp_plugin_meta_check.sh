@@ -12,18 +12,24 @@
 #                             node_modules and vendor are always skipped.
 #   --json <file>             Also write the result as JSON: for every rule its
 #                             level, status and message.
+#   --repo-root <dir>         Repository root: a failure names a file by its path
+#                             from there (default: GITHUB_WORKSPACE, else the
+#                             current directory, when --dir is inside).
 #   --level <error|warn|off>  Level for every rule not set by id.
 #   --rule-level <id=level>   Level for one rule; off skips it. Repeatable.
 #   --config <file>           Rule levels file (default: .wp-guards.yml in the current
 #                             directory).
-#   -h, --help                Show this help message.
+#   -h, --help                Show this help message. Read only as the first
+#                             argument; anywhere else it is exit 2.
 # EXIT_CODES:
 #   0  Every error-level rule passed (also -h/--help).
 #   1  An error-level rule failed.
-#   2  Bad input: unknown option, an option without its value, a bad level, slug,
-#      --exclude or --main-file, a missing --dir, no main plugin file, a control
-#      character in a file name, a tree that could not be listed, or a --json
-#      file that cannot be written or lies behind a symlink.
+#   2  Bad input: unknown option, an option without its value or with one that
+#      starts with '-', a bad level, slug, --exclude or --main-file, a missing
+#      --dir, no main plugin file, a control character in a file name, a tree
+#      that could not be listed, or a --json file that cannot be written or lies
+#      behind a symlink. Also a --repo-root that is no directory or does not hold
+#      --dir.
 # EXAMPLE:
 #   scripts/ci_wp_plugin_meta_check.sh --dir . --json build/meta-check.json --rule-level meta.uninstall=off
 # ----------------------------------------------------
@@ -62,7 +68,7 @@ SCRIPT_HELPERS_DIR="${SCRIPT_HELPERS_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 
 # shellcheck source=/dev/null
 source "${SCRIPT_HELPERS_DIR}/helpers.sh"
-shlib_import logging help guards
+shlib_import logging help guards safe_rm
 
 usage() { show_help "${BASH_SOURCE[0]}"; }
 die2() { echo "ci_wp_plugin_meta_check: $(guards_clean "$*" 0)" >&2; exit 2; }
@@ -75,7 +81,9 @@ for r in $RULES; do
   esac
 done
 
-for a in "$@"; do case "$a" in -h|--help) usage; exit 0 ;; esac; done
+# Help is read only as the first argument: `--main-file --help` is no request
+# for help, and must not end a check with exit 0.
+case "${1:-}" in -h|--help) usage; exit 0 ;; esac
 
 guards_load_config || exit 2
 guards_parse_args "$@" || exit 2
@@ -86,11 +94,13 @@ excludes=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --dir) require_value "$@" || exit 2; dir="$2"; shift 2 ;;
-    --slug) require_value "$@" || exit 2; slug="$2"; shift 2 ;;
-    --main-file) require_value "$@" || exit 2; main_file="$2"; shift 2 ;;
-    --exclude) require_value "$@" || exit 2; excludes+=("$2"); shift 2 ;;
-    --json) require_value "$@" || exit 2; json="$2"; shift 2 ;;
+    --dir) guards_require_value "$@" || exit 2; dir="$2"; shift 2 ;;
+    --slug) guards_require_value "$@" || exit 2; slug="$2"; shift 2 ;;
+    --main-file) guards_require_value "$@" || exit 2; main_file="$2"; shift 2 ;;
+    --exclude) guards_require_value "$@" || exit 2; excludes+=("$2"); shift 2 ;;
+    --json) guards_require_value "$@" || exit 2; json="$2"; shift 2 ;;
+    --repo-root) guards_require_value "$@" || exit 2; guards_set_repo_root "$2" || exit 2; shift 2 ;;
+    -h|--help) die2 "$1 is read only as the first argument" ;;
     *) usage >&2; die2 "unknown option: $1" ;;
   esac
 done
@@ -146,7 +156,7 @@ for r in $RULES; do guards_level "$r" >/dev/null || exit 2; done
 
 tmp="$(mktemp -d)"
 # Guarded: a subshell inherits this trap. See tests/run_bounded_test.sh.
-trap 'if [[ ${BASHPID-$$} == "$$" ]]; then rm -rf -- "$tmp"; fi' EXIT
+trap 'if [[ ${BASHPID-$$} == "$$" ]]; then safe_rm_rf "$tmp"; fi' EXIT
 
 # -------------------------------------------------------------------- tree
 # list <file> <find tests...>: matching paths (./ first, NUL separated,
@@ -208,17 +218,12 @@ for f in "$root"/*; do
   if [[ "$(printf '%s' "${f##*/}" | tr '[:upper:]' '[:lower:]')" == "readme.txt" ]]; then readme="${f##*/}"; break; fi
 done
 
-# Annotations attach only to a path relative to the workspace. A plugin
+# Annotations attach only to a path from the repository root: --repo-root,
+# else the workspace, else the current directory (lib/guards.sh). A plugin
 # outside it is named by its path in the plugin.
-rel=""
-for ws in "${GITHUB_WORKSPACE:-}" "$PWD"; do
-  [[ -n "$ws" ]] || continue
-  ws="${ws%/}"
-  if [[ "$root" == "$ws" ]]; then rel=""; break; fi
-  case "$root" in "$ws"/*) rel="${root#"$ws"/}"; break ;; esac
-done
+rel="$(guards_file_prefix "$root" "$PWD")" || exit 2
 # ann <path in the plugin>: the path an annotation names.
-ann() { local p="${1#./}"; printf '%s' "${rel:+$rel/}$p"; }
+ann() { guards_repo_file "$rel" "${1#./}"; }
 main_ann="$(ann "$main_file")"
 readme_ann="$(ann "${readme:-readme.txt}")"
 
