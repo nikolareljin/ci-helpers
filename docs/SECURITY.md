@@ -160,7 +160,7 @@ exist. A `GITHUB_PATH` entry can still shadow every other tool (`python3`,
 `node`, `php`, `cargo` and the like, which a toolchain step selects there),
 and those tools where the system has no copy (`gh` on macOS). A step
 that holds a token, password or licence (`github_release.sh`,
-`docker_login.sh`, `unity_test.sh`, `wp_org_deploy.sh`) sources
+`docker_login.sh`, `unity_test.sh`, `wp_org_deploy.sh`, `ssh_deploy.sh`) sources
 `lib_path.sh secret` instead:
 its `PATH` is the links, `/usr/bin` and `/bin` only, and the step's `PATH`
 is dropped.
@@ -302,7 +302,8 @@ the caller's tree, or an action that does. Installing a named tool (`dotnet tool
 `cargo install <crate>`, `go install <path>@<version>`) is not caller code.
 A tool the pattern does not know is not seen.
 
-Split: `go-deploy.yml` (`build`, then `deploy` with the SSH key),
+Split: `go-deploy.yml` and `ssh-deploy.yml` (`build`, then `deploy` with
+the SSH key),
 `ppa-deb.yml` (`build`, then `ppa` with the GPG and Launchpad keys) and
 `manifest-version.yml` (`version`, then `tag-and-dispatch` with the write
 token), `docker-multiarch.yml` (`build` to an OCI layout, then `push`

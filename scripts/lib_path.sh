@@ -9,7 +9,7 @@
 # USAGE: . "$run_lib/scripts/lib_path.sh" [secret]
 #        secret: for a step that holds a token, password or licence
 #        (github_release.sh, docker_login.sh, unity_test.sh,
-#        wp_org_deploy.sh). PATH is then
+#        wp_org_deploy.sh, ssh_deploy.sh deploy). PATH is then
 #        the links, /usr/bin and /bin only; the step's PATH is dropped.
 # ENVIRONMENT:
 #   run_lib    The checked copy (required); the links go in $run_lib/.trusted-bin.
