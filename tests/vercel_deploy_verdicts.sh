@@ -787,6 +787,15 @@ cp_payload; echo 'not json' > "$vcc"
 pl_refused "a .vc-config.json that is not JSON" ".vc-config.json is not valid JSON"
 cp_payload; echo '[]' > "$vcc"
 pl_refused "a .vc-config.json that is a list" "is not a JSON object"
+# The CLI reads a function's config through a link: a link by that name
+# would carry a filePathMap this check never read.
+cp_payload; printf '{"filePathMap": {"a": "node_modules/dep/gone.txt"}}\n' > "$work/cp/.vercel/output/functions/api/hello.func/real.json"
+rm "$vcc"; ln -s real.json "$vcc"
+pl_refused "a .vc-config.json that is a symlink" "is not a regular file named .vc-config.json"
+cp_payload; rm "$vcc"; mkdir "$vcc"
+pl_refused "a .vc-config.json that is a directory" "is not a regular file named .vc-config.json"
+cp_payload; mv "$vcc" "$(dirname "$vcc")/.VC-Config.JSON"
+pl_refused "a .vc-config.json spelled in another case" "is not a regular file named .vc-config.json"
 # What the pinned CLI uploads with its content: a file behind a directory
 # link that leaves the deploy directory. safe_untar.py unpacks no such
 # link; the check refuses one all the same.

@@ -34,7 +34,8 @@ check  PAYLOAD_DIR is the deploy directory, TARGET `production` or
            the project the token deploys to;
          - a `.git`, `.now` or `now.json` at the root;
          - a symlink, anywhere, that is absolute or holds `..`;
-         - a `.vc-config.json` in the build output that is not a JSON
+         - a `.vc-config.json` in the build output that is a symlink, a
+           directory or spelled in another case, that is not a JSON
            object, or whose `filePathMap` holds a value that is not a
            relative path with no `..`, or that is not a file in the
            payload;
@@ -152,6 +153,14 @@ def check_tree(root):
     for path, info in walk(root):
         rel = os.path.relpath(path, root)
         mode = info.st_mode
+        # The CLI takes every entry of that name in the output for a
+        # function's config and reads it through a link. Only a regular
+        # file is read here, so nothing else may carry the name, in any
+        # spelling a case-insensitive file system would open as it.
+        if path.startswith(output + os.sep) and os.path.basename(path).casefold() == ".vc-config.json" \
+                and (not stat.S_ISREG(mode) or os.path.basename(path) != ".vc-config.json"):
+            raise Refused(f"'{shown(rel)}' is not a regular file named .vc-config.json; "
+                          "a function's config is read as a file, not through a link or under another spelling")
         if stat.S_ISLNK(mode):
             target = os.readlink(path)
             if target.startswith("/") or ".." in target.split("/"):

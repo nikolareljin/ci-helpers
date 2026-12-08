@@ -594,6 +594,7 @@ measures: the config and git both run.
 | Refused | Why |
 |---|---|
 | No `.vercel/output/config.json` with `"version": 3` | Only a Build Output API directory is deployed |
+| A `.vc-config.json` in the build output that is a symlink, a directory or spelled in another case | The CLI reads it through a link; only a regular file is checked |
 | A `.vc-config.json` in the build output whose `filePathMap` holds a value that is absolute, holds `..`, or is not a file in the payload | The CLI would upload a file of the runner's, or fail on a missing one |
 | A config whose `bulkRedirectsPath` is absolute or holds `..` | Same |
 | A config whose `env` or `build.env` is not an object of strings | See above |
