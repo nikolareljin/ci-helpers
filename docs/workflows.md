@@ -577,7 +577,7 @@ for the API, does each of these. Each is closed:
 | The CLI would | Closed by |
 |---|---|
 | Bundle and run a `vercel.ts` (or `.js`, `.mjs`, ...) it finds, after loading `.env` | It always gets `--local-config`: the payload's `vercel.json`, else the `.vercel/vercel.json` that `vercel build` compiled, else an empty config |
-| Start `git` for commit metadata, which runs what a repository's config names (`core.fsmonitor`) | Its `PATH` is one empty directory, and `.git` is never packed |
+| Start `git` for commit metadata, which runs what a repository's config names (`core.fsmonitor`) | Its `PATH` is one empty directory, and a `.git` at the root is never packed |
 | Upload a file a function's `filePathMap` or the config's `bulkRedirectsPath` names, content included, when the path leaves the directory through a symlink | No symlink that is absolute or holds `..` is packed or unpacked, and `scripts/vercel_output_check.py` requires each named path to be relative with no `..` |
 | Deploy to the project a `.vercel/project.json` or `repo.json` names | Of `.vercel`, only `output`, `routes.json` and `vercel.json` are packed; the project is `project_id` and `org_id` |
 | Fill an `env` name that has no value from its own environment | `env` and `build.env` must be objects of strings |

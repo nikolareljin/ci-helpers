@@ -133,14 +133,14 @@ if '/vercel_output_check.py" check "$payload" "$target")' not in src_code or '"$
     errs.append("vercel_deploy.sh must check the payload with vercel_output_check.py under python3 -I")
 if not (src_code.index('check "$payload" "$target"') < src_code.index("  read_cli\n  private_home\n  check_cli\n}")):
     errs.append("the payload is checked before the CLI is started at all")
-if src_code.count('export VERCEL_TOKEN="$t"') != 1 or src_code.count("VERCEL_TOKEN=") != 1:
+if src_code.count('export VERCEL_TOKEN="$token"') != 1 or src_code.count("VERCEL_TOKEN=") != 1:
     errs.append("vercel_deploy.sh puts the token in the environment of exactly one command")
-if 'export PATH="$home/bin" HOME="$home"' not in src_code:
+if 'export PATH="$cli_home/bin" HOME="$cli_home"' not in src_code:
     errs.append("the CLI must run with a PATH that is one empty directory, and a private HOME")
-if "for v in $(compgen -e); do unset" not in src_code:
+if "for here_v in $(compgen -e); do unset" not in src_code:
     errs.append("the CLI must start from an emptied environment")
-started = sorted(set(re.findall(r'"\$(?:vc|bin)" (\S+)', src_code)) - {"==", "&&", "]]"})
-if started != ['"$@"', '"${args[@]}"']:
+started = sorted(set(re.findall(r'"\$vc" (\S+)', src_code)) - {"==", "&&", "]]"})
+if started != ['"${@:4}"', '"${args[@]}"']:
     errs.append(f"vercel_deploy.sh starts the CLI as {started}; expected run_cli and vercel build only")
 for name in ins:
     if re.search(r"(arg|flag|option|extra|token)", name):
@@ -463,7 +463,7 @@ install i9; install_refused i9 "a tarball with no binary in it" 1 "cannot unpack
 build() {
   local c="$1" dir="$2"; shift 2
   RUN_CWD="$dir" run "$c" build VC_BIN="$vc" VC_VERSION="$version" DEPLOY_PROJECT_ID=prj_fixture DEPLOY_ORG_ID=team_fixture \
-    DEPLOY_PRODUCTION=true VERCEL_TOKEN="$token" VERCEL_AUTH_TOKEN="$token" "$@"
+    DEPLOY_PRODUCTION=true VERCEL_TOKEN="$token" VERCEL_AUTH_TOKEN="$token" token="$token" "$@"
 }
 mkdir -p "$work/b1"; cp -R "$fixture/." "$work/b1/"
 build b1 "$work/b1"
@@ -601,7 +601,7 @@ RUN_CWD="$work"
 plan() {
   local c="$1"; shift
   run "$c" plan PAYLOAD_DIR="$payload" DEPLOY_PROJECT_ID=prj_fixture DEPLOY_ORG_ID=team_fixture DEPLOY_PRODUCTION=true \
-    VC_BIN="$vc" VC_VERSION="$version" VERCEL_TOKEN="$token" VERCEL_AUTH_TOKEN="$token" "$@"
+    VC_BIN="$vc" VC_VERSION="$version" VERCEL_TOKEN="$token" VERCEL_AUTH_TOKEN="$token" token="$token" "$@"
 }
 plan p1
 if [[ "$rc" != 0 || "$(out p1 files)" != 11 || "$(out p1 deployed)" != false || -n "$(out p1 url)" ]]; then
@@ -653,12 +653,16 @@ plan p19; refused p19 "a CLI that does not start" "the Vercel CLI binary does no
 : > "$work/stub.conf"
 
 # -------------------------------------------------------------------- deploy
-# deploy <case> [NAME=value ...]: every setting and the secret set, then the overrides.
+# deploy <case> [NAME=value ...]: every setting and the secret set, then the
+# overrides. The lower-case names are the script's own variables, exported
+# by the caller: none may change what the CLI gets.
 deploy() {
   local c="$1"; shift
   run "$c" deploy PAYLOAD_DIR="$payload" DEPLOY_PROJECT_ID=prj_fixture DEPLOY_ORG_ID=team_fixture DEPLOY_PRODUCTION=true \
     VC_BIN="$vc" VC_VERSION="$version" VERCEL_TOKEN="$token" DEPLOY_OTHER=1 VERCEL_ORG_ID=team_other \
-    VERCEL_PROJECT_ID=prj_other NODE_OPTIONS=--inspect 'BASH_FUNC_probe%%=() { :; }' "$@"
+    VERCEL_PROJECT_ID=prj_other NODE_OPTIONS=--inspect 'BASH_FUNC_probe%%=() { :; }' \
+    token=env-token t=env-t v=env-v home=/usr bin=/bin/false dir=/ out=/dev/null vc=/bin/false cli_home=/usr \
+    org_id=team_env project_id=prj_env org=team_env project=prj_env with_token=no "$@"
 }
 deploy d1 VERCEL_TOKEN=; refused d1 "no token" "vercel_token is not set"
 deploy d2 VERCEL_TOKEN=$'  \n'; refused d2 "a token of white space" "vercel_token is not set"

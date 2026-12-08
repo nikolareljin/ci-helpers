@@ -11,7 +11,7 @@
 #   stage   Copy SOURCE_DIR without PAYLOAD_EXCLUDES and pack it as
 #           OUT_DIR/payload.tar.gz with one top-level directory, payload/.
 #           Always packed: .vercel/output and every file a function's
-#           filePathMap names. Never packed: .git, and anything in .vercel
+#           filePathMap names. Never packed: a .git at the root, and anything in .vercel
 #           but output, routes.json and vercel.json. Refused: a source
 #           outside SOURCE_ROOT, a tree without .vercel/output, a device,
 #           fifo or socket, a symlink that is absolute or holds `..`, a
@@ -76,6 +76,9 @@ nl=$'\n'; cr=$'\r'
 # Out of the environment before anything starts: only the one
 # `vercel deploy` call gets it back. The names are the ones the CLI reads a
 # login from.
+# This script's own variables first: one the caller exported under the
+# same name would stay exported, and hand its value to every child.
+unset token vc want cli_home project_id org_id production target payload files local_config cleanup_dir here_v
 token="${VERCEL_TOKEN:-}"
 unset VERCEL_TOKEN VERCEL_AUTH_TOKEN VERCEL_OIDC_TOKEN
 project_id=""; org_id=""
@@ -140,25 +143,25 @@ private_home() {
 
 # run_cli <stdout file> <token: yes|no> <directory> <argument>...
 # The CLI with nothing of this shell's environment. The environment is
-# built here, not by env(1), so the token is in no argument list.
+# built here, not by env(1), so the token is in no argument list. Every
+# exported name goes first, and only positional parameters and the
+# variables unset at the top of this script are read after that: a name
+# the caller exported cannot stand in for one of them.
 run_cli() {
-  local out="$1" with_token="$2" dir="$3"
-  shift 3
   (
-    t="$token"; bin="$vc"; home="$cli_home"; org="$org_id"; project="$project_id"
-    for v in $(compgen -e); do unset "$v" 2>/dev/null || true; done
+    for here_v in $(compgen -e); do unset "$here_v" 2>/dev/null || true; done
     # An exported function travels in the environment too.
-    while read -r _ _ f; do unset -f "$f" 2>/dev/null || true; done < <(declare -Fx)
-    export PATH="$home/bin" HOME="$home" TMPDIR="$home/tmp" LANG=C.UTF-8 CI=1 NO_COLOR=1
-    export XDG_CONFIG_HOME="$home/xdg/config" XDG_DATA_HOME="$home/xdg/data"
-    export XDG_CACHE_HOME="$home/xdg/cache" XDG_STATE_HOME="$home/xdg/state"
+    while read -r _ _ here_v; do unset -f "$here_v" 2>/dev/null || true; done < <(declare -Fx)
+    unset here_v
+    export PATH="$cli_home/bin" HOME="$cli_home" TMPDIR="$cli_home/tmp" LANG=C.UTF-8 CI=1 NO_COLOR=1
+    export XDG_CONFIG_HOME="$cli_home/xdg/config" XDG_DATA_HOME="$cli_home/xdg/data"
+    export XDG_CACHE_HOME="$cli_home/xdg/cache" XDG_STATE_HOME="$cli_home/xdg/state"
     export VERCEL_TELEMETRY_DISABLED=1 NO_UPDATE_NOTIFIER=1
-    if [[ "$with_token" == yes ]]; then
-      export VERCEL_TOKEN="$t" VERCEL_ORG_ID="$org" VERCEL_PROJECT_ID="$project"
+    if [[ "$2" == yes ]]; then
+      export VERCEL_TOKEN="$token" VERCEL_ORG_ID="$org_id" VERCEL_PROJECT_ID="$project_id"
     fi
-    unset t
-    cd "$dir"
-    exec "$bin" "$@" < /dev/null > "$out"
+    cd "$3"
+    exec "$vc" "${@:4}" < /dev/null > "$1"
   )
 }
 
