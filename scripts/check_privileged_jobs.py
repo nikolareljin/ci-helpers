@@ -82,7 +82,9 @@ TOOL_RUN = re.compile(r"(?:^|[;&|(`]|\$\(|\bthen\b|\bdo\b|\belse\b)\s*(?:sudo\s+
 DOCKER_BUILD = re.compile(r"(?:^|[;&|(\s])docker\s+(?:buildx\s+)?(?:build|bake)\b", re.M)
 # Library scripts that run the caller's build, image or test suite.
 LIB_BUILDERS = re.compile(r"scripts/(?:docker_build|rust_release_build|unity_test|unity_container|"
-                          r"ppa_upload)\.sh")
+                          r"ppa_upload)\.sh"
+                          # One mode of a script whose other modes run none of it.
+                          r"|scripts/vercel_deploy\.sh[\"']?\s+build\b")
 # Installing a named tool from its registry runs no caller code, on a line
 # that does nothing else.
 TOOL_INSTALL = re.compile(r"^\s*(?:sudo\s+)?(?:dotnet\s+tool\s+(?:install|update)|"

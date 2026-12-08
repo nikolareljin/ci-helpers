@@ -59,6 +59,21 @@ expect "a library builder script under a secret" 1 "$head
       - run: /bin/bash \"\$run_lib/scripts/docker_build.sh\"
         env:
           P: \${{ secrets.registry_token }}" $np
+# vercel_deploy.sh runs the caller's build in one mode only.
+expect "vercel build through the library script under a secret" 1 "$head
+    permissions:
+      contents: read
+    steps:
+      - run: /bin/bash \"\$run_lib/scripts/vercel_deploy.sh\" build
+        env:
+          T: \${{ secrets.vercel_token }}" $np
+expect "the deploy mode of that script under a secret" 0 "$head
+    permissions:
+      contents: read
+    steps:
+      - run: /bin/bash \"\$run_lib/scripts/vercel_deploy.sh\" deploy
+        env:
+          T: \${{ secrets.vercel_token }}" $np
 expect "a local action of the caller" 1 "$head
     permissions:
       id-token: write

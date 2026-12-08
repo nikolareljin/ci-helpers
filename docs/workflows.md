@@ -475,6 +475,184 @@ jobs:
 A pull request can call the same job with `dry_run: true` and no secret: it
 builds, packs, installs flyctl and checks, and sends nothing.
 
+## vercel-deploy.yml
+
+Workflow: `.github/workflows/vercel-deploy.yml`
+
+Purpose: Deploy a project to [Vercel](https://vercel.com) with
+`vercel deploy --prebuilt`. The runner builds the Build Output API directory
+(`.vercel/output`) with no token, and the deploy uploads it. Vercel builds
+nothing, so the caller's code runs neither on Vercel's builder nor on the
+runner with the token.
+
+The project must exist on Vercel.
+
+Two jobs:
+
+| Job | Holds | Does |
+|---|---|---|
+| `build` | `contents: read`, no secret | Checks out the caller, sets up the named toolchains, runs `build_command`, runs `vercel build` with the pinned CLI (`vercel_build`), packs `working_directory` without `payload_excludes` as one tarball with a sha256 manifest |
+| `deploy` | `contents: read`, the token in one step | Checks out nothing of the caller's. Installs the pinned CLI, checks the tarball against the manifest, unpacks it with `scripts/safe_untar.py`, checks the settings, the payload and that the CLI starts, then runs `scripts/vercel_deploy.sh` |
+
+Inputs:
+
+- `runner` (string, default `ubuntu-latest`) - the `build` job. Linux (glibc) or macOS, x64 or arm64, with `rsync`, `tar`, `curl` and `python3`; a missing one fails with its name
+- `deploy_runner` (string, default `ubuntu-latest`) - the `deploy` job, which holds the token. Linux (glibc) or macOS, x64 or arm64, with `curl`, `tar` and a `/usr/bin/python3` that is 3.8 or later; any other platform fails before a download
+- `working_directory` (string, default `"."`) - the project directory: `vercel.json` is here and the build leaves `.vercel/output` here
+- `fetch_depth` (number, default `1`), `submodules` (string, default `"false"`)
+- `node_version`, `python_version`, `go_version` (string, default `""`) - toolchains for the build; empty sets none up. `go_version: go.mod` reads `<working_directory>/go.mod`
+- `build_command` (string, default `""`) - runs in `working_directory` before `vercel build`. With `vercel_build: false` it must leave `.vercel/output` itself
+- `vercel_build` (boolean, default `true`) - run `vercel build` with the pinned CLI after `build_command`, with `--prod` when `production` is true
+- `project_id` (string, required) - the Project ID from the project's settings on Vercel: letters, digits and `_`
+- `org_id` (string, required) - the Team ID that owns the project, or the user ID of a personal account
+- `production` (boolean, default `true`) - `true` deploys to the production target (`--prod`); `false` makes a preview deployment
+- `payload_excludes` (string, default `.git,node_modules`) - comma-separated rsync exclude patterns; a match is not packed. `.vercel/output`, and every file a function maps with `filePathMap`, are packed whatever this says
+- `dry_run` (boolean, default `false`) - build, pack, install the CLI and check; the step with the secret is skipped and Vercel is not contacted
+- `environment` (string, default `""`) - a GitHub Environment for the `deploy` job; not used by a dry run
+- `concurrency_key` (string, default `""`) - deploys of one `project_id` run one at a time and are never cancelled; a key replaces the project in the group name
+- `timeout_minutes` (number, default `30`) - applied to each job
+
+Secret, needed only by a run that deploys. Pass it by name, never with
+`secrets: inherit`:
+
+- `vercel_token` - an access token that may deploy the project. An empty value fails the job before `vercel deploy` starts
+
+Outputs: `deployed` (`true` when this run ran `vercel deploy` and it passed),
+`files` (the number of files in the payload), `url` (the deployment URL the
+CLI printed; empty when nothing was deployed).
+
+`project_id` and `org_id` are identifiers, not credentials. A reusable
+workflow cannot read `secrets` in `with:`, so keep them in repository or
+Environment variables (`vars`).
+
+### The build has no token
+
+The `build` job pulls nothing from Vercel: no project settings and no
+environment variables (`vercel pull` needs the token). `vercel build` runs
+beside a `.vercel/project.json` that names the project and holds no
+settings, so the framework, the build command and the output directory come
+from `vercel.json` and from what the CLI detects in the tree. It runs with
+the step's `PATH` (the toolchains) and a clean environment.
+
+A build that needs the project's settings or its environment variables
+makes `.vercel/output` itself:
+
+- commit a `.vercel/project.json` with the `settings` it needs, or
+- build in `build_command` with `vercel_build: false` and write the
+  [Build Output API](https://vercel.com/docs/build-output-api) directory.
+
+The output is built for one target. A `production: false` deploy of an
+output built with `--prod` is refused, and the reverse.
+
+### The token
+
+The Vercel CLI has no GitHub OIDC login, so the deploy needs a stored token.
+Create one under Account Settings, Tokens, scoped to the team that owns the
+project, with an expiry. Store it as a secret of a GitHub Environment
+limited to the branch that deploys, and name that Environment in
+`environment`. The CLI reads the token from `VERCEL_TOKEN` in its
+environment: it is never a command-line argument, never printed, and never
+written to a file by this workflow. The CLI runs with a private `HOME` and
+global config directory that are removed when the step ends, with its
+telemetry and its update check off.
+
+### The CLI is pinned
+
+The Vercel CLI is one native binary per platform, published on npm as
+`@vercel/vc-native-<os>-<arch>`. `scripts/install_vercel.sh`
+downloads the tarball of the version named by `VERCEL_CLI_VERSION` in
+`toolchain-pins.env` from `registry.npmjs.org` and checks it against the
+sha256 pinned beside it before the binary is unpacked. No `npm`, no `npx`,
+no Node and no action is involved, and the `vercel` launcher package, which
+downloads a binary when it finds none, is not installed. The check step
+then requires `vercel --version` to report that version. A dry run does
+both.
+
+### What the CLI is not allowed to do
+
+`vercel deploy --prebuilt` reads the deploy directory on the runner with the
+token in its environment. The pinned CLI, started plainly against a stand-in
+for the API, does each of these. Each is closed:
+
+| The CLI would | Closed by |
+|---|---|
+| Bundle and run a `vercel.ts` (or `.js`, `.mjs`, ...) it finds, after loading `.env` | It always gets `--local-config`: the payload's `vercel.json`, else the `.vercel/vercel.json` that `vercel build` compiled, else an empty config |
+| Start `git` for commit metadata, which runs what a repository's config names (`core.fsmonitor`) | Its `PATH` is one empty directory, and `.git` is never packed |
+| Upload a file a function's `filePathMap` or the config's `bulkRedirectsPath` names, content included, when the path leaves the directory through a symlink | No symlink that is absolute or holds `..` is packed or unpacked, and `scripts/vercel_output_check.py` requires each named path to be relative with no `..` |
+| Deploy to the project a `.vercel/project.json` or `repo.json` names | Of `.vercel`, only `output`, `routes.json` and `vercel.json` are packed; the project is `project_id` and `org_id` |
+| Fill an `env` name that has no value from its own environment | `env` and `build.env` must be objects of strings |
+| Read settings from `VERCEL_*`, `NODE_OPTIONS` or any other variable of the step | It starts from an emptied environment |
+| Ask a question | Nothing is on stdin and `--yes` is never passed |
+
+`tests/vercel_deploy_real_cli.sh` runs the real pinned CLI through
+`scripts/vercel_deploy.sh` against the stand-in, with a `vercel.ts`, a
+`.env` and a `.git` planted. It then starts the CLI twice without these
+measures: the config and git both run.
+
+### What the deploy refuses
+
+| Refused | Why |
+|---|---|
+| No `.vercel/output/config.json` with `"version": 3` | Only a Build Output API directory is deployed |
+| A `.vc-config.json` in the build output whose `filePathMap` holds a value that is absolute, holds `..`, or is not a file in the payload | The CLI would upload a file of the runner's, or fail on a missing one |
+| A config whose `bulkRedirectsPath` is absolute or holds `..` | Same |
+| A config whose `env` or `build.env` is not an object of strings | See above |
+| A `vercel.ts` or `vercel.toml` with no `.vercel/vercel.json` beside it, or beside a `vercel.json` | The deploy job compiles and runs no config |
+| Anything in `.vercel` but `output`, `routes.json` and `vercel.json`; a `.git`, `.now` or `now.json` at the root | The CLI reads them |
+| A `builds.json` that records a failed build or another target | Nothing is deployed from it |
+| A `project_id` or `org_id` that is not letters, digits and `_` | Each names the project to the CLI |
+| A symlink that is absolute or holds `..`, a device, a fifo, a socket, a file name with a control character or a backslash | Leave it out with `payload_excludes` |
+| A payload over 8 GiB or 500000 entries | The limits of `scripts/safe_untar.py` |
+
+A refused payload fails the `build` job where it was made, and the `deploy`
+job in a dry run too, in the step before the one that reads the secret.
+
+`node_modules` is excluded by default because its `.bin` links hold `..`.
+A function that reads from it names those files in `filePathMap`, and they
+are packed as files.
+
+Example (deploy on a push to `main`):
+
+```yaml
+name: Deploy
+on:
+  push:
+    branches: [ main ]
+
+jobs:
+  deploy:
+    uses: nikolareljin/ci-helpers/.github/workflows/vercel-deploy.yml@production
+    with:
+      node_version: "22"
+      project_id: ${{ vars.VERCEL_PROJECT_ID }}
+      org_id: ${{ vars.VERCEL_ORG_ID }}
+      environment: production
+    secrets:
+      vercel_token: ${{ secrets.VERCEL_TOKEN }}
+```
+
+Example (a preview deployment of a project in a subdirectory, built by its
+own command):
+
+```yaml
+jobs:
+  preview:
+    uses: nikolareljin/ci-helpers/.github/workflows/vercel-deploy.yml@production
+    with:
+      working_directory: apps/web
+      node_version: "22"
+      build_command: npm ci && npm run build:vercel-output
+      vercel_build: false
+      production: false
+      project_id: ${{ vars.VERCEL_PROJECT_ID }}
+      org_id: ${{ vars.VERCEL_ORG_ID }}
+    secrets:
+      vercel_token: ${{ secrets.VERCEL_TOKEN }}
+```
+
+A pull request can call the same job with `dry_run: true` and no secret: it
+builds, packs, installs the CLI and checks, and sends nothing.
+
 ## Release Build Overview
 
 Workflow: `.github/workflows/release-build.yml`
