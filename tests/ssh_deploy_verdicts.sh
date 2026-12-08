@@ -11,6 +11,8 @@
 #              scripts/safe_untar.py, and a source outside the checkout, an
 #              absolute or `..` symlink, a fifo and an empty tree are
 #              refused.
+#              tools: rsync and openssh-client from apt-get, non-interactive,
+#              only when one is missing; without apt-get, a named failure.
 #              plan: the remote paths a deploy refuses, with no ssh and no
 #              rsync started.
 #              deploy with a stand-in ssh and rsync: an empty
@@ -144,7 +146,8 @@ if build["outputs"] != {"artifact": "${{ steps.stage.outputs.artifact }}", "mani
 # deploy: no checkout of the caller, the secrets in one step.
 names = [s.get("name") for s in deploy["steps"]]
 want = ["Check out ci-helpers scripts", "Isolate ci-helpers scripts", "Download the payload",
-        "Check the payload and the settings", "Deploy over SSH", "Release ci-helpers library copy"]
+        "Check the payload and the settings", "Install rsync and OpenSSH when missing", "Deploy over SSH",
+        "Release ci-helpers library copy"]
 if names != want:
     errs.append(f"deploy steps are {names}")
 for s in deploy["steps"]:
@@ -153,8 +156,13 @@ for s in deploy["steps"]:
 isolate = step(deploy, "Isolate ci-helpers scripts")
 plan = step(deploy, "Check the payload and the settings")
 ssh = step(deploy, "Deploy over SSH")
+tools = step(deploy, "Install rsync and OpenSSH when missing")
+if tools.get("if") != "${{ !inputs.dry_run }}" or any(k.startswith("SSH_") for k in tools["env"]):
+    errs.append("the install step is skipped by dry_run and reads no secret")
+if not tools["run"].rstrip().endswith('. "$run_lib/scripts/lib_path.sh" secret\n/bin/bash "$run_lib/scripts/ssh_deploy.sh" tools\nCI_HELPERS_RUN\n)"'):
+    errs.append("the install step must run ssh_deploy.sh tools with the SSH step's PATH (lib_path.sh secret)")
 release = step(deploy, "Release ci-helpers library copy")
-for s in (pack, build_step, isolate, plan, ssh, release):
+for s in (pack, build_step, isolate, plan, tools, ssh, release):
     if "${{" in s["run"]:
         errs.append(f"{s['name']}: an expression is spliced into the run script")
 for s in deploy["steps"]:
@@ -469,6 +477,47 @@ for c in k1 k5 k13; do
     bad "a refusal prints the host or the key"; show "$c"
   fi
 done
+
+# ------------------------------------------------ tools: install when missing
+# A bin with the basics and stand-ins for apt-get and sudo; apt-get install
+# drops stand-in ssh, ssh-keygen and rsync into it.
+tb="$work/toolbin"; mkdir -p "$tb"
+for t in bash env uname id; do ln -s "$(command -v "$t")" "$tb/$t"; done
+cat > "$tb/apt-get" <<EOF
+#!$tb/bash
+echo "apt-get \$* uid=\$(id -u) frontend=\$DEBIAN_FRONTEND" >> "\$CALLS"
+if [[ "\$1" == install ]]; then for t in ssh ssh-keygen rsync; do printf '#!/bin/sh\n' > "$tb/\$t"; /bin/chmod +x "$tb/\$t"; done; fi
+EOF
+# shellcheck disable=SC2016  # the stand-in expands it
+printf '#!%s\necho "sudo $*" >> "$CALLS"\n[ "$1" = -n ] && shift\nexec "$@"\n' "$tb/bash" > "$tb/sudo"
+chmod +x "$tb/apt-get" "$tb/sudo"
+tools_case() {  # tools_case <case>: the tools mode with only $tb on PATH
+  : > "$work/$1.calls"; rc=0
+  env -i PATH="$tb" CALLS="$work/$1.calls" "$tb/bash" "$script" tools > "$work/$1.log" 2>&1 || rc=$?
+}
+tools_case t1
+if [[ "$rc" != 0 || ! -x "$tb/rsync" || ! -x "$tb/ssh" ]] \
+   || ! grep -q "apt-get update -q uid=.* frontend=noninteractive" "$work/t1.calls" \
+   || ! grep -q "apt-get install -y -q --no-install-recommends rsync openssh-client uid=.* frontend=noninteractive" "$work/t1.calls"; then
+  bad "tools with ssh and rsync missing and apt-get present: exit $rc; expected a non-interactive install"; show t1; cat "$work/t1.calls"
+elif [[ "$(id -u)" != 0 ]] && ! grep -q "^sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install" "$work/t1.calls"; then
+  bad "tools must run apt-get through sudo -n when not root: $(cat "$work/t1.calls")"
+else
+  echo "ok   tools installs rsync and openssh-client with apt-get, non-interactive, when they are missing"
+fi
+tools_case t2
+if [[ "$rc" != 0 || -s "$work/t2.calls" ]]; then
+  bad "tools with every tool present must install nothing: exit $rc, $(cat "$work/t2.calls")"; show t2
+else
+  echo "ok   tools runs no apt-get when ssh, ssh-keygen and rsync are installed"
+fi
+rm -f "$tb/rsync" "$tb/apt-get"
+tools_case t3
+if [[ "$rc" != 1 ]] || ! grep -q "rsync not on PATH and no apt-get" "$work/t3.log"; then
+  bad "tools with rsync missing and no apt-get: exit $rc; expected 1 naming rsync"; show t3
+else
+  echo "ok   tools without apt-get fails and names the missing tool"
+fi
 
 # ----------------------------------- deploy, as ssh and rsync are started
 deploy a1 SSH_PORT=2222 SYNC_DELETE=true SYNC_EXCLUDES=".env, storage" POST_DEPLOY_COMMAND="echo done" \

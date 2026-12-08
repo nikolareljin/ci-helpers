@@ -2400,7 +2400,7 @@ Two jobs:
 Inputs:
 
 - `runner` (string, default `ubuntu-latest`; with `php_version` set, `ubuntu-latest` runs on `ubuntu-24.04`) - the `build` job
-- `deploy_runner` (string, default `ubuntu-latest`) - the `deploy` job, which holds the SSH key. It needs OpenSSH, rsync 3 and `/usr/bin/python3`
+- `deploy_runner` (string, default `ubuntu-latest`) - the `deploy` job, which holds the SSH key. It needs OpenSSH, rsync 3 and `/usr/bin/python3`. On a Linux runner with `apt-get`, a missing `ssh`, `ssh-keygen` or `rsync` is installed (`apt-get install -y --no-install-recommends rsync openssh-client`, through `sudo -n` when not root) before the step that reads the secrets; on any other runner a missing tool fails with its name
 - `working_directory` (string, default `"."`)
 - `fetch_depth` (number, default `1`), `submodules` (string, default `"false"`)
 - `node_version`, `python_version`, `go_version`, `php_version` (string, default `""`) - toolchains for `build_command`; empty sets none up. `go_version: go.mod` reads `<working_directory>/go.mod`

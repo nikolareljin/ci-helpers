@@ -11,6 +11,9 @@
 #           character or a backslash, and a tree with no file.
 #   plan    Check PAYLOAD_DIR, REMOTE_PATH and the other settings. No
 #           secret is read and no connection is made.
+#   tools   Install rsync and openssh-client with apt-get when ssh,
+#           ssh-keygen or rsync is missing on a Linux host that has apt-get.
+#           Reads no secret. Elsewhere a missing tool fails with its name.
 #   deploy  The checks of plan, then: create REMOTE_PATH, rsync the files of
 #           PAYLOAD_DIR into it, run POST_DEPLOY_COMMAND there.
 #
@@ -317,9 +320,34 @@ deploy() {
   echo "::notice::Deployed $files file(s) to $remote_path"
 }
 
+tools() {
+  local q missing=()
+  for q in ssh ssh-keygen rsync; do
+    command -v "$q" >/dev/null 2>&1 || missing+=("$q")
+  done
+  if [[ ${#missing[@]} == 0 ]]; then echo "ssh, ssh-keygen and rsync are installed."; return 0; fi
+  if [[ "$(uname -s)" != Linux ]] || ! command -v apt-get >/dev/null 2>&1; then
+    fail "${missing[*]} not on PATH and no apt-get to install it; the deploy runner needs OpenSSH and rsync"
+  fi
+  local sudo=()
+  if [[ "$(id -u)" != 0 ]]; then
+    command -v sudo >/dev/null 2>&1 || fail "${missing[*]} not on PATH, and apt-get needs root but there is no sudo"
+    sudo=(sudo -n)
+  fi
+  echo "Installing rsync and openssh-client (missing: ${missing[*]})."
+  "${sudo[@]}" env DEBIAN_FRONTEND=noninteractive apt-get update -q < /dev/null \
+    || fail "apt-get update failed; cannot install ${missing[*]}"
+  "${sudo[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends rsync openssh-client < /dev/null \
+    || fail "apt-get install rsync openssh-client failed"
+  for q in ssh ssh-keygen rsync; do
+    command -v "$q" >/dev/null 2>&1 || fail "$q is still not on PATH after apt-get install"
+  done
+}
+
 case "${1:-}" in
+  tools) tools ;;
   stage) stage ;;
   plan) plan ;;
   deploy) deploy ;;
-  *) echo "usage: ssh_deploy.sh stage|plan|deploy" >&2; exit 2 ;;
+  *) echo "usage: ssh_deploy.sh stage|plan|tools|deploy" >&2; exit 2 ;;
 esac
