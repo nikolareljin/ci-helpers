@@ -2774,8 +2774,10 @@ The runner needs Docker.
 | `pull-request` | `contents: write`, `pull-requests: write` | commits the uploaded file on `branch` and opens the pull request; runs no plugin code and no WP-CLI |
 
 `pull-request` runs only when `open_pr` is true, the POT changed, and the run
-is on a branch other than `branch`. A `pull_request` event opens nothing: the
-run reports `changed` and leaves a notice.
+is on `base_branch` (the repository's default branch when empty). A run on
+any other branch, a tag or a `pull_request` event opens nothing: it reports
+`changed` and leaves a notice. One base per `branch`, so two bases never
+rewrite the same pull request branch.
 
 Rules, each with a level (`error`, `warn`, `off`) set with `rule_levels` or in
 `.wp-guards.yml` in the working directory:
@@ -2790,12 +2792,19 @@ no POT) fails the run at every level. `slug`, `product_name`, `bugs_url`,
 `exclude`, `min_strings`, `pot_path`, `image` and `level` take a value: one
 that starts with `-` fails the run.
 
-The pull request branch belongs to the workflow. It holds one commit,
-`chore(i18n): update <path>`, on top of the commit the POT was generated
-from, and each later change replaces that commit. A run that finds the same
-POT already on the branch pushes nothing and opens no second pull request. A
-branch of that name whose last commit is not a POT update fails the run and
-is left as it is.
+The pull request branch belongs to the workflow: do not keep other work on
+it. It holds one commit, `chore(i18n): update <path>`, on top of the commit
+the POT was generated from.
+
+| `branch` on the remote | Result |
+|---|---|
+| missing | pushed, pull request opened |
+| exactly that one commit on the run's commit, same tree | nothing pushed; the open pull request is reported, or opened when there is none |
+| anything else (older base, other commits, other files) | replaced by the one commit, with `--force-with-lease` on the tip that was read |
+| has an open pull request into another base | the run fails and the branch is left as it is |
+
+Only pull requests from this repository's `branch` count: a fork's pull
+request from a branch of the same name is ignored.
 
 The new POT passes the publication check before it is uploaded and the
 outbound guard before it is pushed. A translatable string that holds a
@@ -2830,6 +2839,7 @@ Inputs:
 - `level` (string, default `""`) - `error`, `warn` or `off` for every rule not set in `rule_levels`; empty keeps `error`
 - `rule_levels` (string, default `""`) - `id=level,id=level`, e.g. `pot.min-strings=warn`
 - `branch` (string, default `chore/update-pot`) - the pull request branch
+- `base_branch` (string, default `""`) - the one branch whose runs open the pull request, and its target; empty: the default branch
 - `open_pr` (boolean, default `true`) - `false`: generate, report `changed` and upload the POT; open nothing
 - `artifact_name` (string, default `wp-pot`) - the artifact that holds `update.pot` when the POT changed
 - `timeout_minutes` (number, default `10`)

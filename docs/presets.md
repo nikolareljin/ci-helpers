@@ -447,7 +447,7 @@ Six workflows cover a WordPress plugin. Use any of them alone.
 | [`wp-build.yml`](workflows.md#wp-buildyml) | The release zip: production Composer dependencies, built assets, `.distignore` applied | [`ci_wp_build.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_buildsh) |
 | [`wp-dist-guard.yml`](workflows.md#wp-dist-guardyml) | `wp-build.yml` with `verify_dist` on: the zip is checked, then uploaded with its manifest | [`ci_wp_verify_dist.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_verify_distsh) |
 | [`wp-release-gate.yml`](workflows.md#wp-release-gateyml) | On a `release/X.Y.Z` pull request or a version tag: `Version:`, `Stable tag:`, the version constant, `package.json`, `composer.json` and the changelog entries all name that version | [`ci_wp_release_gate.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_release_gatesh) |
-| [`wp-pot.yml`](workflows.md#wp-potyml) | On a push to the default branch: the POT is regenerated with stable headers and, when it changed, a pull request is opened with it | [`ci_wp_make_pot.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_make_potsh) |
+| [`wp-pot.yml`](workflows.md#wp-potyml) | On a push to the base branch: the POT is regenerated with stable headers and, when it changed, a pull request is opened with it | [`ci_wp_make_pot.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_make_potsh) |
 
 Each one runs the script-helpers script, so the same command runs on a laptop.
 [`php-scan.yml`](workflows.md#php-scanyml) also detects WordPress and adds a

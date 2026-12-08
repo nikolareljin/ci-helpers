@@ -12,8 +12,8 @@ name: wp-pot
 # Two jobs. `pot` reads the plugin with `contents: read` and uploads the new
 # POT. `pull-request` holds `contents: write` and `pull-requests: write`,
 # runs no plugin code and no WP-CLI: it takes the uploaded file, commits it
-# on `branch` and opens the pull request. It runs only on a branch, never on
-# a pull_request event, and never on `branch` itself.
+# on `branch` and opens the pull request. It runs only on `base_branch` (the
+# default branch when empty), never on a pull_request event.
 #
 # The caller grants both write scopes to the job that calls this workflow;
 # with `open_pr: false` they are declared and never used. A pull request
@@ -79,10 +79,17 @@ on:
         type: string
         default: ""
       # The branch the pull request comes from. The workflow owns it: each
-      # update replaces its one commit.
+      # update replaces whatever it holds with one commit.
       branch:
         type: string
         default: chore/update-pot
+      # The one branch whose runs open the pull request, and the branch it
+      # targets. Empty: the repository's default branch. A run on any other
+      # branch reports `changed` and opens nothing, so two bases never share
+      # `branch`.
+      base_branch:
+        type: string
+        default: ""
       # false: generate, report `changed` and upload the POT; open nothing.
       open_pr:
         type: boolean
@@ -183,6 +190,7 @@ jobs:
           POT_LEVEL: ${{ inputs.level }}
           WP_GUARDS_RULE_LEVELS: ${{ inputs.rule_levels }}
           POT_BRANCH: ${{ inputs.branch }}
+          POT_BASE: ${{ inputs.base_branch || github.event.repository.default_branch }}
           OPEN_PR: ${{ inputs.open_pr }}
           HELPER: ${{ runner.temp }}/script-helpers/scripts/ci_wp_make_pot.sh
         run: |
@@ -237,14 +245,13 @@ jobs:
           if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
           sum="$("${h[@]}" "$out/update.pot" | cut -d' ' -f1)"
           { echo "path=${path}"; echo "sha256=${sum}"; echo "file=${out}/update.pot"; } >> "$GITHUB_OUTPUT"
+          # The same condition as the pull-request job's `if`, said aloud.
           if [[ "$OPEN_PR" == true ]]; then
-            case "${GITHUB_REF:-}" in
-              refs/heads/*)
-                if [[ "${GITHUB_REF#refs/heads/}" == "$POT_BRANCH" ]]; then
-                  echo "::notice::the POT changed on the pull request branch itself; no pull request is opened from it"
-                fi ;;
-              *) echo "::notice::the POT changed; a pull request is opened only from a run on a branch, not from this event" ;;
-            esac
+            if [[ "${GITHUB_REF:-}" != "refs/heads/${POT_BASE}" || -z "$POT_BASE" ]]; then
+              echo "::notice::the POT changed; a pull request is opened only from a run on the base branch (base_branch, else the default branch), not from this ref"
+            elif [[ "$POT_BASE" == "$POT_BRANCH" ]]; then
+              echo "::notice::the POT changed on the pull request branch itself; no pull request is opened from it"
+            fi
           fi
 
       - name: Reserve trusted publication action directory
@@ -349,13 +356,13 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  # The only job with a write token. It runs on a branch (a pull_request
-  # event has refs/pull/N/merge and a read-only token from a fork), and not
-  # on `branch` itself, where a caller with no branch filter and a GH_PAT
-  # would otherwise answer its own push.
+  # The only job with a write token. It runs on one branch, the base (a
+  # pull_request event has refs/pull/N/merge and a read-only token from a
+  # fork), so two bases never rewrite the same `branch`; and not when the
+  # base is `branch` itself.
   pull-request:
     needs: pot
-    if: ${{ inputs.open_pr && needs.pot.outputs.changed == 'true' && startsWith(github.ref, 'refs/heads/') && github.ref_name != inputs.branch }}
+    if: ${{ inputs.open_pr && needs.pot.outputs.changed == 'true' && startsWith(github.ref, 'refs/heads/') && github.ref_name == (inputs.base_branch || github.event.repository.default_branch) && github.ref_name != inputs.branch }}
     permissions:
       contents: write
       pull-requests: write
@@ -486,53 +493,72 @@ jobs:
           set -euo pipefail
           in="${RUNNER_TEMP}/wp-pot-in/update.pot"
           base="${GITHUB_REF#refs/heads/}"
-          prefix="chore(i18n): update "
-          msg="${prefix}${POT_REPO_PATH}"
+          msg="chore(i18n): update ${POT_REPO_PATH}"
           command -v gh >/dev/null 2>&1 || { echo "::error::gh is not installed on this runner"; exit 1; }
+          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+            echo "::error::the checkout is not the commit the POT was generated from"
+            exit 1
+          fi
 
-          # The branch is this workflow's: one commit on top of the commit
-          # the POT was generated from. A branch whose last commit is not a
-          # POT update belongs to someone else and is never replaced.
+          # Open pull requests from this repository's `branch`, one per line
+          # as "<base>\t<url>". --head matches the branch name in forks too:
+          # a fork's pull request is not this workflow's and is not counted.
+          own_prs() {
+            gh pr list --repo "$GITHUB_REPOSITORY" --head "$POT_BRANCH" --state open \
+              --json url,baseRefName,isCrossRepository \
+              --jq '.[] | select(.isCrossRepository | not) | [.baseRefName, .url] | @tsv'
+          }
+
+          # The commit this run wants on the branch: the run's commit plus
+          # the POT, nothing else.
+          git checkout -q -B "$POT_BRANCH"
+          # The tree is the caller's: a symlink on the way would send the
+          # write somewhere else.
+          probe=""
+          IFS=/ read -r -a parts <<< "$POT_REPO_PATH"
+          for part in "${parts[@]}"; do
+            probe="${probe:+$probe/}$part"
+            if [[ -L "$probe" ]]; then
+              echo "::error::${probe} is a symlink; the POT is not written through it"
+              exit 1
+            fi
+          done
+          mkdir -p -- "$(dirname -- "$POT_REPO_PATH")"
+          cat "$in" > "$POT_REPO_PATH"
+          git add -- "$POT_REPO_PATH"
+          if git diff --cached --quiet; then
+            echo "${POT_REPO_PATH} is already current on ${base}; nothing to commit"
+            echo "pull_request=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git commit -q -m "$msg"
+
+          # The branch is this workflow's and holds that one commit. It is
+          # left alone only when it already is exactly that: one commit on
+          # the run's commit, with the same tree. Anything else, whatever
+          # its commit message says, is rebuilt from the run's commit.
           tip="$(git ls-remote --heads origin "refs/heads/${POT_BRANCH}" | cut -f1)"
           push=true
           if [[ -n "$tip" ]]; then
-            git fetch -q --depth=1 origin "refs/heads/${POT_BRANCH}"
-            subject="$(git log -1 --format=%s FETCH_HEAD)"
-            if [[ "$subject" != "$prefix"* ]]; then
-              echo "::error::branch ${POT_BRANCH} exists and its last commit is not a POT update from this workflow; delete it or pass another branch"
-              exit 1
-            fi
-            theirs="$(git rev-parse -q --verify "FETCH_HEAD:${POT_REPO_PATH}" || true)"
-            if [[ "$theirs" == "$(git hash-object -- "$in")" ]]; then
+            git fetch -q --depth=2 origin "refs/heads/${POT_BRANCH}"
+            if [[ "$(git rev-list --parents -n 1 FETCH_HEAD)" == "${tip} ${GITHUB_SHA}" \
+                  && "$(git rev-parse 'FETCH_HEAD^{tree}')" == "$(git rev-parse 'HEAD^{tree}')" ]]; then
               push=false
-              echo "${POT_BRANCH} already holds this POT; nothing to push"
+              echo "${POT_BRANCH} already holds this POT on this commit; nothing to push"
             fi
           fi
-
+          prs="$(own_prs)"
           if [[ "$push" == true ]]; then
-            git checkout -q -B "$POT_BRANCH"
-            # The tree is the caller's: a symlink on the way would send the
-            # write somewhere else.
-            probe=""
-            IFS=/ read -r -a parts <<< "$POT_REPO_PATH"
-            for part in "${parts[@]}"; do
-              probe="${probe:+$probe/}$part"
-              if [[ -L "$probe" ]]; then
-                echo "::error::${probe} is a symlink; the POT is not written through it"
+            # A pull request from this branch into another base would be
+            # rewritten under its reviewers.
+            while IFS=$'\t' read -r pr_base pr_url; do
+              if [[ -n "$pr_url" && "$pr_base" != "$base" ]]; then
+                echo "::error::${POT_BRANCH} has an open pull request into another base (${pr_url}); the branch is not replaced. Close it, or pass another branch."
                 exit 1
               fi
-            done
-            mkdir -p -- "$(dirname -- "$POT_REPO_PATH")"
-            cat "$in" > "$POT_REPO_PATH"
-            git add -- "$POT_REPO_PATH"
-            if git diff --cached --quiet; then
-              echo "${POT_REPO_PATH} is already current on ${base}; nothing to commit"
-              echo "pull_request=" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            git config user.name "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git commit -q -m "$msg"
+            done <<< "$prs"
             if [[ -n "$tip" ]]; then
               # Only over the tip read above: a push in between is not lost.
               git push -q --force-with-lease="refs/heads/${POT_BRANCH}:${tip}" origin "HEAD:refs/heads/${POT_BRANCH}"
@@ -542,7 +568,10 @@ jobs:
             echo "Pushed ${POT_REPO_PATH} to ${POT_BRANCH}."
           fi
 
-          url="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$POT_BRANCH" --base "$base" --state open --json url --jq '.[0].url // empty')"
+          url=""
+          while IFS=$'\t' read -r pr_base pr_url; do
+            if [[ -n "$pr_url" && "$pr_base" == "$base" ]]; then url="$pr_url"; break; fi
+          done <<< "$prs"
           if [[ -n "$url" ]]; then
             echo "Pull request already open: ${url}"
           else

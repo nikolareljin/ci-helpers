@@ -11,13 +11,14 @@
 #              "Check the POT, its path and the branch" and "Commit the POT
 #              and open the pull request" against a local bare repository
 #              and a stand-in gh: one commit on the branch, one pull request,
-#              nothing pushed for the same POT, a branch that is not the
-#              workflow's left alone.
+#              nothing pushed for the same POT on the same commit, anything
+#              else on the branch rebuilt, a fork's pull request not counted,
+#              a pull request into another base not rewritten.
 #              A job failing on purpose cannot be expressed with `uses:`, and
 #              the pull-request job cannot run in a self-test without opening
 #              a pull request, so this is where both are driven.
 # USAGE: [WP_POT_REQUIRE_DOCKER=1] bash tests/wp_pot_verdicts.sh
-# NEEDS: python3 with PyYAML, git. docker for the generation cases: without
+# NEEDS: python3 with PyYAML, git, jq. docker for the generation cases: without
 #        it they are skipped, or fail when WP_POT_REQUIRE_DOCKER=1.
 # ----------------------------------------------------
 set -euo pipefail
@@ -59,8 +60,12 @@ if gen.get("id") != "pot" or gen.get("working-directory") != "${{ inputs.working
 for name in ins:
     if name in ("runner", "working_directory", "concurrency_key", "submodules", "timeout_minutes", "artifact_name"):
         continue
-    if f"${{{{ inputs.{name} }}}}" not in gen["env"].values():
+    if not any(f"inputs.{name} " in str(v) for v in gen["env"].values()):
         errs.append(f"input {name} does not reach the generate step")
+if gen["env"].get("POT_BASE") != "${{ inputs.base_branch || github.event.repository.default_branch }}":
+    errs.append("the generate step must know the base as the pull-request job's if does")
+if ins["base_branch"] != {"type": "string", "default": ""}:
+    errs.append("base_branch must be a string defaulting to empty (the default branch)")
 if gen["env"].get("WP_GUARDS_RULE_LEVELS") != "${{ inputs.rule_levels }}":
     errs.append("rule_levels must reach the script as WP_GUARDS_RULE_LEVELS")
 for name in ("slug", "product_name", "bugs_url"):
@@ -86,7 +91,9 @@ if pr.get("permissions") != {"contents": "write", "pull-requests": "write"}:
 if d.get("permissions") not in (None, {}):
     errs.append("no workflow-level permissions: each job states its own")
 want_if = ("${{ inputs.open_pr && needs.pot.outputs.changed == 'true' && "
-           "startsWith(github.ref, 'refs/heads/') && github.ref_name != inputs.branch }}")
+           "startsWith(github.ref, 'refs/heads/') && "
+           "github.ref_name == (inputs.base_branch || github.event.repository.default_branch) && "
+           "github.ref_name != inputs.branch }}")
 if pr.get("if") != want_if or pr.get("needs") != "pot":
     errs.append(f"the pull-request job must need pot and run only if: {want_if}")
 names = [s.get("name") for s in pr["steps"]]
@@ -145,7 +152,7 @@ gen() {
   envs+=("HELPER=$sh/ci_wp_make_pot.sh" "GITHUB_OUTPUT=$work/$c.out" "RUNNER_TEMP=$work/$c.tmp"
          "GITHUB_WORKSPACE=$dir" GITHUB_REF=refs/heads/main GITHUB_STEP_SUMMARY= CI=true GITHUB_ACTIONS=true
          POT_SLUG=wp-pot "POT_NAME=WP Pot Fixture" POT_BUGS_URL=https://example.com/wp-pot/issues
-         POT_EXCLUDE=skipped POT_MIN_STRINGS=10 "POT_IMAGE=$image" POT_BRANCH=chore/update-pot OPEN_PR=true "$@")
+         POT_EXCLUDE=skipped POT_MIN_STRINGS=10 "POT_IMAGE=$image" POT_BRANCH=chore/update-pot POT_BASE=main OPEN_PR=true "$@")
   : > "$work/$c.out"
   rc=0
   ( cd "$dir" && env "${envs[@]}" bash "$work/gen.sh" ) >"$work/$c.log" 2>&1 || rc=$?
@@ -277,17 +284,21 @@ else
   [[ "$rc" == 0 && "$(out zero changed)" == true ]] && echo "ok   min_strings 0 turns the rule off" \
     || { bad "min_strings 0: exit $rc, changed '$(out zero changed)'"; show zero; }
 
-  # A changed POT on an event that opens no pull request says so.
-  copy event; p="$work/event/wp-pot"; rm "$p/languages/wp-pot.pot"
-  gen event "$p" GITHUB_REF=refs/pull/7/merge
-  grep -q '^::notice::the POT changed; a pull request is opened only from a run on a branch' "$work/event.log" \
-    && echo "ok   a pull_request event leaves a notice that no pull request is opened" \
-    || { bad "a pull_request event: no notice"; show event; }
-  rm "$p/languages/wp-pot.pot"
-  gen event2 "$p" GITHUB_REF=refs/heads/chore/update-pot
-  grep -q '^::notice::the POT changed on the pull request branch itself' "$work/event2.log" \
-    && echo "ok   a run on the pull request branch leaves a notice" \
-    || { bad "a run on the pull request branch: no notice"; show event2; }
+  # A changed POT on a ref that opens no pull request says so; on the base
+  # it says nothing.
+  note() { grep -c '^::notice::the POT changed' "$work/$1.log" || true; }
+  copy event; p="$work/event/wp-pot"
+  for pair in "pr:GITHUB_REF=refs/pull/7/merge" "other:GITHUB_REF=refs/heads/release/1.0" "tag:GITHUB_REF=refs/tags/main" \
+              "nobase:POT_BASE=" "own:POT_BASE=chore/update-pot GITHUB_REF=refs/heads/chore/update-pot"; do
+    c="event-${pair%%:*}"; rm -f "$p/languages/wp-pot.pot"
+    # shellcheck disable=SC2086
+    gen "$c" "$p" ${pair#*:}
+    [[ "$rc" == 0 && "$(note "$c")" == 1 ]] && echo "ok   a changed POT on ${pair#*:} leaves a notice that no pull request is opened" \
+      || { bad "a changed POT on ${pair#*:}: exit $rc, $(note "$c") notices"; show "$c"; }
+  done
+  rm -f "$p/languages/wp-pot.pot"; gen event-base "$p"
+  [[ "$rc" == 0 && "$(note event-base)" == 0 ]] && echo "ok   a changed POT on the base branch leaves no notice" \
+    || { bad "a changed POT on the base: exit $rc, $(note event-base) notices"; show event-base; }
 fi
 
 # ------------------------------------------------------------ pull request
@@ -298,16 +309,36 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT
 mkdir "$work/bin"
 cat > "$work/bin/gh" <<'GH'
 #!/usr/bin/env bash
+# The open pull requests are a JSON array in $GH_STATE; `pr list` answers
+# with the caller's --jq over it, as gh does.
 printf '%s\n' "$*" >> "$GH_LOG"
+[[ -s "$GH_STATE" ]] || echo '[]' > "$GH_STATE"
 case "$1 $2" in
-  "pr list") [[ ! -s "$GH_STATE" ]] || cat "$GH_STATE" ;;
-  "pr create")
-    [[ -z "${GH_FAIL:-}" ]] || { echo "pull request create failed: GraphQL: GitHub Actions is not permitted to create or approve pull requests" >&2; exit 1; }
+  "pr list")
+    expr=""; fields=""
     while [[ $# -gt 0 ]]; do
-      case "$1" in --body-file) cp "$2" "$GH_STATE.body"; shift ;; --title) printf '%s\n' "$2" > "$GH_STATE.title"; shift ;; esac
+      case "$1" in --jq) expr="$2"; shift ;; --json) fields="$2"; shift ;; esac
       shift
     done
-    echo "https://github.com/o/r/pull/7" | tee "$GH_STATE" ;;
+    # gh fails on a field that was not requested.
+    for f in url baseRefName isCrossRepository; do
+      [[ ",$fields," == *",$f,"* || "$expr" != *".$f"* ]] || { echo "gh: $f not in --json" >&2; exit 1; }
+    done
+    jq -r "$expr" "$GH_STATE" ;;
+  "pr create")
+    [[ -z "${GH_FAIL:-}" ]] || { echo "pull request create failed: GraphQL: GitHub Actions is not permitted to create or approve pull requests" >&2; exit 1; }
+    base=""
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --body-file) cp "$2" "$GH_STATE.body"; shift ;;
+        --title) printf '%s\n' "$2" > "$GH_STATE.title"; shift ;;
+        --base) base="$2"; shift ;;
+      esac
+      shift
+    done
+    jq --arg b "$base" '. + [{url: "https://github.com/o/r/pull/7", baseRefName: $b, isCrossRepository: false}]' "$GH_STATE" > "$GH_STATE.new"
+    mv "$GH_STATE.new" "$GH_STATE"
+    echo "https://github.com/o/r/pull/7" ;;
   *) exit 64 ;;
 esac
 GH
@@ -393,7 +424,7 @@ pot_in a2 "$entry"
 commit a2 a
 # The log, not only the tip: the same commit made twice in one second has one id.
 if [[ "$rc" != 0 || "$(tip a)" != "$t1" || "$(creates a)" != 1 || "$(out a2 pull_request)" != https://github.com/o/r/pull/7 ]] \
-   || grep -q '^Pushed ' "$work/a2.log" || ! grep -q 'already holds this POT; nothing to push' "$work/a2.log"; then
+   || grep -q '^Pushed ' "$work/a2.log" || ! grep -q 'already holds this POT on this commit; nothing to push' "$work/a2.log"; then
   bad "same POT again: exit $rc, tip moved or a second pull request ($(creates a) creates)"; show a2
 else
   echo "ok   the same POT again: nothing pushed, the open pull request is reported"
@@ -428,17 +459,106 @@ else
   echo "ok   the next run opens the pull request without pushing again"
 fi
 
-# A branch of that name whose last commit is not this workflow's is left alone.
-origin c
-git -C "$work/c.seed" checkout -q -b chore/update-pot
-echo x > "$work/c.seed/notes.txt"; git -C "$work/c.seed" add notes.txt; git -C "$work/c.seed" commit -q -m "someone's work"
-git -C "$work/c.seed" push -q origin chore/update-pot
-tc="$(tip c)"; pot_in c1 "$entry"
+# one_commit <origin> <case>: the branch is one commit on the origin's main,
+# changing only the POT, to that case's file.
+one_commit() {
+  local t; t="$(tip "$1")"
+  [[ -n "$t" && "$(git -C "$work/$1.git" rev-list --parents -n 1 "$t")" == "$t $(< "$work/$1.sha")" ]] \
+    && [[ "$(git -C "$work/$1.git" diff --name-only "$t^" "$t")" == languages/wp-pot.pot ]] \
+    && git -C "$work/$1.git" show "$t:languages/wp-pot.pot" | cmp -s - "$work/$2.tmp/wp-pot-in/update.pot"
+}
+# seed_branch <origin> <subject> <file> [<pot file>]: chore/update-pot on the
+# origin, one commit over main with that subject, adding <file> and, when
+# given, the POT.
+seed_branch() {
+  git -C "$work/$1.seed" checkout -q -B chore/update-pot "$(< "$work/$1.sha")"
+  echo x > "$work/$1.seed/$3"; git -C "$work/$1.seed" add -- "$3"
+  if [[ -n "${4:-}" ]]; then cp "$4" "$work/$1.seed/languages/wp-pot.pot"; git -C "$work/$1.seed" add languages/wp-pot.pot; fi
+  git -C "$work/$1.seed" commit -q -m "$2"
+  git -C "$work/$1.seed" push -q -f origin chore/update-pot
+}
+
+# The branch is judged by what it holds, not by its commit message. A tip
+# with the workflow's subject and the same POT, plus one more file, is not
+# the commit this run would make: it is rebuilt.
+origin c; pot_in c1 "$entry"
+seed_branch c "chore(i18n): update languages/wp-pot.pot" .github-extra.yml "$work/c1.tmp/wp-pot-in/update.pot"
+tc="$(tip c)"
 commit c1 c
-if [[ "$rc" != 1 || "$(tip c)" != "$tc" || "$(creates c)" != 0 ]] || ! grep -q '^::error::branch chore/update-pot exists and its last commit is not a POT update' "$work/c1.log"; then
-  bad "someone else's branch: exit $rc; expected 1, the branch untouched and no pull request"; show c1
+if [[ "$rc" != 0 || "$(tip c)" == "$tc" ]] || ! one_commit c c1 || [[ -n "$(git -C "$work/c.git" ls-tree -r --name-only "$(tip c)" | grep -F .github-extra.yml)" ]]; then
+  bad "a tip with the workflow's subject and an extra file: exit $rc; expected the branch rebuilt as one POT commit"; show c1
 else
-  echo "ok   a branch that is not the workflow's is not replaced"
+  echo "ok   a tip with the workflow's subject and an extra file is rebuilt, not trusted"
+fi
+
+# The base moved: the branch holds this POT on the old commit. Rebuilt on
+# the run's commit.
+git -C "$work/c.seed" checkout -q -B main "$(< "$work/c.sha")"
+echo y > "$work/c.seed/more.txt"; git -C "$work/c.seed" add more.txt; git -C "$work/c.seed" commit -q -m "more"
+git -C "$work/c.seed" push -q origin main; git -C "$work/c.seed" rev-parse HEAD > "$work/c.sha"
+tc="$(tip c)"; pot_in c2 "$entry"
+commit c2 c
+if [[ "$rc" != 0 || "$(tip c)" == "$tc" ]] || ! one_commit c c2 || [[ "$(creates c)" != 1 ]]; then
+  bad "the base moved: exit $rc; expected the branch rebuilt on the new commit and one pull request"; show c2
+else
+  echo "ok   the same POT on an older base commit is rebuilt on the run's commit"
+fi
+
+# A branch someone else filled, with another subject: rebuilt as well.
+origin f; pot_in f1 "$entry"
+seed_branch f "someone's work" notes.txt
+commit f1 f
+if [[ "$rc" != 0 ]] || ! one_commit f f1; then
+  bad "a branch with other commits: exit $rc; expected it rebuilt as one POT commit"; show f1
+else
+  echo "ok   a branch holding anything else is rebuilt from the run's commit"
+fi
+
+# The same tree reached in two commits is not the one commit either.
+origin k; pot_in k1 "$entry"
+seed_branch k "chore(i18n): update languages/wp-pot.pot" notes.txt
+git -C "$work/k.seed" rm -q notes.txt; cp "$work/k1.tmp/wp-pot-in/update.pot" "$work/k.seed/languages/wp-pot.pot"
+git -C "$work/k.seed" add languages/wp-pot.pot; git -C "$work/k.seed" commit -q -m "chore(i18n): update languages/wp-pot.pot"
+git -C "$work/k.seed" push -q origin chore/update-pot
+tk="$(tip k)"
+commit k1 k
+if [[ "$rc" != 0 || "$(tip k)" == "$tk" ]] || ! one_commit k k1; then
+  bad "the same tree in two commits: exit $rc; expected the branch rebuilt as one commit"; show k1
+else
+  echo "ok   the same tree in two commits is rebuilt as one"
+fi
+
+# A fork's pull request from a branch of the same name is not this
+# workflow's: its own is still opened, and reported.
+origin g; pot_in g1 "$entry"
+echo '[{"url":"https://github.com/o/r/pull/66","baseRefName":"main","isCrossRepository":true}]' > "$work/g.gh.state"
+commit g1 g
+if [[ "$rc" != 0 || "$(creates g)" != 1 || "$(out g1 pull_request)" != https://github.com/o/r/pull/7 ]] || ! one_commit g g1 \
+   || ! grep -q -- '--json url,baseRefName,isCrossRepository' "$work/g.gh.log"; then
+  bad "a fork's pull request from the same branch name: exit $rc, $(creates g) creates, pull_request '$(out g1 pull_request)'; expected this run's own pull request"; show g1
+else
+  echo "ok   a fork's pull request from the same branch name is not taken for this workflow's"
+fi
+
+# The branch has an open pull request into another base: not replaced.
+origin h; pot_in h1 "$entry"
+seed_branch h "chore(i18n): update languages/wp-pot.pot" notes.txt
+echo '[{"url":"https://github.com/o/r/pull/50","baseRefName":"release/1.0","isCrossRepository":false}]' > "$work/h.gh.state"
+th="$(tip h)"
+commit h1 h
+if [[ "$rc" != 1 || "$(tip h)" != "$th" || "$(creates h)" != 0 ]] || ! grep -q '^::error::chore/update-pot has an open pull request into another base (https://github.com/o/r/pull/50)' "$work/h1.log"; then
+  bad "an open pull request into another base: exit $rc; expected 1, the branch untouched and no pull request"; show h1
+else
+  echo "ok   a branch with an open pull request into another base is not replaced"
+fi
+# The same from a fork does not block: it is another repository's branch.
+echo '[{"url":"https://github.com/o/r/pull/51","baseRefName":"release/1.0","isCrossRepository":true}]' > "$work/h.gh.state"
+pot_in h2 "$entry"
+commit h2 h
+if [[ "$rc" != 0 || "$(creates h)" != 1 ]] || ! one_commit h h2; then
+  bad "a fork's pull request into another base: exit $rc; expected the branch rebuilt and a pull request"; show h2
+else
+  echo "ok   a fork's pull request into another base does not block"
 fi
 
 # A symlink on the POT's path: nothing is written through it, nothing pushed.
