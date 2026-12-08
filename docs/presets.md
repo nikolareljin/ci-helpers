@@ -435,9 +435,9 @@ jobs:
 
 Workflows: `.github/workflows/wp-phpunit.yml`,
 `.github/workflows/wp-plugin-check.yml`, `.github/workflows/wp-build.yml`,
-`.github/workflows/wp-dist-guard.yml`
+`.github/workflows/wp-dist-guard.yml`, `.github/workflows/wp-release-gate.yml`
 
-Four workflows cover a WordPress plugin. Use any of them alone.
+Five workflows cover a WordPress plugin. Use any of them alone.
 
 | Workflow | Runs | script-helpers |
 |---|---|---|
@@ -445,6 +445,7 @@ Four workflows cover a WordPress plugin. Use any of them alone.
 | [`wp-plugin-check.yml`](workflows.md#wp-plugin-checkyml) | WordPress Plugin Check (`wp plugin check`) in a Docker stack, optionally over a WordPress/PHP matrix | [`ci_wp_plugin_check.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_plugin_checksh) |
 | [`wp-build.yml`](workflows.md#wp-buildyml) | The release zip: production Composer dependencies, built assets, `.distignore` applied | [`ci_wp_build.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_buildsh) |
 | [`wp-dist-guard.yml`](workflows.md#wp-dist-guardyml) | `wp-build.yml` with `verify_dist` on: the zip is checked, then uploaded with its manifest | [`ci_wp_verify_dist.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_verify_distsh) |
+| [`wp-release-gate.yml`](workflows.md#wp-release-gateyml) | On a `release/X.Y.Z` pull request or a version tag: `Version:`, `Stable tag:`, the version constant, `package.json`, `composer.json` and the changelog entries all name that version | [`ci_wp_release_gate.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_release_gatesh) |
 
 Each one runs the script-helpers script, so the same command runs on a laptop.
 [`php-scan.yml`](workflows.md#php-scanyml) also detects WordPress and adds a
@@ -467,6 +468,9 @@ What the plugin needs:
   exclude list and prints it.
 - For `wp-dist-guard.yml`, a `readme.txt` whose `Stable tag:` equals the
   plugin file's `Version:`.
+- For `wp-release-gate.yml`, a `CHANGELOG.md` with a `## [X.Y.Z]` heading and
+  a readme with `= X.Y.Z =` under `== Changelog ==` and `== Upgrade Notice ==`,
+  unless those rules are set to `off`.
 
 Services: every database and WordPress container is started by the workflow
 and removed afterwards (with `wp-plugin-check.yml`, unless `cleanup` is

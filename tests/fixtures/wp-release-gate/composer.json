@@ -1,0 +1,6 @@
+{
+  "name": "ci-helpers/wp-release-gate-fixture",
+  "description": "Fixture for the release gate self-test.",
+  "version": "1.2.0",
+  "license": "GPL-2.0-or-later"
+}
