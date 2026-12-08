@@ -2539,6 +2539,66 @@ jobs:
         shell: bash
         run: bash tests/vercel_deploy_real_cli.sh
 
+  # netlify-deploy end to end as far as a run without a Netlify account
+  # goes: a build command on the fixture, the project check, publish_dir
+  # packed without its excludes and its dot names, the artifact handed to
+  # the deploy job, the manifest check, the unpack and the payload and
+  # settings check. dry_run skips the one step that reads the secret; none
+  # is passed.
+  netlify-deploy-dry-run-contacts-nothing:
+    uses: ./.github/workflows/netlify-deploy.yml
+    with:
+      working_directory: tests/fixtures/netlify-deploy
+      build_command: |
+        echo 9 > site/BUILD
+        grep -qx 9 site/BUILD
+      publish_dir: site
+      payload_excludes: "drafts"
+      site_id: 01234567-89ab-cdef-0123-456789abcdef
+      dry_run: true
+
+  # What the leg above reported. A run that packed nothing would be green
+  # too.
+  netlify-deploy-reports-the-dry-run:
+    needs: netlify-deploy-dry-run-contacts-nothing
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: The payload was packed, nothing deployed
+        shell: bash
+        env:
+          FILES: ${{ needs.netlify-deploy-dry-run-contacts-nothing.outputs.files }}
+          DEPLOYED: ${{ needs.netlify-deploy-dry-run-contacts-nothing.outputs.deployed }}
+          DEPLOY_URL: ${{ needs.netlify-deploy-dry-run-contacts-nothing.outputs.url }}
+          DEPLOY_ID: ${{ needs.netlify-deploy-dry-run-contacts-nothing.outputs.deploy_id }}
+        run: |
+          set -euo pipefail
+          # index.html, _redirects, _headers, assets/app.css,
+          # .well-known/security.txt, latest.html (a symlink, packed as a
+          # file) and the BUILD the build command wrote. Not drafts/note.txt
+          # (excluded) and not .buildinfo (a dot name).
+          if [[ "$FILES" != "7" || "$DEPLOYED" != "false" || -n "$DEPLOY_URL" || -n "$DEPLOY_ID" ]]; then
+            echo "::error::outputs: files '${FILES}', deployed '${DEPLOYED}', url '${DEPLOY_URL}', deploy_id '${DEPLOY_ID}'; expected 7, false, no url and no deploy_id"
+            exit 1
+          fi
+          echo "the fixture was built, packed as ${FILES} files and checked; nothing was sent"
+
+  # The failing direction and the step with the secret, which `uses:` cannot
+  # express and a self-test cannot run against Netlify: the workflow's own
+  # steps, scripts/netlify_deploy.sh, scripts/netlify_site_check.py and
+  # scripts/netlify_api.py against a stand-in for the Netlify API on
+  # 127.0.0.1.
+  netlify-deploy-verdicts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: The wiring, the project, the payload, the refusals and a deploy to a stand-in API
+        shell: bash
+        run: bash tests/netlify_deploy_verdicts.sh
+
   # docker-multiarch's build path, without a registry: the binfmt image
   # pinned in toolchain-pins.env, a docker-container builder on the pinned
   # BuildKit, and docker_build.sh for linux/amd64 and linux/arm64 with the
@@ -2920,6 +2980,9 @@ jobs:
       - vercel-deploy-reports-the-dry-run
       - vercel-deploy-verdicts
       - vercel-deploy-real-cli-against-a-stand-in-api
+      - netlify-deploy-dry-run-contacts-nothing
+      - netlify-deploy-reports-the-dry-run
+      - netlify-deploy-verdicts
       - artifact-parts-hand-off-on-windows
       - windows-sign-pfx-signs-a-real-exe
     if: ${{ always() }}

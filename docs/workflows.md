@@ -655,6 +655,185 @@ jobs:
 A pull request can call the same job with `dry_run: true` and no secret: it
 builds, packs, installs the CLI and checks, and sends nothing.
 
+## netlify-deploy.yml
+
+Workflow: `.github/workflows/netlify-deploy.yml`
+
+Purpose: Deploy a directory of built files to a
+[Netlify](https://www.netlify.com) site through the Netlify API. The runner
+builds the site with no token, and the deploy sends its files by digest.
+Netlify builds nothing, so the caller's code runs neither on Netlify's
+builder nor on the runner with the token.
+
+The site must exist on Netlify.
+
+Two jobs:
+
+| Job | Holds | Does |
+|---|---|---|
+| `build` | `contents: read`, no secret | Checks out the caller, sets up the named toolchains, runs `build_command`, checks the project, packs `publish_dir` without `payload_excludes` as one tarball with a sha256 manifest |
+| `deploy` | `contents: read`, the token in one step | Checks out nothing of the caller's. Checks the tarball against the manifest, unpacks it with `scripts/safe_untar.py`, checks the settings and the payload, then runs `scripts/netlify_deploy.sh` |
+
+Inputs:
+
+- `runner` (string, default `ubuntu-latest`) - the `build` job. It needs `rsync`, `tar` and `python3`, 3.11 or later when the project has a `netlify.toml`; a missing one fails with its name
+- `deploy_runner` (string, default `ubuntu-latest`) - the `deploy` job, which holds the token. Linux or macOS with a `/usr/bin/python3` that is 3.8 or later
+- `working_directory` (string, default `"."`) - the project directory: `build_command` runs here and a `netlify.toml` is looked for here
+- `publish_dir` (string, required) - the directory that is deployed, relative to `working_directory`: the built site (`dist`, `build`, `public`, `_site`)
+- `fetch_depth` (number, default `1`), `submodules` (string, default `"false"`)
+- `node_version`, `python_version`, `go_version` (string, default `""`) - toolchains for the build; empty sets none up. `go_version: go.mod` reads `<working_directory>/go.mod`
+- `build_command` (string, default `""`) - runs in `working_directory` and leaves the site in `publish_dir`. Empty deploys `publish_dir` as it is in the checkout
+- `site_id` (string, required) - the site's ID (Project ID) from its settings on Netlify: lowercase hex in five groups. A site name is not taken
+- `production` (boolean, default `true`) - `true` publishes the deploy as the site; `false` makes a draft deploy with a URL of its own
+- `payload_excludes` (string, default `""`) - comma-separated rsync exclude patterns, relative to `publish_dir`; a match is not packed
+- `dry_run` (boolean, default `false`) - build, pack and check; the step with the secret is skipped and Netlify is not contacted
+- `environment` (string, default `""`) - a GitHub Environment for the `deploy` job; not used by a dry run
+- `concurrency_key` (string, default `""`) - deploys of one `site_id` run one at a time and are never cancelled; a key replaces the site in the group name
+- `timeout_minutes` (number, default `30`) - applied to each job
+
+Secret, needed only by a run that deploys. Pass it by name, never with
+`secrets: inherit`:
+
+- `netlify_auth_token` - a personal access token that may deploy the site. An empty value fails the job before Netlify is contacted
+
+Outputs: `deployed` (`true` when this run sent a deploy and Netlify reported
+it ready), `files` (the number of files in the payload), `url` (the site URL
+for a production deploy, the deploy's own URL for a draft; empty when
+nothing was deployed), `deploy_id` (the ID of the deploy; empty when nothing
+was deployed).
+
+`site_id` is an identifier, not a credential. A reusable workflow cannot
+read `secrets` in `with:`, so keep it in a repository or Environment
+variable (`vars`).
+
+### No Netlify CLI
+
+`netlify-cli` is an npm package with 95 direct dependencies, a postinstall
+script and no lockfile of its own: one version of it installs a different
+tree on a different day, so it cannot be pinned by a digest. Its `deploy`
+command, run against a stand-in for the API with a token in its environment
+(version 27.23.1), does each of these on the runner:
+
+| `netlify deploy` | With the token |
+|---|---|
+| Runs `build.command` of `netlify.toml` | In the command's environment |
+| Loads and runs every `[[plugins]]` package | In the plugin's environment |
+| Bundles the functions directory, and edge functions with a Deno it downloads | In the bundler's environment |
+| Asks the API for the account, the site and their environment variables before it deploys | Sent in each request |
+
+The `deploy` job runs none of it. `scripts/netlify_api.py` speaks the
+[file digest API](https://docs.netlify.com/api-and-cli-guides/api-guides/get-started-with-api/#deploy-with-the-api)
+with the Python standard library:
+
+1. `POST /api/v1/sites/{site_id}/deploys` with the sha1 of every file.
+2. It reads the deploy until Netlify lists the digests it does not hold.
+3. `PUT /api/v1/deploys/{deploy_id}/files/{path}` for each of those files.
+4. It reads the deploy until its state is `ready`. A state of `error` fails
+   the job with Netlify's message.
+
+It reads the files of the payload and nothing else on the runner, starts no
+other program, and follows no redirect: the token goes to `api.netlify.com`
+only, and no input or variable changes that address. A deploy that fails
+after it was created is cancelled.
+
+An upload or a read that is answered 5xx is tried four times. A 429 is
+waited out, up to six times for one request: the Netlify API allows 500
+requests a minute, and 3 deploys a minute and 100 a day, so the client
+keeps to 400 requests a minute. Files are uploaded one at a time.
+
+### What is deployed
+
+The files of `publish_dir`, among them a
+[`_redirects`](https://docs.netlify.com/manage/routing/redirects/overview/) and a
+[`_headers`](https://docs.netlify.com/manage/routing/headers/) file. A symlink is
+deployed as the file or directory it points at.
+
+Never packed: a name that starts with a dot, at any depth, except
+`.well-known` (so `.git`, `.env` and `.netlify` are not published), and
+`__MACOSX`.
+
+`netlify.toml` is not sent and its settings do not apply to the deploy. The
+`build` job refuses a project that depends on something this deploy cannot
+carry, so a site does not go live without it:
+
+| Refused in `build` | Why |
+|---|---|
+| `[[redirects]]` or `[[headers]]` in `netlify.toml` | They would not apply. Move them to `_redirects` and `_headers` in `publish_dir` |
+| `[[plugins]]` in `netlify.toml` | A build plugin runs in a Netlify build only |
+| `[[edge_functions]]` in `netlify.toml`, or files in `netlify/edge-functions` (or `build.edge_functions`) | Edge functions are not deployed |
+| Files in `netlify/functions` (or `functions.directory`, `build.functions`) | Functions are not deployed |
+| A `netlify.toml` that is not valid TOML | It cannot be checked |
+
+A `netlify.toml` with `[build]` settings only passes.
+
+### What the deploy refuses
+
+| Refused | Why |
+|---|---|
+| A `netlify.toml` at the top of `publish_dir` | Netlify reads a file of that name in a deploy as its configuration. Leave it out with `payload_excludes` |
+| A file name with `#` or `?` | Netlify refuses the deploy |
+| A symlink that is absolute, holds `..` or points at something that is not packed; a device, a fifo, a socket; a file name with a control character or a backslash | Leave it out with `payload_excludes` |
+| An empty `publish_dir` | Nothing is deployed from it |
+| A `site_id` that is not a site ID | It names the site in the API path |
+| A symlink or a dot name in the payload the `deploy` job unpacks | The pack step leaves none, so the tarball was not made by it |
+| A payload over 8 GiB or 500000 entries | The limits of `scripts/safe_untar.py` |
+
+A refused payload fails the `build` job where it was made, and the `deploy`
+job in a dry run too, in the step before the one that reads the secret.
+
+### The token
+
+Netlify has no GitHub OIDC login, so the deploy needs a stored token. Create
+a personal access token under User settings, Applications, with an expiry.
+Store it as a secret of a GitHub Environment limited to the branch that
+deploys, and name that Environment in `environment`. The token reaches one
+process, `scripts/netlify_api.py`, as `NETLIFY_AUTH_TOKEN` in its
+environment: it is never a command-line argument, never printed, and never
+written to a file. That process starts from an emptied environment with a
+`PATH` that holds no program and a private `HOME` that is removed when the
+step ends.
+
+Example (build and deploy on a push to `main`):
+
+```yaml
+name: Deploy
+on:
+  push:
+    branches: [ main ]
+
+jobs:
+  deploy:
+    uses: nikolareljin/ci-helpers/.github/workflows/netlify-deploy.yml@production
+    with:
+      node_version: "22"
+      build_command: npm ci && npm run build
+      publish_dir: dist
+      site_id: ${{ vars.NETLIFY_SITE_ID }}
+      environment: production
+    secrets:
+      netlify_auth_token: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+```
+
+Example (a draft deploy of a site in a subdirectory):
+
+```yaml
+jobs:
+  preview:
+    uses: nikolareljin/ci-helpers/.github/workflows/netlify-deploy.yml@production
+    with:
+      working_directory: apps/docs
+      python_version: "3.12"
+      build_command: pip install -r requirements.txt && mkdocs build
+      publish_dir: site
+      production: false
+      site_id: ${{ vars.NETLIFY_SITE_ID }}
+    secrets:
+      netlify_auth_token: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+```
+
+A pull request can call the same job with `dry_run: true` and no secret: it
+builds, packs and checks, and sends nothing.
+
 ## Release Build Overview
 
 Workflow: `.github/workflows/release-build.yml`
