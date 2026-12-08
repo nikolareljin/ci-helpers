@@ -336,6 +336,56 @@ jobs:
           GITLEAKS_BIN: ${{ steps.gitleaks.outputs.gl_bin }}
         run: bash tests/wp_dist_guard_verdicts.sh
 
+  # wp-release-gate end to end on a plugin whose version sources all say
+  # 1.2.0: the script-helpers checkout, every rule at error, the constant as a
+  # fifth source. `ref` is passed because this repository's own events are
+  # never a release of the fixture; a tag form, so the prefix and the leading
+  # v are stripped on the way.
+  wp-release-gate-passes-a-consistent-plugin:
+    uses: ./.github/workflows/wp-release-gate.yml
+    with:
+      working_directory: tests/fixtures/wp-release-gate
+      ref: refs/tags/v1.2.0
+      version_constant: WP_RELEASE_GATE_FIXTURE_VERSION
+
+  # What the leg above reported. A gate that skipped would be green too.
+  wp-release-gate-reports-what-it-checked:
+    needs: wp-release-gate-passes-a-consistent-plugin
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: The rules ran, for 1.2.0
+        shell: bash
+        env:
+          CHECKED: ${{ needs.wp-release-gate-passes-a-consistent-plugin.outputs.checked }}
+          VERSION: ${{ needs.wp-release-gate-passes-a-consistent-plugin.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "$CHECKED" != "true" || "$VERSION" != "1.2.0" ]]; then
+            echo "::error::outputs: checked '${CHECKED}', version '${VERSION}'; expected true and 1.2.0"
+            exit 1
+          fi
+          echo "the gate checked the fixture as 1.2.0"
+
+  # The failing direction, which `uses:` cannot express: the workflow's own
+  # step with the vendored script, on the fixture with one version source or
+  # one changelog entry wrong at a time. Each must exit 1, fail that rule
+  # alone and name the file and both values. Also the refs that are skipped,
+  # the inputs that are refused, and the bump script the gate reads through.
+  wp-release-gate-real-verdicts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: A consistent plugin passes, a mismatch fails by rule
+        shell: bash
+        run: bash tests/wp_release_gate_verdicts.sh
+      - name: wp_version_bump.sh round-trips the fixture
+        shell: bash
+        run: bash tests/wp_version_bump_roundtrip_test.sh
+
   # The Laravel preset, driven end to end. The fixture's artisan asserts that
   # .env was created, that APP_KEY was generated, and that the row `migrate`
   # wrote is visible from the separate process that runs the tests -- so a green
@@ -1236,6 +1286,9 @@ jobs:
       - wp-dist-guard-passes-a-clean-plugin
       - wp-dist-guard-uploads-zip-and-manifest
       - wp-dist-guard-real-verdicts
+      - wp-release-gate-passes-a-consistent-plugin
+      - wp-release-gate-reports-what-it-checked
+      - wp-release-gate-real-verdicts
       - laravel-runs-against-a-real-database
       - laravel-works-with-no-database-service
       - django-runs-against-a-real-database
