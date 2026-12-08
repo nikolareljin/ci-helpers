@@ -443,7 +443,7 @@ Seven workflows cover a WordPress plugin. Use any of them alone.
 | Workflow | Runs | script-helpers |
 |---|---|---|
 | [`wp-phpunit.yml`](workflows.md#wp-phpunityml) | The plugin's PHPUnit tests against the WordPress test library and a MySQL container | [`ci_wp_phpunit.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_phpunitsh) |
-| [`wp-plugin-check.yml`](workflows.md#wp-plugin-checkyml) | WordPress Plugin Check (`wp plugin check`) in a Docker stack, optionally over a WordPress/PHP matrix; with `meta_check_script: default`, also the header, readme and license rules Plugin Check does not cover | [`ci_wp_plugin_check.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_plugin_checksh), [`ci_wp_plugin_meta_check.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_plugin_meta_checksh) |
+| [`wp-plugin-check.yml`](workflows.md#wp-plugin-checkyml) | WordPress Plugin Check (`wp plugin check`) in a Docker stack, optionally over a WordPress/PHP matrix; with `meta_check_script: default`, also the header, readme and license rules Plugin Check does not cover; with `check_block_asset_deps`, also that every block's scripts and styles are registered with their dependencies on each WordPress version | [`ci_wp_plugin_check.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_plugin_checksh), [`ci_wp_plugin_meta_check.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_plugin_meta_checksh), [`ci_wp_block_asset_deps.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_block_asset_depssh) |
 | [`wp-build.yml`](workflows.md#wp-buildyml) | The release zip: production Composer dependencies, built assets, `.distignore` applied | [`ci_wp_build.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_buildsh) |
 | [`wp-dist-guard.yml`](workflows.md#wp-dist-guardyml) | `wp-build.yml` with `verify_dist` on: the zip is checked, then uploaded with its manifest | [`ci_wp_verify_dist.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_verify_distsh) |
 | [`wp-release-gate.yml`](workflows.md#wp-release-gateyml) | On a `release/X.Y.Z` pull request or a version tag: `Version:`, `Stable tag:`, the version constant, `package.json`, `composer.json` and the changelog entries all name that version | [`ci_wp_release_gate.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_release_gatesh) |
@@ -470,6 +470,9 @@ What the plugin needs:
 - For `meta_check_script: default`, a `readme.txt` with Description,
   Installation and Changelog sections, and a header that agrees with it. See
   the [rules](workflows.md#default-meta-check).
+- For `check_block_asset_deps`, the built block assets committed under
+  `plugin_src`, and the lowest supported WordPress in `versions`. See
+  [block asset dependencies](workflows.md#block-asset-dependencies).
 - Optionally a `.distignore`. Without one, `wp-build.yml` applies a default
   exclude list and prints it.
 - For `wp-dist-guard.yml`, a `readme.txt` whose `Stable tag:` equals the
