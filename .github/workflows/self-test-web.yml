@@ -535,6 +535,38 @@ jobs:
           WP_POT_REQUIRE_DOCKER: "1"
         run: bash tests/wp_pot_verdicts.sh
 
+  # wp-smoke end to end on a plugin that meets every rule, on both legs: the
+  # script-helpers checkout, the four images by digest, a REST namespace, an
+  # option prefix and the plugin's own assertion script. That script fails
+  # unless the WordPress it finds in the stack is the version in the image
+  # tag of its leg, so a floor leg that ran the latest image is red.
+  wp-smoke-passes-a-clean-plugin:
+    uses: ./.github/workflows/wp-smoke.yml
+    with:
+      working_directory: tests/fixtures/wp-smoke-clean
+      rest_namespaces: smoke-fixture/v1
+      option_prefixes: smoke_fixture_
+      assert_script: bin/smoke-assert.sh
+
+  # The failing direction, which `uses:` cannot express: the workflow's own
+  # step with the vendored script and the pinned images. A plugin that raises
+  # a PHP notice must fail smoke.php-notices with the debug.log line; a REST
+  # namespace that is not there, an option left after uninstall and a failed
+  # assertion each fail their rule; at level warn none of them blocks. Also
+  # the inputs that are refused and what each leg hands the script.
+  wp-smoke-real-verdicts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: A clean plugin passes, a notice fails smoke.php-notices with the log line
+        shell: bash
+        env:
+          WP_SMOKE_REQUIRE_DOCKER: "1"
+        run: bash tests/wp_smoke_verdicts.sh
+
   # The Laravel preset, driven end to end. The fixture's artisan asserts that
   # .env was created, that APP_KEY was generated, and that the row `migrate`
   # wrote is visible from the separate process that runs the tests -- so a green
@@ -1445,6 +1477,8 @@ jobs:
       - wp-pot-uploads-a-changed-pot
       - wp-pot-uploads-the-generated-pot
       - wp-pot-real-verdicts
+      - wp-smoke-passes-a-clean-plugin
+      - wp-smoke-real-verdicts
       - laravel-runs-against-a-real-database
       - laravel-works-with-no-database-service
       - django-runs-against-a-real-database

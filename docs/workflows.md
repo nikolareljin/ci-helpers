@@ -3036,6 +3036,105 @@ jobs:
       GH_PAT: ${{ secrets.POT_PR_TOKEN }}
 ```
 
+## wp-smoke.yml
+
+Workflow: `.github/workflows/wp-smoke.yml`
+
+Purpose: Smoke-test a WordPress plugin in a throwaway Docker stack, on the oldest WordPress it supports and on the latest.
+
+The job is a matrix of two legs, `floor` (`wp_floor_image`) and `latest`
+(`wp_latest_image`), and both always report. Each leg starts a compose stack
+(database, WordPress, WP-CLI), installs WordPress with pretty permalinks,
+activates the plugin, loads its pages, uninstalls it, converts the site to
+multisite and activates the plugin on the network. The rules are
+script-helpers'
+[`ci_wp_smoke.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_smokesh);
+`scripts/ci_wp_smoke.sh --dir . --wp-image <image>` runs them locally. The
+script writes the compose file, so the plugin repository carries none. It
+publishes no port, mounts the plugin directory read-only and removes the
+containers and volumes when it ends.
+
+Each rule has an id and a level (`error`, `warn`, `off`), set per run with
+`rule_levels` or in `.wp-guards.yml` in the working directory. A rule set under
+`rules:` in that file wins over `rule_levels`; `level` wins over the file's
+`level:`. Every rule runs, also after another failed, and the run ends with a
+table of rule, level and result. At `warn` a rule reports and the run passes:
+
+| Rule | Default | Fails on |
+|---|---|---|
+| `smoke.activate` | `error` | `wp plugin activate` fails, or the plugin is not active after it |
+| `smoke.pages` | `error` | the front page, `wp-admin/` or an admin page the plugin registers answers anything but 200 |
+| `smoke.php-notices` | `error` | `debug.log` holds a PHP fatal error, warning or notice, or a database error, between activation and uninstall |
+| `smoke.php-deprecated` | `warn` | `debug.log` holds a PHP deprecation message |
+| `smoke.rest` | `error` | a namespace in `rest_namespaces` does not answer 200 at `/wp-json/<namespace>` |
+| `smoke.assert` | `error` | `assert_script` exits non-zero |
+| `smoke.uninstall` | `error` | `wp plugin uninstall` fails, or an option or transient with a prefix in `option_prefixes` is left |
+| `smoke.multisite` | `error` | on multisite: network activation fails, a page (`wp-admin/network/` included) answers anything but 200, or `debug.log` holds a PHP error |
+
+A `debug.log` failure is reported with the line:
+`debug.log: PHP Notice:  Undefined variable $x in /var/www/html/wp-content/plugins/my-plugin/my-plugin.php on line 30`,
+followed by that part of the log. A line that WordPress writes without the
+plugin is not counted: the same pages are loaded once before activation.
+With `smoke.multisite=off` the multisite part does not run; with
+`smoke.uninstall=off` the plugin is only deactivated. A stack that does not
+start, or a WordPress that does not install within `wait_seconds`, fails the
+run at every level. A `wp_floor_image` older than the plugin's
+`Requires at least` fails `smoke.activate`: WordPress refuses the activation.
+
+`assert_script` is the plugin's own assertion script. It runs on the runner
+while the plugin is active, with these variables:
+
+| Variable | Value |
+|---|---|
+| `WP_SMOKE_WP` | `wp` in the stack: `"$WP_SMOKE_WP" option get blogname` |
+| `WP_SMOKE_CURL` | `curl` in the WordPress container |
+| `WP_SMOKE_URL` | the site URL for `WP_SMOKE_CURL` (`http://localhost`) |
+| `WP_SMOKE_COOKIES` | a cookie file in that container, logged in as the administrator: `"$WP_SMOKE_CURL" -b "$WP_SMOKE_COOKIES" ...` |
+| `WP_SMOKE_SLUG` | the plugin slug |
+| `WP_SMOKE_PROJECT`, `WP_SMOKE_COMPOSE_FILE` | the compose project and file of the stack |
+| `SMOKE_LEG` | `floor` or `latest` |
+| `SMOKE_WP_IMAGE` | the WordPress image of this leg |
+
+The plugin's PHP runs in the containers, and `assert_script` on the runner, as
+any step of the calling repository would. The job holds `contents: read` and no
+secret. The image inputs, `slug`, `rest_namespaces`, `option_prefixes`,
+`assert_script`, `wait_seconds` and `level` take a value: one that starts with
+`-` fails the run, and so does an empty image input.
+
+Inputs:
+- `runner` (string, default `ubuntu-latest`) - a Linux runner with Docker and Docker Compose
+- `working_directory` (string, default `.`) - the plugin directory; `.wp-guards.yml` is read from it
+- `concurrency_key` (string, default `""`) - empty keys the group on the working directory
+- `submodules` (string, default `false`)
+- `slug` (string, default `""`) - the directory name under `wp-content/plugins`, which `wp plugin activate` takes; empty: the name of the plugin directory
+- `wp_floor_image` (string, default `wordpress:6.5.5-php8.3-apache@sha256:a9ea04325159fcf4a724c7fdd2d2db5454befb2f99fa59934838a46dbe348398`) - the WordPress image of the `floor` leg: the plugin's `Requires at least`, an apache variant of the official image
+- `wp_latest_image` (string, default `wordpress:7.1.3-php8.4-apache@sha256:15140904b9d401b9de03d46792d2707ccbaa6408ddde538d7f6c09308030985f`) - the WordPress image of the `latest` leg
+- `db_image` (string, default `mariadb:10.11@sha256:aed943ea1f5904cc600bc1459fb25fe09b1a4cf76b6c1ef9a65af57a8b9f1738`) - MariaDB or MySQL
+- `cli_image` (string, default `wordpress:cli-2.12-php8.3@sha256:fc50189ac8d3256891d0d964f8d80cf62189eb6262f53c7fd8bfc40debd71029`) - WP-CLI
+- `rest_namespaces` (string, default `""`) - comma- or newline-separated REST namespaces, e.g. `my-plugin/v1`; empty: `smoke.rest` does not run
+- `option_prefixes` (string, default `""`) - comma- or newline-separated option name prefixes, e.g. `my_plugin_`; empty: what uninstall leaves is not checked
+- `assert_script` (string, default `""`) - the plugin's assertion script, relative to `working_directory`; empty: `smoke.assert` does not run
+- `wait_seconds` (number, default `180`) - longest wait for the stack to install WordPress
+- `level` (string, default `""`) - `error`, `warn` or `off` for every rule not set in `rule_levels`; empty keeps each rule's default
+- `rule_levels` (string, default `""`) - `id=level,id=level`, e.g. `smoke.multisite=off,smoke.php-deprecated=error`
+- `timeout_minutes` (number, default `20`) - per leg
+
+Example:
+
+```yaml
+on:
+  pull_request:
+jobs:
+  smoke:
+    uses: nikolareljin/ci-helpers/.github/workflows/wp-smoke.yml@production
+    with:
+      # docker buildx imagetools inspect wordpress:6.3.2-php8.0-apache
+      wp_floor_image: wordpress:6.3.2-php8.0-apache@sha256:4489b1be8e185b7c98c6b32afc6a903673c077b433377e3e38400eadf37028d4
+      rest_namespaces: my-plugin/v1
+      option_prefixes: my_plugin_
+      assert_script: test/smoke-assert.sh
+```
+
 ## tauri-scan.yml
 
 Workflow: `.github/workflows/tauri-scan.yml`
