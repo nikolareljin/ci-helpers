@@ -30,6 +30,7 @@ strict = [
     ".github/workflows/wp-pot.yml",
     ".github/workflows/wp-smoke.yml",
     ".github/workflows/wp-org-deploy.yml",
+    ".github/workflows/ssh-deploy.yml",
     ".github/workflows/fly-deploy.yml",
     ".github/workflows/wp-release-zip.yml",
 ]

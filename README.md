@@ -1,4 +1,4 @@
-![ci-helpers - shared GitHub Actions workflows for CI/CD. 88 reusable workflows, 28 stack presets, 14 actions.](docs/assets/hero.svg)
+![ci-helpers - shared GitHub Actions workflows for CI/CD. 89 reusable workflows, 28 stack presets, 14 actions.](docs/assets/hero.svg)
 
 [![Latest Release](https://img.shields.io/github/v/release/nikolareljin/ci-helpers?style=flat-square&logo=github&color=2ea44f&label=release)](https://github.com/nikolareljin/ci-helpers/releases/latest)
 [![License](https://img.shields.io/github/license/nikolareljin/ci-helpers?style=flat-square)](LICENSE)
@@ -135,6 +135,7 @@ jobs:
 - `.github/workflows/go-release.yml`: reusable Go multi-target release workflow
 - `.github/workflows/fpc-release.yml`: reusable Free Pascal (FPC) multi-platform release workflow (Linux/macOS/Windows)
 - `.github/workflows/go-deploy.yml`: reusable Go binary build + SSH/rsync deploy workflow
+- `.github/workflows/ssh-deploy.yml`: build, then rsync a directory to any Linux host over SSH with a pinned host key (`dry_run`, `sync_delete`, `post_deploy_command`)
 - `.github/workflows/ppa-deb.yml`: reusable Debian source build + Launchpad PPA publish workflow
 - `.github/workflows/deb-build.yml`: reusable Debian package build workflow (artifacts only)
 - `.github/workflows/rpm-build.yml`: reusable RPM build workflow (artifacts, plus release outputs for `release-upload.yml`)

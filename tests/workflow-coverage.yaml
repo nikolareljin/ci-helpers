@@ -192,6 +192,23 @@ notes:
     stand-in `gh`. What no test here reaches is the real `gh pr create`, the
     push with the job token, and the commit under the outbound guard's hooks
     on a runner.
+  ssh-deploy.yml: >-
+    Driven as a dry run on `tests/fixtures/ssh-deploy`: `php_version`, a
+    build command that needs that PHP, the
+    payload packed without its excludes, the artifact handed to the `deploy`
+    job, the manifest check, the unpack and the settings check, with the
+    outputs asserted (3 files, nothing deployed). The step that reads the
+    secrets is skipped there. `tests/ssh_deploy_verdicts.sh` runs that step as
+    written, and `scripts/ssh_deploy.sh`, against an `sshd` on 127.0.0.1 with
+    a host key and a login key made for the run: the files, modes and links
+    arrive, a host key that is not the pinned one sends nothing, and the key
+    is in no log, output, argument or file afterwards. What no test here
+    reaches is a host on another machine: a real network path, a login shell
+    that is not POSIX, an rsync older than 3 on either side, the
+    `environment` input with a real GitHub Environment, GitHub's masking of
+    the four secrets in a real run, a `deploy_runner` that is not Ubuntu, and
+    the `node_version`, `python_version`, `go_version` and `submodules`
+    inputs.
   wp-org-deploy.yml: >-
     Driven as a dry run on a fixture whose slug has no WordPress.org
     repository: the build with the payload check, the artifact handed to the

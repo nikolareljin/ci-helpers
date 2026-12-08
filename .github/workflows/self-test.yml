@@ -2714,6 +2714,75 @@ jobs:
           [[ -n "$BUILDX_NAME" ]] && bash scripts/setup_buildx.sh --remove
           docker rm -f self-test-registry > /dev/null 2>&1 || true
 
+  # ssh-deploy end to end as far as a run without a host goes: PHP set up
+  # from the library copy, the build command run with it, the payload packed
+  # without its excludes, the artifact handed to the deploy job, the manifest
+  # check, the unpack and the settings check. dry_run skips the one step
+  # that reads the secrets; none are passed.
+  ssh-deploy-dry-run-sends-nothing:
+    uses: ./.github/workflows/ssh-deploy.yml
+    with:
+      working_directory: tests/fixtures/ssh-deploy
+      php_version: "8.3"
+      build_command: |
+        php -r 'file_put_contents("site/BUILD", PHP_MAJOR_VERSION . "\n");'
+        grep -qx 8 site/BUILD
+      source_dir: site
+      sync_excludes: ".git,drafts"
+      remote_path: /srv/ci-helpers-fixture
+      post_deploy_command: |
+        echo "never run in a dry run"
+      dry_run: true
+
+  # What the leg above reported. A run that packed nothing would be green
+  # too.
+  ssh-deploy-reports-the-dry-run:
+    needs: ssh-deploy-dry-run-sends-nothing
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Three files, nothing deployed
+        shell: bash
+        env:
+          FILES: ${{ needs.ssh-deploy-dry-run-sends-nothing.outputs.files }}
+          DEPLOYED: ${{ needs.ssh-deploy-dry-run-sends-nothing.outputs.deployed }}
+        run: |
+          set -euo pipefail
+          # index.html, bin/run.sh and the BUILD file the build command wrote;
+          # drafts/ is excluded and the symlink is not a file.
+          if [[ "$FILES" != "3" || "$DEPLOYED" != "false" ]]; then
+            echo "::error::outputs: files '${FILES}', deployed '${DEPLOYED}'; expected 3 and false"
+            exit 1
+          fi
+          echo "the fixture was built, packed as 3 files and checked; nothing was sent"
+
+  # The failing direction and the step with the secrets, which `uses:`
+  # cannot express and a self-test cannot run against a real host: the
+  # workflow's own steps and scripts/ssh_deploy.sh against an sshd on
+  # 127.0.0.1 that accepts one key made for the run.
+  ssh-deploy-real-verdicts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: Install the OpenSSH server and rsync
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -x /usr/sbin/sshd || ! -x /usr/bin/rsync || ! -x /usr/bin/ssh ]]; then
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends openssh-server openssh-client rsync
+          fi
+          # sshd refuses to start without its privilege separation directory.
+          sudo mkdir -p /run/sshd
+      - name: The payload, the refusals, the pinned host key and a deploy
+        shell: bash
+        env:
+          SSH_DEPLOY_REQUIRE_SSHD: "1"
+        run: bash tests/ssh_deploy_verdicts.sh
+
   # A correct caller passes, with a missing concurrency group made an error.
   # tests/check_caller_workflows_test.sh covers the callers it must refuse.
   workflow-lint-passes-a-correct-caller:
@@ -2733,6 +2802,9 @@ jobs:
       - docker-refuses-what-it-must
       - docker-multiarch-builds-both-platforms
       - docker-multiarch-logs-in-and-pushes-to-a-local-registry
+      - ssh-deploy-dry-run-sends-nothing
+      - ssh-deploy-reports-the-dry-run
+      - ssh-deploy-real-verdicts
       - workflow-coverage-is-declared
       - docs-cover-the-tree
       - engine-inputs-gate-refuses-a-dropped-forward
