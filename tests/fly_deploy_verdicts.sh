@@ -17,10 +17,11 @@
 #              are refused.
 #              plan: the settings a deploy refuses, with flyctl started for
 #              `version` only and never with the token.
-#              the config: a file that is not TOML, and a `dockerfile`,
-#              `ignorefile`, `local_path`, compose or machine config file
-#              that is absolute, holds `..` or leaves the payload through a
-#              symlink, are refused in plan and in deploy before flyctl
+#              the config: a file that is not TOML, a `dockerfile`,
+#              `ignorefile`, `local_path` or relative `guest_path` that is
+#              absolute, holds `..` or leaves the payload through a symlink,
+#              any `machine_config` or `compose`, and an unknown key named
+#              like a path, are refused in plan and in deploy before flyctl
 #              starts; a config the build rewrote is refused by stage.
 #              deploy with a stand-in flyctl: a missing token is refused
 #              before `flyctl deploy`; flyctl gets the token in its
@@ -670,10 +671,48 @@ cfg "$base"$'\n[processes]\n  app = "run"\n[[machine.files]]\n  guest_path = "/b
 cfg_refused "a local_path in a nested section" "machine.files[0].local_path is an absolute path"
 cfg "$base"$'\n[[vm]]\n  [[vm.containers]]\n    [[vm.containers.files]]\n      local_path = "/proc/self/environ"'
 cfg_refused "a local_path three sections down" "vm[0].containers[0].files[0].local_path is an absolute path"
+# A machine config and a compose file name further files (volumes, env
+# files, build contexts) nothing here reads: refused whatever they hold.
 cfg "$base"$'\n[experimental]\n  machine_config = "/etc/machine.json"'
-cfg_refused "an absolute machine_config file" "experimental.machine_config is an absolute path"
+cfg_refused "an absolute machine_config file" "experimental.machine_config is refused"
+cfg "$base"$'\n[experimental]\n  machine_config = "machine.json"'
+cfg_refused "a machine_config file in the payload" "experimental.machine_config is refused"
+cfg "$base"$'\n[experimental]\n  machine_config = \'{"files": [{"guest_path": "/k", "local_path": "/etc/passwd"}]}\''
+cfg_refused "an inline machine_config" "experimental.machine_config is refused"
+cfg "$base"$'\n[experimental]\n  machine_config = \' \t{"init": {}}\''
+cfg_refused "an inline machine_config after white space" "experimental.machine_config is refused"
+cfg "$base"$'\n[processes]\n  app = "run"\n[[vm]]\n  [vm.machine_config]\n    image = "x"'
+cfg_refused "a machine_config table in a nested section" "vm[0].machine_config is refused"
 cfg "$base"$'\n[build.compose]\n  file = "../compose.yml"'
-cfg_refused "a compose file with .." "build.compose.file holds a '..' segment"
+cfg_refused "a compose file with .." "build.compose is refused"
+cfg "$base"$'\n[build.compose]\n  file = "compose.yml"'
+cfg_refused "a compose file in the payload" "build.compose is refused"
+cfg "$base"$'\n[build.compose]'
+cfg_refused "an empty build.compose table" "build.compose is refused"
+cfg "$base"$'\n[build]\n  compose = "compose.yml"'
+cfg_refused "a compose string" "build.compose is refused"
+# [[statics]] reads a relative guest_path on the runner.
+cfg "$base"$'\n[[statics]]\n  guest_path = "../../../etc"\n  url_prefix = "/s"'
+cfg_refused "a statics guest_path with .." "statics[0].guest_path holds a '..' segment"
+cfg "$base"$'\n[[statics]]\n  guest_path = "/app/../../etc"\n  url_prefix = "/s"'
+cfg_refused "an absolute guest_path with .." "statics[0].guest_path holds a '..' segment"
+cfg "$base"; ln -s /etc "$work/cp/pub"
+printf '%s\n' "$base" '[[statics]]' '  guest_path = "pub"' '  url_prefix = "/s"' > "$work/cp/fly.toml"
+cfg_refused "a relative statics guest_path through a symlink out of the payload" "statics[0].guest_path resolves outside the app directory"
+cfg "$base"$'\n[[statics]]\n  guest_path = 7\n  url_prefix = "/s"'
+cfg_refused "a guest_path that is not a string" "statics[0].guest_path is not a string"
+# A key this check does not know, with a path's name, is refused: the list
+# of keys that may name a file is closed.
+cfg "$base"$'\n[build]\n  context_dir = "."'
+cfg_refused "an unknown key named like a directory" "build.context_dir is not a key this check knows"
+cfg "$base"$'\n[build]\n  env_file = ".env"'
+cfg_refused "an unknown key named like a file" "build.env_file is not a key this check knows"
+cfg "$base"$'\n[deploy]\n  secrets_path = ["a", "b"]'
+cfg_refused "an unknown key holding a list of paths" "deploy.secrets_path is not a key this check knows"
+cfg "$base"$'\n[[files]]\n  guest_path = "/k"\n  fly_src = "x"'
+cfg_refused "an unknown key named like a source" "files[0].fly_src is not a key this check knows"
+cfg "$base"$'\n[[files]]\n  guest_path = "/k"\n  [files.local_path]\n    a = "/etc/passwd"'
+cfg_refused "a local_path that is a table" "files[0].local_path is a table"
 cfg "$base"$'\n[build]\n  dockerfile = 7'
 cfg_refused "a dockerfile that is not a string" "build.dockerfile is not a string"
 cfg "$base"$'\n[build]\n  dockerfile = "docker\\\\Dockerfile"'
@@ -715,7 +754,7 @@ primary_region = "ams"
   release_command = "/app/bin/migrate --path /data/../db"
 
 [experimental]
-  machine_config = '{"init": {"cmd": ["/run.sh"]}}'
+  cmd = ["/run.sh", "--config", "/etc/app/config.toml"]
 
 [env]
   CONFIG_FILE = "/etc/app/config.toml"
@@ -742,13 +781,22 @@ primary_region = "ams"
 [[statics]]
   guest_path = "/app/public"
   url_prefix = "/static"
+
+[[statics]]
+  guest_path = "bin"
+  url_prefix = "/assets"
+  index_document = "index.html"
+
+[metrics]
+  port = 9091
+  path = "/metrics"
 EOF
 cfg "$(cat "$work/keep/fly.toml")"
 cfg_plan c4
 if [[ "$rc" != 0 || "$(cat "$work/calls")" != "flyctl [version]" ]]; then
-  bad "plan refuses a config with relative files, URL paths, image paths and inline machine config: exit $rc"; show c4
+  bad "plan refuses a config with relative files, URL paths and image paths: exit $rc"; show c4
 else
-  echo "ok   plan: a config with relative local files, URL paths, image paths and inline machine config passes"
+  echo "ok   plan: a config with relative local files, URL paths, image paths and env names like FILE passes"
 fi
 plan c5
 if [[ "$rc" != 0 ]] || ! grep -q "fly.toml: TOML, and every local file it names is inside the app directory" "$work/c5.log"; then

@@ -5,22 +5,39 @@
 
 The config comes from a job that ran the caller's code, and flyctl reads it
 on the runner with the token in its environment. A config can name local
-files: `[build] dockerfile` and `ignorefile`, `[[files]] local_path` (at
-the top level and in any section below it), a compose file, a machine
-config file. flyctl uploads what they name, so an absolute path, a `..`
-segment or a symlink out of the payload would send a file of the runner's
-to the app.
+files that flyctl uploads to the app, so an absolute path, a `..` segment
+or a symlink out of the payload would send a file of the runner's there.
 
 CONFIG is relative to PAYLOAD_DIR and must end in `.toml`: flyctl also
 reads JSON and YAML configs, which this check does not parse. The file is
-parsed with tomllib; a file that is not TOML is refused. Then, at every
-depth, the value of each key in PATH_KEYS must be a string that is a
-relative path with no `..` segment, no control character and no
-backslash, and that resolves (symlinks followed) inside
-PAYLOAD_DIR. `machine_config` may instead be inline JSON (it starts with
-`{`). A path that does not exist passes: flyctl reports it. A flat table
-named `env`, `args`, `metadata`, `labels` or `headers` holds the caller's
-own names and is not read.
+parsed with tomllib; a file that is not TOML is refused. Then every key, at
+every depth, is one of:
+
+  host path   HOST_KEYS (`dockerfile`, `ignorefile`, `local_path`): a
+              string that is a relative path with no `..` segment, no
+              control character and no backslash, and that resolves
+              (symlinks followed) inside PAYLOAD_DIR, from the payload root
+              and from the config's own directory. A path that does not
+              exist passes: flyctl reports it.
+  guest path  `guest_path`: a path inside the image, so an absolute one
+              with no `..` segment passes. A relative one is read on the
+              runner by some sections (`[[statics]]`), so it is held to the
+              host path rule.
+  refused     REFUSED_KEYS (`machine_config`, `compose`), whatever the
+              value: an inline machine config, a machine config file and a
+              compose file each name further files (volumes, configs,
+              secrets, env files, build contexts) that this check does not
+              read.
+  not a path  NOT_HOST_KEYS: URL paths and paths on the Machine (`path` of
+              a check or of metrics, `url_prefix`, `destination`, ...).
+  unknown     any other key whose name looks like a path (it ends in
+              `file`, `path`, `dir`, `directory`, `src`, `config` or
+              `compose`) is refused: a key this check does not know may be
+              a file flyctl opens.
+
+A flat table named `env`, `args`, `metadata`, `labels` or `headers` holds
+the caller's own names (an environment variable, a build argument) and is
+not read; the same name over a nested table is.
 
 Exit 0 when the config passes, 1 on a refusal, 2 on usage. Needs Python
 3.11 or later (tomllib).
@@ -29,13 +46,11 @@ import os
 import re
 import sys
 
-# Keys whose value flyctl opens as a local file, by name at any depth, with
-# `-` read as `_`. Keys that hold a URL path or a path inside the image
-# (`path`, `guest_path`, `url_prefix`) are not here.
-PATH_KEYS = {"dockerfile", "ignorefile", "local_path", "machine_config", "compose", "file", "fly_src"}
-# Tables whose keys are the caller's own names (an environment variable, a
-# build argument, a label), not settings: skipped when every value is a
-# scalar, so `[env] FILE = "/etc/app.conf"` passes.
+HOST_KEYS = {"dockerfile", "ignorefile", "local_path"}
+REFUSED_KEYS = {"machine_config", "compose"}
+# Not files on the runner: a URL path, a path on the Machine.
+NOT_HOST_KEYS = {"path", "url_prefix", "destination", "index_document", "tls_server_name"}
+PATH_LIKE = re.compile(r"(file|path|dir|directory|src|config|compose)$")
 FREE_MAPS = {"env", "args", "metadata", "labels", "headers"}
 BAD_CHARS = re.compile(r"[\x00-\x1f\x7f\\]")
 
@@ -45,11 +60,18 @@ def fail(msg):
     sys.exit(1)
 
 
-def check_path(root, bases, where, value):
+def scalars(value):
+    """The values a key holds: itself, or the members of a flat list."""
+    if isinstance(value, list) and all(not isinstance(v, (dict, list)) for v in value):
+        return [(f"[{i}]", v) for i, v in enumerate(value)]
+    if isinstance(value, (dict, list)):
+        return None
+    return [("", value)]
+
+
+def check_host_path(root, bases, where, value):
     if not isinstance(value, str):
         fail(f"{where} is not a string; it names a local file.")
-    if where.rsplit(".", 1)[-1].split("[", 1)[0].replace("-", "_") == "machine_config" and value.lstrip().startswith("{"):
-        return
     if value == "" or BAD_CHARS.search(value):
         fail(f"{where} is empty or holds a control character or a backslash.")
     if os.path.isabs(value) or value.startswith("~"):
@@ -64,24 +86,46 @@ def check_path(root, bases, where, value):
             fail(f"{where} resolves outside the app directory (through a symlink).")
 
 
+def check_guest_path(root, bases, where, value):
+    if isinstance(value, str) and value.startswith("/") and not BAD_CHARS.search(value):
+        if ".." in value.split("/"):
+            fail(f"{where} holds a '..' segment.")
+        return
+    check_host_path(root, bases, where, value)
+
+
 def walk(root, bases, where, node):
-    if isinstance(node, dict):
-        for key, value in node.items():
-            here = f"{where}.{key}" if where else str(key)
-            if str(key).lower() in FREE_MAPS and isinstance(value, dict) \
-                    and all(not isinstance(v, (dict, list)) for v in value.values()):
-                continue
-            if str(key).replace("-", "_").lower() in PATH_KEYS and not isinstance(value, (dict, list)):
-                check_path(root, bases, here, value)
-            elif str(key).replace("-", "_").lower() in PATH_KEYS and isinstance(value, list) \
-                    and all(not isinstance(v, (dict, list)) for v in value):
-                for i, v in enumerate(value):
-                    check_path(root, bases, f"{here}[{i}]", v)
-            else:
-                walk(root, bases, here, value)
-    elif isinstance(node, list):
+    if isinstance(node, list):
         for i, value in enumerate(node):
             walk(root, bases, f"{where}[{i}]", value)
+        return
+    if not isinstance(node, dict):
+        return
+    for key, value in node.items():
+        here = f"{where}.{key}" if where else str(key)
+        name = str(key).replace("-", "_").lower()
+        if name in REFUSED_KEYS:
+            fail(f"{here} is refused: a machine config or a compose file names further files this check does not read. "
+                 "Set the Machine in the config's own sections and build from a Dockerfile.")
+        if name in FREE_MAPS and isinstance(value, dict) \
+                and all(not isinstance(v, (dict, list)) for v in value.values()):
+            continue
+        if name in HOST_KEYS or name == "guest_path":
+            held = scalars(value)
+            if held is None:
+                fail(f"{here} is a table; it names a local file.")
+            for suffix, v in held:
+                if name == "guest_path":
+                    check_guest_path(root, bases, here + suffix, v)
+                else:
+                    check_host_path(root, bases, here + suffix, v)
+            continue
+        if name in NOT_HOST_KEYS and scalars(value) is not None:
+            continue
+        if PATH_LIKE.search(name) and name not in NOT_HOST_KEYS and scalars(value) is not None:
+            fail(f"{here} is not a key this check knows, and its name is a path's. "
+                 "Only dockerfile, ignorefile and local_path may name a file of the app directory.")
+        walk(root, bases, here, value)
 
 
 def main(argv):

@@ -400,12 +400,18 @@ a file of the runner's out of a deploy:
   runs and refuses to pack a config that differs. What is deployed is the
   config in the commit; `build_command` cannot write it.
 - Before flyctl starts, in a dry run too, `scripts/fly_config_check.py`
-  parses the config as TOML and refuses a `dockerfile`, `ignorefile`,
-  `local_path`, `file`, `compose`, `fly_src` or `machine_config` value, in
-  any section, that is absolute, holds `..`, or resolves outside the app
-  directory through a symlink. `machine_config` may be inline JSON. A flat
-  `[env]`, `args`, `metadata`, `labels` or `headers` table holds the
-  caller's own names and is not read.
+  parses the config as TOML and reads every key in every section:
+
+| Key | Rule |
+|---|---|
+| `dockerfile`, `ignorefile`, `local_path` | A relative path with no `..` that resolves inside the app directory, symlinks followed |
+| `guest_path` | Absolute with no `..` (a path in the image), or relative under the rule above (`[[statics]]` reads it on the runner) |
+| `machine_config`, `compose` | Refused, whatever the value: each names further files that are not read here |
+| `path`, `url_prefix`, `destination`, `index_document` | Not a runner file; not checked |
+| Any other key ending in `file`, `path`, `dir`, `directory`, `src`, `config` or `compose` | Refused as unknown: the list of keys that may name a file is closed |
+
+A flat `[env]`, `args`, `metadata`, `labels` or `headers` table holds the
+caller's own names (`FILE = "/etc/app.conf"`) and is not read.
 
 A config in a subdirectory (`config: deploy/staging.toml`) names its
 Dockerfile without `..`.
@@ -417,6 +423,7 @@ Dockerfile without `..`.
 | An app directory without the `config` file, or a `config` that is absolute, a symlink, not a `.toml` file, not valid TOML, or holds `.` or `..` | flyctl deploys an existing app from its config file, and only a TOML config is checked |
 | A config that `build_command` changed | The deployed config is the one in the commit |
 | A config that names a local file by an absolute path, with `..`, or through a symlink out of the app directory | flyctl would upload a file of the runner's |
+| A config with `machine_config` or `[build.compose]`, or with an unknown key named like a path | What they name is not checked |
 | An `app` that is not lower-case letters, digits and `-`, an `image` with a space or a leading `-`, a `strategy` outside the four | Each becomes one flyctl argument |
 | A symlink that is absolute or holds `..`, a device, a fifo, a socket, a file name with a control character or a backslash | Leave it out with `payload_excludes` |
 | A payload over 8 GiB or 500000 entries | The limits of `scripts/safe_untar.py` |

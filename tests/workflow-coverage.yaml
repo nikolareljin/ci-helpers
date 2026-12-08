@@ -169,8 +169,9 @@ notes:
     test here reaches is Fly.io: a real `flyctl deploy` (the token accepted,
     the remote build, the rollout, a release command, the questions flyctl
     asks), the agent flyctl may leave running, `FLY_SEND_METRICS=false` as
-    flyctl reads it, which config keys flyctl opens as local files beyond
-    the ones `scripts/fly_config_check.py` lists, the `environment` input
+    flyctl reads it, a config key flyctl opens as a local file whose name
+    `scripts/fly_config_check.py` neither lists nor matches as a path, the
+    `environment` input
     with a real GitHub Environment,
     GitHub's masking of the secret in a real run, a `deploy_runner` that is
     macOS or arm64, and the `image`, `config`, `node_version`,
