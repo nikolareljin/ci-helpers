@@ -2587,7 +2587,7 @@ jobs:
 
 Workflow: `.github/workflows/wp-plugin-check.yml`
 
-Purpose: Run WordPress plugin-check via Docker, with optional PHPUnit/lint and a default meta-check of the header, readme and license.
+Purpose: Run WordPress plugin-check via Docker, with optional PHPUnit/lint, a default meta-check of the header, readme and license, and a check of block asset dependencies on every WordPress version.
 
 Note: Requires Docker on the runner. Without `wp_version` or `versions`, it
 also requires the compose file named by `compose_file`, which mounts the plugin.
@@ -2614,6 +2614,9 @@ Inputs:
 - `meta_level` (string, default `""`) - `error`, `warn` or `off` for every rule of the default meta-check not set in `meta_rule_levels`; empty keeps each rule's default
 - `meta_rule_levels` (string, default `""`) - `id=level,id=level`, for example `meta.uninstall=off,meta.pot=warn`
 - `meta_exclude` (string, default `""`) - comma- or newline-separated directories, relative to `plugin_src`, that the default meta-check skips, for example `tests`
+- `check_block_asset_deps` (boolean, default `false`) - runs the [block asset dependency check](#block-asset-dependencies) in the WordPress of every leg
+- `block_asset_deps_level` (string, default `""`) - `error`, `warn` or `off` for the rule `block.asset-deps`; empty keeps the level from `.wp-guards.yml` in `plugin_src`, else `error`
+- `block_allow_no_blocks` (boolean, default `false`) - `true` lets a plugin that registers no block type pass
 - `php_version` (string, default `""`)
 - `php_lint_command` (string, default `""`)
 - `phpcs_warning_command` (string, default `""`)
@@ -2714,6 +2717,74 @@ JSON goes to `meta-check.json`, and `fail_on_findings` counts each entry of
 `checks` with `"ok": false`. The three `meta_*` inputs do
 not apply to it. For a script file named `default`, pass `./default`.
 
+### Block asset dependencies
+
+`check_block_asset_deps: true` checks, in the WordPress of every leg, that the
+plugin's blocks can load their assets. The check is script-helpers'
+[`ci_wp_block_asset_deps.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_block_asset_depssh),
+one rule:
+
+| Rule | Default | Fails on |
+|---|---|---|
+| `block.asset-deps` | `error` | a block type of the plugin names an `editorScript`, `script`, `viewScript`, `editorStyle`, `style` or `viewStyle` handle that is not registered, or one that depends, directly or through other handles, on a handle that is not registered; also a plugin that registers no block type |
+
+WordPress drops a script whose dependency is not registered, without a
+message, and the block is then missing in the editor. A build with a current
+`@wordpress/scripts` depends on `react-jsx-runtime`, which core registers from
+WordPress 6.6. A plugin that declares `Requires at least: 6.3` still passes
+Plugin Check and PHPUnit on 6.3, because neither loads the editor. Put the
+lowest WordPress the plugin supports in `versions`, so the floor is checked on
+every run:
+
+```yaml
+versions: '[{"wp":"6.5","php":"8.1"},{"wp":"6.8","php":"8.3"}]'
+check_block_asset_deps: true
+```
+
+A finding names the block, the field, the handle, the missing dependency and
+the WordPress version:
+
+```text
+::error title=block.asset-deps::block my-plugin/chart: editorScript handle 'my-plugin-chart-editor-script' depends on 'react-jsx-runtime', which is not registered on WordPress 6.5.5; core registers it from WordPress 6.6: register a fallback handle, or raise Requires at least
+```
+
+The remedy for `react-jsx-runtime` is to raise `Requires at least` to 6.6, or
+to register the handle where core does not, with a copy of the runtime shipped
+in the plugin:
+
+```php
+add_action(
+	'init',
+	function () {
+		if ( ! wp_script_is( 'react-jsx-runtime', 'registered' ) ) {
+			wp_register_script( 'react-jsx-runtime', plugins_url( 'build/react-jsx-runtime.js', __FILE__ ), array( 'react' ), '18.3.1', true );
+		}
+	},
+	1
+);
+```
+
+Levels: at `error` a failed rule fails the job, whatever `fail_on_findings`
+says. At `warn` it reports and the job passes. `off` skips the rule. Set the
+level with `block_asset_deps_level`, or under `rules:` in a `.wp-guards.yml` in
+`plugin_src`; the input wins. At `error` and `warn`, a check that cannot run
+fails the job: the plugin is not active, or `wp` fails.
+
+What it reads: the block types registered with the plugin loaded and not
+without it, so core's blocks and other plugins' are not checked. The registries
+are read after `init` in a wp-cli request, where `is_admin()` is false: a
+handle registered only in the admin, or later than `init`, is reported. Script
+modules (`viewScriptModule`) are not checked. The workflow runs no build: the
+built assets (`build/`, with each `*.asset.php`) must be in the checkout, under
+`plugin_src`. The check sees only what WordPress registers from the files
+that are there: a script without its `*.asset.php` has no dependency to report.
+
+The plugin is named by `plugin_dir`, else the first segment of `plugin_slug`.
+The step runs after Plugin Check and the meta-check, on the same WordPress,
+also when Plugin Check reported findings. It does not run when the stack did
+not come up; that leg has already failed. With `cleanup: true` the stack is
+removed after this step.
+
 Example:
 
 ```yaml
@@ -2745,6 +2816,19 @@ jobs:
       meta_exclude: tests
       fail_on_findings: true
       upload_artifact: true
+```
+
+Example, a block plugin checked on its floor and on a current WordPress:
+
+```yaml
+jobs:
+  plugin-check:
+    uses: nikolareljin/ci-helpers/.github/workflows/wp-plugin-check.yml@production
+    with:
+      plugin_slug: my-plugin/my-plugin.php
+      versions: '[{"wp":"6.5","php":"8.1"},{"wp":"6.8","php":"8.3"}]'
+      check_block_asset_deps: true
+      fail_on_findings: true
 ```
 
 ## wp-release-gate.yml

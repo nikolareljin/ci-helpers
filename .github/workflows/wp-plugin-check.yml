@@ -85,6 +85,25 @@ on:
       meta_exclude:
         type: string
         default: ""
+      # Runs script-helpers' ci_wp_block_asset_deps.sh in the WordPress of
+      # every leg, after Plugin Check: each script and style handle of the
+      # plugin's blocks is registered, with every dependency. A block whose
+      # editor script depends on react-jsx-runtime is dropped without a message
+      # before WordPress 6.6, and Plugin Check and PHPUnit do not load the
+      # editor. No build runs here: the built assets must be in plugin_src.
+      check_block_asset_deps:
+        type: boolean
+        default: false
+      # error, warn or off for the rule block.asset-deps. Empty keeps the
+      # level from .wp-guards.yml in plugin_src, else error.
+      block_asset_deps_level:
+        type: string
+        default: ""
+      # A plugin that registers no block type fails the rule. true lets it
+      # pass, for a plugin with no blocks or with none on some version.
+      block_allow_no_blocks:
+        type: boolean
+        default: false
       php_version:
         type: string
         default: ""
@@ -447,6 +466,7 @@ jobs:
           )"
 
       - name: WordPress plugin check
+        id: plugin_check
         shell: bash
         env:
           # The generated stack reads WP_CHECK_PORT, and WP_CHECK_PLUGIN_SRC,
@@ -483,17 +503,23 @@ jobs:
           WPC_EXCLUDE_FILES: ${{ inputs.exclude_files }}
           WPC_FAIL_ON_FINDINGS: ${{ inputs.fail_on_findings }}
           WPC_CLEANUP: ${{ inputs.cleanup }}
+          WPC_CHECK_BLOCK_ASSET_DEPS: ${{ inputs.check_block_asset_deps }}
         run: |
           set -euo pipefail
           # `default` is the meta-check step below, not a file for wp eval-file.
           meta_script="$WPC_META_CHECK_SCRIPT"
           if [[ "$meta_script" == "default" ]]; then meta_script=""; fi
+          # The block asset check reads this WordPress after the script, so
+          # the stack stays up; "Stop the WordPress stack" applies `cleanup`.
+          cleanup="$WPC_CLEANUP"
+          if [[ "$WPC_CHECK_BLOCK_ASSET_DEPS" == "true" ]]; then cleanup=false; fi
           # Empty (the default) gets a random password per run: an input is
           # shown with the run, and this one sits on a command line.
           if [[ -z "$WPC_ADMIN_PASSWORD" ]]; then
             WPC_ADMIN_PASSWORD="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
             export WPC_ADMIN_PASSWORD
           fi
+          rc=0
           "$WPC_SCRIPT" \
             --compose-file "$WPC_COMPOSE_FILE" \
             --plugin-slug "$WPC_PLUGIN_SLUG" \
@@ -519,7 +545,13 @@ jobs:
             --exclude-directories "$WPC_EXCLUDE_DIRECTORIES" \
             --exclude-files "$WPC_EXCLUDE_FILES" \
             --fail-on-findings "$WPC_FAIL_ON_FINDINGS" \
-            --cleanup "$WPC_CLEANUP"
+            --cleanup "$cleanup" || rc=$?
+          # 0, 4 and 5 are the script's verdicts on the report: WordPress is
+          # installed and the plugin active. Any other code is a setup failure.
+          # A lint or PHPUnit command that itself exits 4 or 5 reads as a
+          # verdict; the block step then finds no WordPress and exits 3.
+          echo "rc=${rc}" >> "${GITHUB_OUTPUT:-/dev/null}"
+          exit "$rc"
 
       # The default meta-check, after Plugin Check so that one run reports
       # both; it runs when Plugin Check failed too. An error-level rule that
@@ -579,6 +611,117 @@ jobs:
           # From the plugin's directory, so its .wp-guards.yml is read.
           cd -- "$META_PLUGIN_SRC"
           "$HELPER" "${args[@]}"
+
+      # Every script and style handle of the plugin's blocks, and every
+      # dependency of one, is registered in this leg's WordPress. It runs when
+      # Plugin Check reported findings too, and not when the stack never came
+      # up: that already failed the job. A failed rule at error exits 1, and a
+      # check that could not run exits 3, whatever fail_on_findings says.
+      # Values as environment, not interpolated. The wp command the script
+      # gets is a wrapper around `docker compose run`, from / and with no
+      # wp-cli config, so no wp-cli.yml of the plugin or the site is read.
+      - name: Block asset dependencies
+        id: block_deps
+        if: ${{ !cancelled() && inputs.check_block_asset_deps && contains(fromJSON('["0","4","5"]'), steps.plugin_check.outputs.rc) }}
+        shell: bash
+        env:
+          HELPER: ${{ runner.temp }}/script-helpers/scripts/ci_wp_block_asset_deps.sh
+          BLOCK_COMPOSE_FILE: ${{ steps.stack.outputs.compose_file || inputs.compose_file }}
+          BLOCK_PLUGIN_SRC: ${{ inputs.plugin_src }}
+          BLOCK_PLUGIN_SRC_ENV: ${{ steps.stack.outputs.compose_file && 'WP_CHECK_PLUGIN_SRC' || inputs.plugin_src_env }}
+          BLOCK_PLUGIN_SLUG: ${{ inputs.plugin_slug }}
+          BLOCK_PLUGIN_DIR: ${{ inputs.plugin_dir }}
+          BLOCK_WPCLI_SERVICE: ${{ inputs.wpcli_service }}
+          BLOCK_HOST_PORT: ${{ inputs.host_port }}
+          BLOCK_LEVEL: ${{ inputs.block_asset_deps_level }}
+          BLOCK_ALLOW_NO_BLOCKS: ${{ inputs.block_allow_no_blocks }}
+          WP_CHECK_PORT: ${{ inputs.host_port }}
+        run: |
+          set -euo pipefail
+          [[ -f "$HELPER" ]] || { echo "::error::ci_wp_block_asset_deps.sh is not in the script-helpers checkout"; exit 1; }
+          # The plugin's directory in wp-content/plugins, as the stack step
+          # and the meta-check name it: plugin_dir, else the first segment of
+          # plugin_slug.
+          slug="${BLOCK_PLUGIN_DIR:-${BLOCK_PLUGIN_SLUG%%/*}}"
+          # The script prints its help and exits 0 for -h or --help in any
+          # position, so a name that is an option would pass unchecked.
+          if [[ ! "$slug" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+            echo "::error::plugin_dir or plugin_slug does not name a plugin directory (letters, digits, . _ and -); block assets NOT checked"
+            exit 2
+          fi
+          case "$BLOCK_LEVEL" in
+            ""|error|warn|off) ;;
+            *) echo "::error::block_asset_deps_level must be error, warn or off"; exit 2 ;;
+          esac
+          if [[ ! "$BLOCK_HOST_PORT" =~ ^[1-9][0-9]{0,4}$ ]]; then
+            echo "::error::host_port must be a port number"
+            exit 2
+          fi
+          if [[ ! "$BLOCK_PLUGIN_SRC_ENV" =~ ^[A-Z_][A-Z0-9_]*$ ]]; then
+            echo "::error::plugin_src_env must be an environment variable name"
+            exit 2
+          fi
+          # As ci_wp_plugin_check.sh ran compose: from here, with the plugin
+          # source in the variable the compose file mounts.
+          src="$(cd -- "$BLOCK_PLUGIN_SRC" && pwd -P)"
+          export "${BLOCK_PLUGIN_SRC_ENV}=${src}"
+          BLOCK_WORKSPACE="$PWD"
+          export BLOCK_WORKSPACE BLOCK_COMPOSE_FILE BLOCK_WPCLI_SERVICE
+          # The wrapper holds no value: it reads the three above from the
+          # environment. -T: the PHP comes on stdin, and there is no terminal.
+          wrapper_dir="$(mktemp -d "${RUNNER_TEMP}/wp-block-deps.XXXXXX")"
+          trap 'rm -rf -- "$wrapper_dir"' EXIT
+          cat > "$wrapper_dir/wp" <<'WRAPPER'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd -- "$BLOCK_WORKSPACE"
+          exec docker compose -f "$BLOCK_COMPOSE_FILE" run --rm -T -w / \
+            -e WP_CLI_CONFIG_PATH=/dev/null "$BLOCK_WPCLI_SERVICE" wp "$@"
+          WRAPPER
+          chmod +x "$wrapper_dir/wp"
+          args=(--plugin "$slug" --wp "$wrapper_dir/wp" --path /var/www/html
+                --url "http://localhost:${BLOCK_HOST_PORT}")
+          if [[ -n "$BLOCK_LEVEL" ]]; then args+=(--rule-level "block.asset-deps=${BLOCK_LEVEL}"); fi
+          if [[ "$BLOCK_ALLOW_NO_BLOCKS" == "true" ]]; then args+=(--allow-no-blocks); fi
+          # From the plugin's directory, so its .wp-guards.yml is read.
+          cd -- "$src"
+          "$HELPER" "${args[@]}"
+
+      # Every step so far passed, so the step above must have too. Skipped, it
+      # would leave a green leg that checked no block.
+      - name: Block asset dependencies were checked
+        if: ${{ success() && inputs.check_block_asset_deps && steps.block_deps.conclusion != 'success' }}
+        shell: bash
+        run: |
+          echo "::error::check_block_asset_deps is on and the block asset check did not run; block assets NOT checked"
+          exit 1
+
+      # ci_wp_plugin_check.sh left the stack up for the step above. This is
+      # its `down`, also after a failed or cancelled leg.
+      - name: Stop the WordPress stack
+        if: ${{ always() && inputs.check_block_asset_deps && inputs.cleanup }}
+        shell: bash
+        env:
+          STACK_COMPOSE_FILE: ${{ steps.stack.outputs.compose_file || inputs.compose_file }}
+          STACK_PLUGIN_SRC: ${{ inputs.plugin_src }}
+          STACK_PLUGIN_SRC_ENV: ${{ steps.stack.outputs.compose_file && 'WP_CHECK_PLUGIN_SRC' || inputs.plugin_src_env }}
+          WP_CHECK_PORT: ${{ inputs.host_port }}
+        run: |
+          set -euo pipefail
+          if [[ ! -f "$STACK_COMPOSE_FILE" ]]; then
+            echo "No compose file: no stack to stop."
+            exit 0
+          fi
+          # The compose file mounts the plugin source by this variable; unset,
+          # compose refuses the file and stops nothing.
+          if [[ "$STACK_PLUGIN_SRC_ENV" =~ ^[A-Z_][A-Z0-9_]*$ ]] && src="$(cd -- "$STACK_PLUGIN_SRC" 2>/dev/null && pwd -P)"; then
+            export "${STACK_PLUGIN_SRC_ENV}=${src}"
+          fi
+          if docker compose -f "$STACK_COMPOSE_FILE" down -v --remove-orphans >/dev/null 2>&1; then
+            echo "WordPress stack stopped."
+          else
+            echo "::warning::docker compose down failed; the WordPress stack may still be running"
+          fi
 
       - name: Reserve trusted publication action directory
         id: ci_publication_prepare
