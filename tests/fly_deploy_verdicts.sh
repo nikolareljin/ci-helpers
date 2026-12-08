@@ -734,6 +734,10 @@ cfg "$base"$'\n[build]\n  env_file = ".env"'
 cfg_refused "an unknown key named like a file" "build.env_file is not a key this check knows"
 cfg "$base"$'\n[deploy]\n  secrets_path = ["a", "b"]'
 cfg_refused "an unknown key holding a list of paths" "deploy.secrets_path is not a key this check knows"
+cfg "$base"$'\n[build.env_file]\n  name = "prod"'
+cfg_refused "an unknown table named like a file" "build.env_file is not a key this check knows"
+cfg "$base"$'\n[[deploy.config]]\n  name = "prod"'
+cfg_refused "an unknown list of tables named like a config" "deploy.config is not a key this check knows"
 cfg "$base"$'\n[[files]]\n  guest_path = "/k"\n  fly_src = "x"'
 cfg_refused "an unknown key named like a source" "files[0].fly_src is not a key this check knows"
 cfg "$base"$'\n[[files]]\n  guest_path = "/k"\n  [files.local_path]\n    a = "/etc/passwd"'

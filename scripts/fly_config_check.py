@@ -32,8 +32,8 @@ every depth, is one of:
               a check or of metrics, `url_prefix`, `destination`, ...).
   unknown     any other key whose name looks like a path (it ends in
               `file`, `path`, `dir`, `directory`, `src`, `config` or
-              `compose`) is refused: a key this check does not know may be
-              a file flyctl opens.
+              `compose`) is refused, a table by that name too: a key this
+              check does not know may be a file flyctl opens.
 
 Keys are matched without regard to case, as flyctl matches them, and a key
 that is not ASCII letters, digits, `_` and `-` is refused: Unicode case
@@ -133,7 +133,7 @@ def walk(root, bases, where, node):
             continue
         if name in NOT_HOST_KEYS and scalars(value) is not None:
             continue
-        if PATH_LIKE.search(name) and name not in NOT_HOST_KEYS and scalars(value) is not None:
+        if PATH_LIKE.search(name) and name not in NOT_HOST_KEYS:
             fail(f"{here} is not a key this check knows, and its name is a path's. "
                  "Only dockerfile, ignorefile and local_path may name a file of the app directory.")
         walk(root, bases, here, value)
