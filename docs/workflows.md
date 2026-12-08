@@ -2395,8 +2395,8 @@ one a default list is applied and printed. The build lives in script-helpers'
 so `scripts/ci_wp_build.sh --workdir .` builds the same package locally.
 
 It builds and uploads only. It creates no release and needs no
-`contents: write`; attaching the zip is the caller's step (see the
-[WordPress preset](presets.md#wordpress)).
+`contents: write`. [`wp-release-zip.yml`](#wp-release-zipyml) calls it and
+attaches the checked zip to a GitHub Release.
 
 Inputs:
 - `runner` (string, default `ubuntu-24.04`: the ondrej/php PPA has no suite for `ubuntu-latest` (26.04) yet; it returns to `ubuntu-latest` when the PPA ships one)
@@ -2416,7 +2416,8 @@ Inputs:
 - `verify_dist` (boolean, default `false`) - check the payload with script-helpers' [`ci_wp_verify_dist.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_verify_distsh) (rules under [`wp-dist-guard.yml`](#wp-dist-guardyml)). With `zip`, the zip is checked against the staged tree and the manifest `<slug>-<version>.manifest.txt` is written next to it and uploaded with it. gitleaks for `dist.secrets` is the release pinned in `scanner-pins.env`, installed after the build. A failed check uploads nothing.
 - `dist_level` (string, default `""`) - `error`, `warn` or `off` for every rule not set by id; empty is `error`
 - `dist_rule_levels` (string, default `""`) - `id=level,id=level`, e.g. `dist.pot=warn,dist.strays=off`; passed as `WP_GUARDS_RULE_LEVELS`, so a rule set in the plugin's `.wp-guards.yml` wins over it
-- `dist_max_size_kb` (string, default `""`) - empty is `10240`, the WordPress.org upload limit. Above it the run fails at any level; a value above `25600` is refused.
+- `dist_max_size_kb` (string, default `""`) - empty is `10240`, the WordPress.org upload limit. Above it the run fails at any level; a value above `25600` is refused unless `dist_allow_oversize` is `true`.
+- `dist_allow_oversize` (boolean, default `false`) - allow `dist_max_size_kb` above `25600`
 - `dist_warn_size_kb` (string, default `""`) - empty is `5120`
 - `dist_required_files` (string, default `""`) - comma- or newline-separated paths the payload must hold; the main file and `readme.txt` always are
 - `dist_extra_forbidden` (string, default `""`) - comma- or newline-separated top-level names or globs to refuse
@@ -2433,6 +2434,9 @@ Outputs:
 - `package_zip` - the archive; empty when `zip` is `false`
 - `version` - the version the package was built as
 - `manifest` - the file list `verify_dist` wrote next to the zip, a path on the runner; empty without `verify_dist` or `zip`
+- `artifact_id` - the id of the uploaded artifact; empty when `upload_artifact` is `false`
+- `package_zip_sha256` - the sha256 of the uploaded zip; empty when `zip` or `upload_artifact` is `false`
+- `manifest_sha256` - the sha256 of the uploaded manifest; empty when there is none
 
 Example:
 
@@ -2492,6 +2496,7 @@ Inputs:
 - `rule_levels` (string, default `""`) - as `dist_rule_levels`
 - `max_size_kb` (string, default `""`) - as `dist_max_size_kb`
 - `warn_size_kb` (string, default `""`) - as `dist_warn_size_kb`
+- `allow_oversize` (boolean, default `false`) - as `dist_allow_oversize`
 - `required_files` (string, default `""`) - as `dist_required_files`
 - `extra_forbidden` (string, default `""`) - as `dist_extra_forbidden`
 - `allow_entries` (string, default `""`) - as `dist_allow_entries`
@@ -3034,6 +3039,105 @@ jobs:
       exclude: "tests,build"
     secrets:
       GH_PAT: ${{ secrets.POT_PR_TOKEN }}
+```
+
+## wp-release-zip.yml
+
+Workflow: `.github/workflows/wp-release-zip.yml`
+
+Purpose: Attach a WordPress plugin's checked zip and its file manifest to a GitHub Release.
+
+The "Source code" archive GitHub adds to a release has no built assets and no
+vendored dependencies, so a plugin installed from it does not work. This
+workflow adds the file to install: `<slug>.zip`, with `<slug>-manifest.txt`,
+the sorted list of the files in it.
+
+Two jobs:
+
+| Job | Token | Does |
+|---|---|---|
+| `build` | `contents: read` | [`wp-build.yml`](#wp-buildyml) with `zip` and `verify_dist` on: builds once, checks the zip with the [`wp-dist-guard.yml` rules](#wp-dist-guardyml), uploads it with its manifest as a workflow artifact |
+| `upload` | `contents: write` | runs no plugin code: downloads that artifact by id, compares both files with the sha256 the build job recorded, runs the publication check, then `gh release upload --clobber` |
+
+`upload` needs `build`. A rule that fails at `error` fails `build`, so nothing
+is attached; a rule at `warn` or `off` does not stop the upload, so with
+`dist.secrets` lowered a credential ships. A zip above `max_size_kb` (default
+`10240`, the WordPress.org upload limit) fails `build` at any level. A second
+run for the same tag replaces the two assets.
+
+The release must exist, as a draft or published: the workflow creates no
+release and no tag and leaves the notes alone. Call it after the job that
+creates the release, from a run on the tag. The zip is built from the commit
+the run is on, and a tag that is another commit fails the `upload` job before
+anything is attached. A draft release whose tag does not exist yet is attached
+to, with a notice. On a repository with immutable releases, attach to the
+draft, before it is published.
+
+The calling job grants `contents: write`; with less, the run does not start.
+
+`dry_run: true` builds, checks, downloads and compares, and reads the release,
+then stops: nothing is attached. A missing release or a tag on another commit
+is a notice in a dry run.
+
+Inputs:
+- `runner` (string, default `ubuntu-24.04`) - for the `build` job; `upload` runs on `ubuntu-latest`
+- `working_directory` (string, default `.`)
+- `concurrency_key` (string, default `""`) - empty keys the group on the working directory and slug. Runs for one tag wait for each other and are not cancelled.
+- `submodules` (string, default `false`)
+- `tag` (string, required) - the tag of the release: letters, digits, `.`, `_`, `+`, `@`, `-` and `/`
+- `dry_run` (boolean, default `false`) - attach nothing
+- `php_version` (string, default `8.3`)
+- `node_version` (string, default `22`)
+- `slug` (string, default `""`) - the directory in the zip and the name of the two assets. Empty uses the working directory's name.
+- `out_dir` (string, default `build`)
+- `composer_command` (string, default `composer install --no-dev --optimize-autoloader --prefer-dist --no-interaction`)
+- `asset_command` (string, default `npm ci && npm run build`)
+- `exclude_from` (string, default `""`)
+- `level` (string, default `""`) - as `dist_level` in `wp-build.yml`
+- `rule_levels` (string, default `""`) - as `dist_rule_levels`
+- `max_size_kb` (string, default `""`) - as `dist_max_size_kb`
+- `warn_size_kb` (string, default `""`) - as `dist_warn_size_kb`
+- `allow_oversize` (boolean, default `false`) - as `dist_allow_oversize`: allow `max_size_kb` above `25600`
+- `required_files` (string, default `""`) - as `dist_required_files`
+- `extra_forbidden` (string, default `""`) - as `dist_extra_forbidden`
+- `allow_entries` (string, default `""`) - as `dist_allow_entries`
+- `min_pot_strings` (string, default `""`) - as `dist_min_pot_strings`
+- `allow_trunk` (boolean, default `false`) - as `dist_allow_trunk`
+- `artifact_name` (string, default `wp-release-zip`) - the workflow artifact that carries the zip between the jobs
+- `retention_days` (number, default `7`)
+- `timeout_minutes` (number, default `20`) - for the `build` job
+
+Outputs:
+- `version` - the version the package was built as
+- `artifact_id` - the workflow artifact that holds `<slug>-<version>.zip` and `<slug>-<version>.manifest.txt`
+- `zip_name` - `<slug>.zip`
+- `manifest_name` - `<slug>-manifest.txt`
+- `zip_sha256` - the sha256 of the zip
+- `uploaded` - `true` when both files are on the release, `false` for a dry run
+- `release_url` - the release; empty when a dry run found none
+
+Example, on a version tag, after the release is created:
+
+```yaml
+on:
+  push:
+    tags: ["[0-9]+.[0-9]+.[0-9]+"]
+jobs:
+  release:
+    permissions:
+      contents: write
+    uses: nikolareljin/ci-helpers/.github/workflows/create-github-release.yml@production
+    with:
+      release_tag: ${{ github.ref_name }}
+  release-zip:
+    needs: release
+    permissions:
+      contents: write
+    uses: nikolareljin/ci-helpers/.github/workflows/wp-release-zip.yml@production
+    with:
+      slug: my-plugin
+      tag: ${{ github.ref_name }}
+      allow_entries: vendor
 ```
 
 ## wp-smoke.yml

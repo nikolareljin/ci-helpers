@@ -10,10 +10,11 @@ name: wp-build
 # runs in CI and on a laptop -- `scripts/ci_wp_build.sh --workdir .` produces
 # the same package a run of this workflow does.
 #
-# This workflow builds and uploads. It does not create releases or move tags:
-# attaching the zip is the caller's step, with `gh release upload`, so this
-# needs no `contents: write` and a plugin that only wants a build artifact is
-# not made to grant it.
+# This workflow builds and uploads. It does not create releases or move tags,
+# so it needs no `contents: write` and a plugin that only wants a build
+# artifact is not made to grant it. wp-release-zip.yml attaches the checked
+# zip to a GitHub Release: it calls this workflow and takes the artifact by
+# the `artifact_id`, `package_zip_sha256` and `manifest_sha256` outputs.
 on:
   workflow_call:
     inputs:
@@ -91,10 +92,14 @@ on:
         type: string
         default: ""
       # Empty keeps the script's defaults: 10240 (the WordPress.org upload
-      # limit, a hard stop no level lowers) and 5120. Above 25600 is refused.
+      # limit, a hard stop no level lowers) and 5120. Above 25600 is refused
+      # unless dist_allow_oversize is true.
       dist_max_size_kb:
         type: string
         default: ""
+      dist_allow_oversize:
+        type: boolean
+        default: false
       dist_warn_size_kb:
         type: string
         default: ""
@@ -143,6 +148,15 @@ on:
       manifest:
         description: The sorted file list written by `verify_dist` next to the zip, else empty.
         value: ${{ jobs.build.outputs.manifest }}
+      artifact_id:
+        description: The id of the uploaded artifact, empty when `upload_artifact` is false.
+        value: ${{ jobs.build.outputs.artifact_id }}
+      package_zip_sha256:
+        description: The sha256 of the uploaded zip, empty when `zip` or `upload_artifact` is false.
+        value: ${{ jobs.build.outputs.package_zip_sha256 }}
+      manifest_sha256:
+        description: The sha256 of the uploaded manifest, empty when there is none.
+        value: ${{ jobs.build.outputs.manifest_sha256 }}
 
 jobs:
   build:
@@ -155,6 +169,9 @@ jobs:
       package_zip: ${{ steps.build.outputs.package_zip }}
       version: ${{ steps.build.outputs.version }}
       manifest: ${{ steps.dist.outputs.manifest }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      package_zip_sha256: ${{ steps.hash.outputs.package_zip_sha256 }}
+      manifest_sha256: ${{ steps.hash.outputs.manifest_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
         with:
@@ -469,6 +486,7 @@ jobs:
           DIST_LEVEL: ${{ inputs.dist_level }}
           WP_GUARDS_RULE_LEVELS: ${{ inputs.dist_rule_levels }}
           MAX_SIZE_KB: ${{ inputs.dist_max_size_kb }}
+          ALLOW_OVERSIZE: ${{ inputs.dist_allow_oversize }}
           WARN_SIZE_KB: ${{ inputs.dist_warn_size_kb }}
           REQUIRED_FILES: ${{ inputs.dist_required_files }}
           EXTRA_FORBIDDEN: ${{ inputs.dist_extra_forbidden }}
@@ -510,6 +528,7 @@ jobs:
           [[ -n "$WARN_SIZE_KB" ]] && args+=(--warn-size-kb "$WARN_SIZE_KB")
           [[ -n "$MIN_POT_STRINGS" ]] && args+=(--min-pot-strings "$MIN_POT_STRINGS")
           [[ "$ALLOW_TRUNK" == "true" ]] && args+=(--allow-trunk)
+          [[ "$ALLOW_OVERSIZE" == "true" ]] && args+=(--allow-oversize)
           add_list --required "$REQUIRED_FILES"
           add_list --extra-forbidden "$EXTRA_FORBIDDEN"
           add_list --allow-entry "$ALLOW_ENTRIES"
@@ -620,7 +639,38 @@ jobs:
             ${{ steps.build.outputs.artifact_path }}
             ${{ steps.dist.outputs.manifest }}
 
+      # What a later job compares its download with: the checked copies the
+      # upload below sends, not the files they were copied from. The
+      # publication check hands over one directory, with each file under the
+      # name it has in the artifact.
+      - name: Hash the package
+        id: hash
+        if: ${{ (inputs.upload_artifact) && steps.ci_publication_check_1.outcome == 'success' }}
+        shell: bash
+        env:
+          PACKAGE_ZIP: ${{ steps.build.outputs.package_zip }}
+          MANIFEST: ${{ steps.dist.outputs.manifest }}
+          CHECKED: ${{ steps.ci_publication_check_1.outputs.paths }}
+        run: |
+          set -euo pipefail
+          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
+          # sum_of <original>: the sha256 of the checked copy of that name.
+          sum_of() {
+            local copy
+            copy="${CHECKED}/$(basename -- "$1")"
+            if [[ ! -f "$copy" || -L "$copy" ]]; then
+              echo "::error::the publication check handed over no copy of $(basename -- "$1")" >&2
+              return 1
+            fi
+            "${h[@]}" "$copy" | cut -d' ' -f1
+          }
+          zip_sum=""; manifest_sum=""
+          if [[ -n "$PACKAGE_ZIP" ]]; then zip_sum="$(sum_of "$PACKAGE_ZIP")"; fi
+          if [[ -n "$MANIFEST" ]]; then manifest_sum="$(sum_of "$MANIFEST")"; fi
+          { echo "package_zip_sha256=${zip_sum}"; echo "manifest_sha256=${manifest_sum}"; } >> "$GITHUB_OUTPUT"
+
       - name: Upload the package
+        id: upload
         if: ${{ (inputs.upload_artifact) && steps.ci_publication_check_1.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 @ 2026-10-07
         with:

@@ -169,3 +169,14 @@ notes:
     stand-in `gh`. What no test here reaches is the real `gh pr create`, the
     push with the job token, and the commit under the outbound guard's hooks
     on a runner.
+  wp-release-zip.yml: >-
+    Driven as a dry run: the build with every rule at `error`, the artifact
+    taken by id in the `upload` job, both files compared with the build job's
+    sha256, the publication check in release mode, and the two reads of a real
+    release of this repository with the job token. The upload step never runs
+    in a self-test: it would attach files to a release of this repository. It
+    and the two steps before it are driven by
+    `tests/wp_release_zip_verdicts.sh` against a stand-in `gh`. What no test
+    here reaches is the real `gh release upload --clobber` with the job token,
+    on a published and on a draft release, the read back of the assets it is
+    followed by, and a tag the real API reports as missing.
