@@ -58,7 +58,31 @@ on:
       site_title:
         type: string
         default: WP Test Site
+      # Empty runs no meta-check. `default` runs script-helpers'
+      # ci_wp_plugin_meta_check.sh on the plugin source: the directory
+      # requirements Plugin Check does not cover (header against readme,
+      # license, readme sections, .pot, leftovers). It reads the files as text
+      # and runs no PHP. Any other value is a `wp eval-file` script of the
+      # caller's, a path the wpcli container can read.
       meta_check_script:
+        type: string
+        default: ""
+      # The three below apply to `meta_check_script: default` only.
+      # error, warn or off for every rule not set in meta_rule_levels. Empty
+      # keeps each rule's default: error, except meta.license-file and
+      # meta.uninstall (warn).
+      meta_level:
+        type: string
+        default: ""
+      # "id=level,id=level", e.g. "meta.uninstall=off,meta.pot=warn". off
+      # skips the rule.
+      meta_rule_levels:
+        type: string
+        default: ""
+      # Comma- or newline-separated directories, relative to plugin_src, that
+      # the source rules and meta.dev-leftovers skip, e.g. tests. .git,
+      # node_modules and vendor are always skipped.
+      meta_exclude:
         type: string
         default: ""
       php_version:
@@ -461,6 +485,9 @@ jobs:
           WPC_CLEANUP: ${{ inputs.cleanup }}
         run: |
           set -euo pipefail
+          # `default` is the meta-check step below, not a file for wp eval-file.
+          meta_script="$WPC_META_CHECK_SCRIPT"
+          if [[ "$meta_script" == "default" ]]; then meta_script=""; fi
           # Empty (the default) gets a random password per run: an input is
           # shown with the run, and this one sits on a command line.
           if [[ -z "$WPC_ADMIN_PASSWORD" ]]; then
@@ -484,7 +511,7 @@ jobs:
             --admin-password "$WPC_ADMIN_PASSWORD" \
             --admin-email "$WPC_ADMIN_EMAIL" \
             --site-title "$WPC_SITE_TITLE" \
-            --meta-check-script "$WPC_META_CHECK_SCRIPT" \
+            --meta-check-script "$meta_script" \
             --php-lint-command "$WPC_PHP_LINT_COMMAND" \
             --phpcs-warning-command "$WPC_PHPCS_WARNING_COMMAND" \
             --phpunit-command "$WPC_PHPUNIT_COMMAND" \
@@ -493,6 +520,65 @@ jobs:
             --exclude-files "$WPC_EXCLUDE_FILES" \
             --fail-on-findings "$WPC_FAIL_ON_FINDINGS" \
             --cleanup "$WPC_CLEANUP"
+
+      # The default meta-check, after Plugin Check so that one run reports
+      # both; it runs when Plugin Check failed too. An error-level rule that
+      # fails exits 1 and fails the job whatever fail_on_findings says: the
+      # levels are what make a rule blocking. meta-check.json lands in out_dir,
+      # beside plugin-check.json, and is uploaded with it.
+      # Values as environment, not interpolated: a list or level holding a
+      # quote would otherwise break the quoting or run as code.
+      - name: Plugin meta-check
+        if: ${{ !cancelled() && inputs.meta_check_script == 'default' }}
+        shell: bash
+        env:
+          HELPER: ${{ runner.temp }}/script-helpers/scripts/ci_wp_plugin_meta_check.sh
+          META_PLUGIN_SRC: ${{ inputs.plugin_src }}
+          META_PLUGIN_SLUG: ${{ inputs.plugin_slug }}
+          META_PLUGIN_DIR: ${{ inputs.plugin_dir }}
+          META_OUT_DIR: ${{ inputs.out_dir }}
+          META_LEVEL: ${{ inputs.meta_level }}
+          WP_GUARDS_RULE_LEVELS: ${{ inputs.meta_rule_levels }}
+          META_EXCLUDE: ${{ inputs.meta_exclude }}
+        run: |
+          set -euo pipefail
+          [[ -f "$HELPER" ]] || { echo "::error::ci_wp_plugin_meta_check.sh is not in the script-helpers checkout"; exit 1; }
+          # The slug is the directory WordPress installs the plugin in: the
+          # one the stack mounts it at.
+          slug="${META_PLUGIN_DIR:-${META_PLUGIN_SLUG%%/*}}"
+          # The library's own checkouts are not the plugin.
+          args=(--dir . --exclude .ci-helpers-scripts --exclude .ci-helpers-publication)
+          if [[ -n "$slug" ]]; then args+=(--slug "$slug"); fi
+          # "dir/file.php" names the main file. Any other form leaves the
+          # script to find it: <slug>.php, else the file with a Plugin Name.
+          main="${META_PLUGIN_SLUG#*/}"
+          if [[ "$META_PLUGIN_SLUG" == */* && "$main" != */* && "$main" == *.php ]]; then
+            args+=(--main-file "$main")
+          fi
+          # One flag per non-empty item of a comma- or newline-separated list.
+          add_list() {
+            local flag="$1" item
+            while IFS= read -r item; do
+              item="${item#"${item%%[![:space:]]*}"}"
+              item="${item%"${item##*[![:space:]]}"}"
+              [[ -n "$item" ]] && args+=("$flag" "$item")
+            done < <(printf '%s\n' "${2//,/$'\n'}")
+            return 0
+          }
+          add_list --exclude "$META_EXCLUDE"
+          if [[ -n "$META_LEVEL" ]]; then args+=(--level "$META_LEVEL"); fi
+          # out_dir is relative to the workspace, the step's directory here.
+          case "$META_OUT_DIR" in
+            /*) out="$META_OUT_DIR" ;;
+            *) out="$PWD/$META_OUT_DIR" ;;
+          esac
+          # The script refuses a report path that is a symlink, or that leaves
+          # the plugin through one, so nothing here touches the file itself.
+          mkdir -p "$out"
+          args+=(--json "$out/meta-check.json")
+          # From the plugin's directory, so its .wp-guards.yml is read.
+          cd -- "$META_PLUGIN_SRC"
+          "$HELPER" "${args[@]}"
 
       - name: Reserve trusted publication action directory
         id: ci_publication_prepare
@@ -582,16 +668,20 @@ jobs:
           NODE_OPTIONS: ""
         with:
           metadata: |
-            name: ${{ inputs.artifact_name }}
+            name: ${{ inputs.artifact_name }}${{ strategy.job-total > 1 && format('-{0}', matrix.combo.label) || '' }}
           mode: artifact
           paths: ${{ inputs.out_dir }}
 
+      # One artifact per leg: with more than one, each is named
+      # <artifact_name>-<leg>, e.g. plugin-check-results-wp7.1-php8.4. Two legs
+      # uploading one name fail the second with a conflict. A single leg keeps
+      # the plain name.
       - name: Upload artifacts
         if: ${{ (inputs.upload_artifact) && steps.ci_publication_check_1.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 @ 2026-10-07
         with:
           include-hidden-files: true
-          name: ${{ inputs.artifact_name }}
+          name: ${{ inputs.artifact_name }}${{ strategy.job-total > 1 && format('-{0}', matrix.combo.label) || '' }}
           path: ${{ steps.ci_publication_check_1.outputs.paths }}
           if-no-files-found: warn
 
