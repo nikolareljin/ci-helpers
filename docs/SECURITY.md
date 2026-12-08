@@ -160,7 +160,8 @@ exist. A `GITHUB_PATH` entry can still shadow every other tool (`python3`,
 `node`, `php`, `cargo` and the like, which a toolchain step selects there),
 and those tools where the system has no copy (`gh` on macOS). A step
 that holds a token, password or licence (`github_release.sh`,
-`docker_login.sh`, `unity_test.sh`) sources `lib_path.sh secret` instead:
+`docker_login.sh`, `unity_test.sh`, `wp_org_deploy.sh`) sources
+`lib_path.sh secret` instead:
 its `PATH` is the links, `/usr/bin` and `/bin` only, and the step's `PATH`
 is dropped.
 

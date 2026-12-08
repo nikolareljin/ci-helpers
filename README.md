@@ -1,4 +1,4 @@
-![ci-helpers - shared GitHub Actions workflows for CI/CD. 84 reusable workflows, 28 stack presets, 14 actions.](docs/assets/hero.svg)
+![ci-helpers - shared GitHub Actions workflows for CI/CD. 85 reusable workflows, 28 stack presets, 14 actions.](docs/assets/hero.svg)
 
 [![Latest Release](https://img.shields.io/github/v/release/nikolareljin/ci-helpers?style=flat-square&logo=github&color=2ea44f&label=release)](https://github.com/nikolareljin/ci-helpers/releases/latest)
 [![License](https://img.shields.io/github/license/nikolareljin/ci-helpers?style=flat-square)](LICENSE)
@@ -25,7 +25,7 @@ Includes:
 - `release-rc-pr.yml` as a reusable `workflow_call` workflow — add 10 lines to any repo to get automatic release PRs on `release/*` branch pushes.
 - Vendored [`script-helpers`](https://github.com/nikolareljin/script-helpers) to reuse common Bash logging/utilities.
 - Preset workflows for common stacks (Shell, Java, Kotlin, Rust, C#, Node, React, Python, PHP, Laravel, Django, Pimcore, Go, Godot, Unity, Docker, Playwright, Cypress, GitHub Pages).
-- WordPress plugins: `wp-phpunit.yml` (PHPUnit against the WordPress test suite), `wp-plugin-check.yml` (Plugin Check over a WordPress/PHP matrix, with a default meta-check of header, readme and license and a block asset dependency check on every WordPress version), `wp-build.yml` (the release zip), `wp-dist-guard.yml` (the release zip, checked), `wp-release-gate.yml` (one version in every file, on release branches and tags) and `wp-pot.yml` (the POT regenerated, a pull request when it changed). See [WordPress](docs/presets.md#wordpress).
+- WordPress plugins: `wp-phpunit.yml` (PHPUnit against the WordPress test suite), `wp-plugin-check.yml` (Plugin Check over a WordPress/PHP matrix, with a default meta-check of header, readme and license and a block asset dependency check on every WordPress version), `wp-build.yml` (the release zip), `wp-dist-guard.yml` (the release zip, checked), `wp-release-gate.yml` (one version in every file, on release branches and tags), `wp-pot.yml` (the POT regenerated, a pull request when it changed) and `wp-org-deploy.yml` (the checked zip committed to WordPress.org SVN from the release run). See [WordPress](docs/presets.md#wordpress).
 - pnpm presets: `pnpm.yml` (monorepo CI with optional JUnit test result upload), `pnpm-playwright.yml` (Playwright E2E), `pnpm-cypress.yml` (Cypress component/E2E).
 - Optional E2E runs (Playwright/Cypress) via `e2e_command`.
 
@@ -111,6 +111,7 @@ jobs:
 - `.github/workflows/wp-dist-guard.yml`: WordPress plugin release zip, checked for dev files, dotfiles, symlinks, secrets and size, uploaded with its manifest
 - `.github/workflows/wp-release-gate.yml`: WordPress plugin version consistency on release branches and tags (`Version:`, `Stable tag:`, version constant, `package.json`, `composer.json`, changelog entries)
 - `.github/workflows/wp-pot.yml`: WordPress plugin POT regenerated with stable headers (no dates, no e-mail placeholders); opens a pull request only when the POT changed
+- `.github/workflows/wp-org-deploy.yml`: WordPress plugin deploy to WordPress.org SVN on the release tag (build, payload check, version against the tag, probe, one commit to `/trunk`, `/tags/<version>` and `/assets`); a dry run on any other ref
 - `.github/workflows/laravel.yml`, `.github/workflows/django.yml`: Laravel and Django presets with a database in Docker
 - `.github/workflows/pimcore.yml`, `.github/workflows/pimcore-bundle-check.yml`: Pimcore bundle checks in your compose stack
 - `.github/workflows/codeql-scan.yml`: reusable CodeQL scan

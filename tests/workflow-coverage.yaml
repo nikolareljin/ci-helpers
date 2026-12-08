@@ -169,3 +169,18 @@ notes:
     stand-in `gh`. What no test here reaches is the real `gh pr create`, the
     push with the job token, and the commit under the outbound guard's hooks
     on a runner.
+  wp-org-deploy.yml: >-
+    Driven as a dry run on a fixture whose slug has no WordPress.org
+    repository: the build with the payload check, the artifact handed to the
+    `check` job, the `Version:` read from the zip and the probe, which must
+    answer 404 and upload nothing. The `gate` job is off in that leg, because
+    this repository's own release pull requests are not releases of the
+    fixture. The `deploy` job never runs in a self-test: it needs a tag, a
+    WordPress.org repository and an account. `tests/wp_org_deploy_verdicts.sh`
+    runs its deploy step as written, and `scripts/wp_org_deploy.sh`, against a
+    local `svnserve` with one account, and checks that neither credential is
+    in the log, the outputs, the summary or an `svn` command line. What no
+    test here reaches is plugins.svn.wordpress.org itself: its HTTPS basic
+    authentication, a commit to a real plugin repository, the `environment`
+    input with a real GitHub Environment, and GitHub's masking of the two
+    secrets in a real run.

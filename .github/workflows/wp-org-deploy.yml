@@ -1,0 +1,584 @@
+name: wp-org-deploy
+# Deploy a WordPress plugin to its WordPress.org Subversion repository:
+# build the zip, check it, and commit its files to /trunk, /tags/<version>
+# and /assets in one commit.
+#
+# Call it from the workflow that publishes the GitHub Release, on the tag. A
+# tag pushed with GITHUB_TOKEN starts no workflow, so `on: push: tags:` never
+# fires for a tag that auto-tag.yml created. auto-tag-release.yml dispatches
+# the release workflow at the tag instead; that run's ref is the tag, and it
+# calls this workflow after the release job.
+#
+# Jobs:
+#   gate    wp-release-gate.yml: on a tag or a release/X.Y.Z pull request,
+#           every version source in the tree names that version.
+#   build   wp-build.yml with verify_dist: the zip is built once, checked
+#           with script-helpers' ci_wp_verify_dist.sh and uploaded as an
+#           artifact. Nothing is rebuilt after this job.
+#   check   no secrets, no token scope: takes the artifact, compares the
+#           plugin's Version: with the tag, then asks
+#           plugins.svn.wordpress.org for the slug. 200: deploy. 404: the
+#           plugin has no repository yet, so the run stops here with a
+#           notice. Anything else fails.
+#   deploy  only on a tag, with `dry_run` false and a repository that
+#           exists. The one job that sees SVN_USERNAME and SVN_PASSWORD, in
+#           one step. It runs no code from the plugin: the Subversion client
+#           from the runner's package archive and this library's
+#           scripts/wp_org_deploy.sh, on the artifact whose sha256 the check
+#           job recorded.
+#
+# Pass the two secrets by name, never with `secrets: inherit`. Keeping them
+# in a GitHub Environment limited to release tags, named in `environment`,
+# leaves the deploy job as the only one that can read them. A pull request,
+# a branch and a `dry_run` run build, check and probe, and upload nothing.
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        # ubuntu-24.04 until the ondrej/php PPA ships a suite for ubuntu-latest
+        # (26.04); scripts/check_php_runner.py holds PHP jobs to it. The deploy
+        # job installs Subversion with apt.
+        default: ubuntu-24.04
+      working_directory:
+        type: string
+        default: "."
+      # Empty keys the group on the slug.
+      concurrency_key:
+        type: string
+        default: ""
+      submodules:
+        type: string
+        default: "false"
+      # The WordPress.org plugin slug: lower-case letters, digits and -. It is
+      # the directory inside the zip and the repository name on
+      # plugins.svn.wordpress.org.
+      slug:
+        type: string
+        required: true
+      # The file with the plugin header, in the plugin's root. Empty:
+      # <slug>.php.
+      main_file:
+        type: string
+        default: ""
+      php_version:
+        type: string
+        default: "8.3"
+      node_version:
+        type: string
+        default: "22"
+      # The two build commands of wp-build.yml. Empty skips that half.
+      composer_command:
+        type: string
+        default: "composer install --no-dev --optimize-autoloader --prefer-dist --no-interaction"
+      # Run only when the plugin has a package.json.
+      asset_command:
+        type: string
+        default: "npm ci && npm run build"
+      # rsync-style excludes. Empty uses the plugin's .distignore when it has
+      # one, and wp-build.yml's default list otherwise.
+      exclude_from:
+        type: string
+        default: ""
+      # Check the zip with script-helpers' ci_wp_verify_dist.sh before it is
+      # uploaded. false deploys a zip nothing checked.
+      verify_dist:
+        type: boolean
+        default: true
+      # The verify_dist settings of wp-build.yml, passed through.
+      dist_level:
+        type: string
+        default: ""
+      dist_rule_levels:
+        type: string
+        default: ""
+      dist_max_size_kb:
+        type: string
+        default: ""
+      dist_warn_size_kb:
+        type: string
+        default: ""
+      dist_required_files:
+        type: string
+        default: ""
+      dist_extra_forbidden:
+        type: string
+        default: ""
+      dist_allow_entries:
+        type: string
+        default: ""
+      dist_min_pot_strings:
+        type: string
+        default: ""
+      dist_allow_trunk:
+        type: boolean
+        default: false
+      # Run wp-release-gate.yml on the tree. false when the caller runs that
+      # workflow itself, with its own inputs.
+      release_gate:
+        type: boolean
+        default: true
+      # level and rule_levels of wp-release-gate.yml, e.g.
+      # "release.upgrade-notice=off".
+      release_level:
+        type: string
+        default: ""
+      release_rule_levels:
+        type: string
+        default: ""
+      # Banners, icons and screenshots for /assets, relative to
+      # working_directory. A plugin without the directory leaves /assets
+      # alone; empty never touches /assets.
+      assets_dir:
+        type: string
+        default: ".wordpress-org"
+      # true: build, check and probe; upload nothing, on any ref.
+      dry_run:
+        type: boolean
+        default: false
+      # A GitHub Environment for the deploy job. The caller still passes
+      # SVN_USERNAME and SVN_PASSWORD by name; the job receives the
+      # Environment's values, and its protection rules (tags only, required
+      # reviewers) apply. Empty: none.
+      environment:
+        type: string
+        default: ""
+      artifact_name:
+        type: string
+        default: wp-org-deploy-package
+      retention_days:
+        type: number
+        default: 7
+      # Applied to each job.
+      timeout_minutes:
+        type: number
+        default: 20
+    secrets:
+      SVN_USERNAME:
+        description: >
+          The WordPress.org account that commits. Needed only by a run that
+          deploys; a deploy without it fails before anything is sent.
+        required: false
+      SVN_PASSWORD:
+        description: >
+          The SVN password of that account, set under Account & Security on
+          the WordPress.org profile. Needed only by a run that deploys.
+        required: false
+    outputs:
+      version:
+        description: The plugin's `Version:` as read from the zip.
+        value: ${{ jobs.check.outputs.version }}
+      svn_repository:
+        description: "`exists` when plugins.svn.wordpress.org has a repository for the slug, `missing` when it answered 404."
+        value: ${{ jobs.check.outputs.svn }}
+      deployed:
+        description: "`true` when this run committed to WordPress.org, else `false`."
+        value: ${{ jobs.deploy.outputs.deployed || 'false' }}
+      revision:
+        description: The Subversion revision of the commit, empty when nothing was committed.
+        value: ${{ jobs.deploy.outputs.revision }}
+
+# One deploy per plugin at a time, never cancelled: a second tag waits for
+# the first commit. Runs that cannot deploy key on the ref and give way to a
+# newer run of it.
+concurrency:
+  group: >-
+    ci-helpers-wp-org-deploy-${{ inputs.concurrency_key || inputs.slug }}-${{
+    github.ref_type == 'tag' && !inputs.dry_run && 'svn' || github.ref }}
+  cancel-in-progress: ${{ !(github.ref_type == 'tag' && !inputs.dry_run) }}
+
+# Node 24 for JavaScript actions: Node 20 is deprecated.
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  # On a tag (or a release/X.Y.Z pull request) the versions in the tree must
+  # be the release. Any other ref is skipped there with a notice.
+  gate:
+    if: ${{ inputs.release_gate }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/wp-release-gate.yml
+    with:
+      working_directory: ${{ inputs.working_directory }}
+      concurrency_key: wp-org-deploy-${{ inputs.concurrency_key || inputs.slug }}
+      submodules: ${{ inputs.submodules }}
+      main_file: ${{ inputs.main_file || format('{0}.php', inputs.slug) }}
+      level: ${{ inputs.release_level }}
+      rule_levels: ${{ inputs.release_rule_levels }}
+      timeout_minutes: ${{ inputs.timeout_minutes }}
+
+  build:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/wp-build.yml
+    with:
+      runner: ${{ inputs.runner }}
+      working_directory: ${{ inputs.working_directory }}
+      submodules: ${{ inputs.submodules }}
+      php_version: ${{ inputs.php_version }}
+      node_version: ${{ inputs.node_version }}
+      slug: ${{ inputs.slug }}
+      composer_command: ${{ inputs.composer_command }}
+      asset_command: ${{ inputs.asset_command }}
+      exclude_from: ${{ inputs.exclude_from }}
+      zip: true
+      verify_dist: ${{ inputs.verify_dist }}
+      dist_level: ${{ inputs.dist_level }}
+      dist_rule_levels: ${{ inputs.dist_rule_levels }}
+      dist_max_size_kb: ${{ inputs.dist_max_size_kb }}
+      dist_warn_size_kb: ${{ inputs.dist_warn_size_kb }}
+      dist_required_files: ${{ inputs.dist_required_files }}
+      dist_extra_forbidden: ${{ inputs.dist_extra_forbidden }}
+      dist_allow_entries: ${{ inputs.dist_allow_entries }}
+      dist_min_pot_strings: ${{ inputs.dist_min_pot_strings }}
+      dist_allow_trunk: ${{ inputs.dist_allow_trunk }}
+      upload_artifact: true
+      artifact_name: ${{ inputs.artifact_name }}
+      retention_days: ${{ inputs.retention_days }}
+      timeout_minutes: ${{ inputs.timeout_minutes }}
+
+  # No checkout, no secret and no token scope: the artifact, the tag and one
+  # anonymous request. A skipped gate is the caller's choice (release_gate);
+  # a failed one stops here.
+  check:
+    needs: [gate, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.gate.result == 'success' || needs.gate.result == 'skipped') }}
+    permissions: {}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      package: ${{ steps.package.outputs.package }}
+      sha256: ${{ steps.package.outputs.sha256 }}
+      svn: ${{ steps.probe.outputs.svn }}
+      mode: ${{ steps.probe.outputs.mode }}
+    steps:
+      - name: Download the package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2 @ 2026-10-16
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: ${{ runner.temp }}/wp-org-deploy-package
+
+      # Values as environment, not interpolated: an input holding a quote
+      # would otherwise break the quoting or run as code. GITHUB_REF_TYPE and
+      # GITHUB_REF_NAME are the runner's own, for the event that called this.
+      - name: Check the package and the version
+        id: package
+        shell: bash
+        env:
+          SLUG: ${{ inputs.slug }}
+          MAIN_FILE: ${{ inputs.main_file }}
+          PACKAGE_DIR: ${{ runner.temp }}/wp-org-deploy-package
+        run: |
+          set -euo pipefail
+          version_re='^[0-9]+\.[0-9]+(\.[0-9]+)*(-[0-9A-Za-z.]+)?$'
+          if [[ ! "$SLUG" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]; then
+            echo "::error::slug is not a WordPress.org plugin slug: lower-case letters, digits and -"
+            exit 2
+          fi
+          main="${MAIN_FILE:-${SLUG}.php}"
+          if [[ ! "$main" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*\.php$ ]]; then
+            echo "::error::main_file is a .php file name in the plugin's root, not a path or an option"
+            exit 2
+          fi
+
+          # Exactly one zip for the slug. The slug holds no pattern
+          # characters, so the glob is literal up to the *.
+          zip=""; found=0
+          for candidate in "$PACKAGE_DIR/${SLUG}-"*.zip; do
+            [[ -f "$candidate" && ! -L "$candidate" ]] || continue
+            zip="$candidate"; found=$((found + 1))
+          done
+          if [[ "$found" -ne 1 ]]; then
+            echo "::error::the build artifact holds ${found} files named ${SLUG}-*.zip; expected one"
+            exit 1
+          fi
+          package="$(basename "$zip")"
+          if [[ ! "$package" =~ ^[a-z0-9-]+-[0-9A-Za-z.+-]+\.zip$ ]]; then
+            echo "::error::the zip in the build artifact is not named <slug>-<version>.zip"
+            exit 1
+          fi
+
+          # To a file first: a pipe that grep closes early would end unzip
+          # with SIGPIPE, and pipefail would report that.
+          header="$(mktemp)"
+          trap 'rm -f "$header"' EXIT
+          if ! unzip -p "$zip" "${SLUG}/${main}" > "$header" 2>/dev/null; then
+            echo "::error::the zip has no ${SLUG}/${main}; set main_file to the file with the plugin header"
+            exit 1
+          fi
+          # As WordPress reads it: the first Version: line, any case, behind
+          # comment characters.
+          version="$(grep -i -m 1 -E '^[[:space:]/*#@]*Version:' "$header" | tr -d '\r' \
+            | sed -E 's/^[^:]*:[[:space:]]*//; s/[[:space:]]*$//' || true)"
+          if [[ ! "$version" =~ $version_re ]]; then
+            echo "::error::${SLUG}/${main} in the zip has no Version: header that is a version (1.2.3, 1.2.3-rc.1)"
+            exit 1
+          fi
+
+          # On a tag the zip must be that release. Checked here, before the
+          # probe step: a mismatch ends the job with no request to
+          # WordPress.org. A tag that is not a version is not printed.
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            tag="${GITHUB_REF_NAME:-}"
+            tag="${tag#[vV]}"
+            if [[ ! "$tag" =~ $version_re ]]; then
+              echo "::error::the tag is not a version (1.2.3 or v1.2.3); nothing was sent to WordPress.org"
+              exit 1
+            fi
+            if [[ "$tag" != "$version" ]]; then
+              echo "::error::the tag is ${tag} and ${main} in the zip says Version: ${version}; nothing was sent to WordPress.org"
+              exit 1
+            fi
+          fi
+
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256="$(sha256sum < "$zip" | cut -d' ' -f1)"
+          else
+            sha256="$(shasum -a 256 < "$zip" | cut -d' ' -f1)"
+          fi
+          {
+            echo "version=${version}"
+            echo "package=${package}"
+            echo "sha256=${sha256}"
+          } >> "$GITHUB_OUTPUT"
+          echo "${package}: Version ${version}, sha256 ${sha256}"
+
+      # One anonymous GET, no redirect followed. 200: the plugin has a
+      # repository. 404: it has none yet (not submitted, or not approved), so
+      # there is nothing to deploy to. Any other answer is not read as either.
+      - name: Probe the WordPress.org SVN repository
+        id: probe
+        shell: bash
+        env:
+          SLUG: ${{ inputs.slug }}
+          VERSION: ${{ steps.package.outputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          SVN_URL: https://plugins.svn.wordpress.org/${{ inputs.slug }}/
+        run: |
+          set -euo pipefail
+          code="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+            --max-time 30 --retry 3 --retry-delay 5 "$SVN_URL" || true)"
+          case "$code" in
+            200) svn=exists ;;
+            404) svn=missing ;;
+            *)
+              echo "::error::${SVN_URL} answered HTTP ${code:-nothing}; expected 200 (a repository to deploy to) or 404 (none yet)"
+              exit 1
+              ;;
+          esac
+
+          if [[ "$svn" == missing ]]; then
+            mode=skip
+            why="plugins.svn.wordpress.org has no repository for ${SLUG} (HTTP 404). The zip was built and checked; nothing was uploaded."
+          elif [[ "$DRY_RUN" == "true" ]]; then
+            mode=skip
+            why="dry_run is on. The zip was built and checked and the repository exists; nothing was uploaded."
+          elif [[ "${GITHUB_REF_TYPE:-}" != "tag" ]]; then
+            mode=skip
+            why="This run is not on a tag. The zip was built and checked; nothing was uploaded."
+          else
+            mode=deploy
+            why="${SLUG} ${VERSION} goes to WordPress.org in the deploy job."
+          fi
+          if [[ "$mode" == skip ]]; then echo "::notice::WordPress.org upload skipped: ${why}"; else echo "$why"; fi
+          {
+            echo "svn=${svn}"
+            echo "mode=${mode}"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### wp-org-deploy"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Plugin | \`${SLUG}\` |"
+            echo "| Version | \`${VERSION}\` |"
+            echo "| WordPress.org repository | ${svn} |"
+            echo "| Upload | ${mode} |"
+            echo
+            echo "${why}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # The only job with the credentials. It runs nothing from the plugin: no
+  # build, no script of the tree. The tag and dry_run are tested here again,
+  # by GitHub, not only read from the check job's output.
+  deploy:
+    needs: [build, check]
+    if: ${{ !cancelled() && needs.check.result == 'success' && needs.check.outputs.mode == 'deploy' && github.ref_type == 'tag' && !inputs.dry_run }}
+    permissions:
+      contents: read
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    environment: ${{ inputs.environment }}
+    outputs:
+      deployed: ${{ steps.svn.outputs.deployed }}
+      revision: ${{ steps.svn.outputs.revision }}
+    steps:
+      # The library's scripts, at this workflow's commit, before anything
+      # else is in the workspace.
+      - name: Check out ci-helpers scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-helpers-scripts
+          sparse-checkout: |
+            scripts
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Isolate ci-helpers scripts
+        id: ci_lib
+        shell: sh
+        env:
+          WF_SHA: ${{ job.workflow_sha }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 WF_SHA="$WF_SHA" RUNNER_TEMP="$RUNNER_TEMP" GITHUB_OUTPUT="$GITHUB_OUTPUT" /bin/bash --noprofile --norc .ci-helpers-scripts/scripts/lib_isolate.sh
+
+      # The client from the runner's package archive, installed before the
+      # step that holds the credentials. The deploy step's PATH is /usr/bin
+      # and /bin only, so it must be there.
+      - name: Install Subversion
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -x /usr/bin/svn ]]; then
+            if [[ ! -x /usr/bin/apt-get ]]; then
+              echo "::error::no /usr/bin/svn and no apt-get to install it; the deploy job needs an Ubuntu runner"
+              exit 1
+            fi
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends subversion
+          fi
+          /usr/bin/svn --version --quiet
+
+      # The plugin's tree at the tag, for the files of assets_dir only.
+      # Nothing in it is run.
+      - name: Checkout the plugin for its assets
+        if: ${{ inputs.assets_dir != '' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: ${{ inputs.submodules }}
+          path: wp-org-source
+
+      - name: Download the package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2 @ 2026-10-16
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: ${{ runner.temp }}/wp-org-deploy-package
+
+      # SVN_USERNAME and SVN_PASSWORD reach this step only, as environment.
+      # The script hands the user name to svn in a private config file and
+      # the password on stdin; neither is an argument, and neither is
+      # printed. SVN_URL is fixed: the credentials go to WordPress.org and
+      # nowhere else.
+      - name: Deploy to WordPress.org
+        id: svn
+        shell: sh
+        env:
+          LIB: ${{ steps.ci_lib.outputs.lib }}
+          LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
+          SLUG: ${{ inputs.slug }}
+          VERSION: ${{ needs.check.outputs.version }}
+          PACKAGE_ZIP: ${{ runner.temp }}/wp-org-deploy-package/${{ needs.check.outputs.package }}
+          ZIP_SHA256: ${{ needs.check.outputs.sha256 }}
+          SVN_URL: https://plugins.svn.wordpress.org/${{ inputs.slug }}
+          ASSETS_DIR: ${{ inputs.assets_dir != '' && format('{0}/wp-org-source/{1}/{2}', github.workspace, inputs.working_directory, inputs.assets_dir) || '' }}
+          ASSETS_ROOT: ${{ github.workspace }}/wp-org-source
+          SVN_USERNAME: ${{ secrets.SVN_USERNAME }}
+          SVN_PASSWORD: ${{ secrets.SVN_PASSWORD }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 -u LD_PRELOAD -u LD_LIBRARY_PATH -u LD_AUDIT -u DYLD_INSERT_LIBRARIES -u DYLD_LIBRARY_PATH /bin/bash --noprofile --norc -c 'set +xv -f +o posix; export STEP_PATH="$PATH"; keep=($1); shift; u=(); ok=0; seen=0; bad=0; m="CI_HELPERS_ENV_END.$$.$RANDOM.$RANDOM.$RANDOM"; while IFS= read -r -d "" e; do if [[ "$ok" == 1 ]]; then bad=1; elif [[ "$e" == "$m" ]]; then ok=1; elif [[ "$e" != *=* || "$e" == =* ]]; then bad=1; else n="${e%%=*}"; [[ "$n" != PATH ]] || seen=1; k=0; for a in "${keep[@]}"; do [[ "$n" != "$a" ]] || k=1; done; [[ "$k" == 1 ]] || u+=(-u "$n"); fi; done < <(/usr/bin/env -0 && printf "%s\0" "$m"); [[ "$ok" == 1 && "$seen" == 1 && "$bad" == 0 ]] || { echo "::error::could not list the environment, or it holds an entry env -u cannot remove; nothing runs."; exit 1; }; exec /usr/bin/env "${u[@]}" PATH=/usr/bin:/bin LANG=C.UTF-8 "$@"' ci-helpers-env 'HOME STEP_PATH LIB LIB_HASH SLUG VERSION PACKAGE_ZIP ZIP_SHA256 SVN_URL ASSETS_DIR ASSETS_ROOT SVN_USERNAME SVN_PASSWORD GITHUB_OUTPUT GITHUB_STEP_SUMMARY GITHUB_ACTIONS RUNNER_TEMP CI' \
+            /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
+          [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
+          [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
+          run_lib="$(/usr/bin/mktemp -d "$LIB.run.XXXXXX")"
+          trap '/bin/chmod -R u+w "$run_lib"; /bin/rm -rf -- "$run_lib"' EXIT
+          /bin/cp -RP "$LIB/." "$run_lib/"
+          [[ -z "$(cd "$run_lib" && /usr/bin/find . ! -type f ! -type d -print)" ]] || { echo "::error::the library copy holds something other than files and directories."; exit 1; }
+          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
+          now="$(cd "$run_lib" && export LC_ALL=C && { /usr/bin/find . -type d -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 /usr/bin/printf 'd %s\n'; /usr/bin/find . -type f -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 "${h[@]}"; } | "${h[@]}" | /usr/bin/cut -d' ' -f1)"
+          [[ "$now" == "$LIB_HASH" ]] || { echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }
+          . "$run_lib/scripts/lib_path.sh" secret
+          /bin/bash "$run_lib/scripts/wp_org_deploy.sh"
+          CI_HELPERS_RUN
+          )"
+
+      # The copies are read-only; a self-hosted runner clears its _temp
+      # between jobs and needs them writable again.
+      - name: Release ci-helpers library copy
+        if: ${{ always() }}
+        shell: sh
+        env:
+          LIB_0: ${{ steps.ci_lib.outputs.lib }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          for d in "$LIB_0" "$LIB_1"; do
+            if [ -n "$d" ] && [ -d "$d" ]; then /bin/chmod -R u+w "$d"; /bin/rm -rf -- "$d"; fi
+          done
