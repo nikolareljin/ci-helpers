@@ -3267,10 +3267,13 @@ With `release_tag` the `fetch` job downloads `<slug>.zip` and
 `<slug>-manifest.txt` from the release and refuses the zip unless all of these
 hold; a refusal fails the run before the probe and before any secret is read:
 
-- its sha256 is the digest GitHub recorded for the asset;
-- its sha256 is `zip_sha256`, when that input is set (pass the `zip_sha256`
-  output of `wp-release-zip.yml`). With no digest from GitHub and no
-  `zip_sha256` the run fails: there is no hash to compare with;
+- its sha256 is `zip_sha256`: pass the `zip_sha256` output of
+  `wp-release-zip.yml` from the same run. A run that can deploy (a tag,
+  `dry_run` off) fails without it, and the `deploy` job does not start;
+- its sha256 is the digest GitHub recorded for the asset. This is a second
+  check, on the download. It is stored with the asset, so whoever can replace
+  the asset replaces it too: alone it is accepted only by a run that cannot
+  deploy;
 - it holds one directory, `<slug>/`, with the files the manifest lists and no
   other;
 - it passes the payload check again (`verify_dist`, with the `dist_*` inputs
@@ -3430,7 +3433,7 @@ Inputs:
 - `php_version` (string, default `8.3`)
 - `node_version` (string, default `22`)
 - `release_tag` (string, default `""`) - the tag of a GitHub Release that holds `<slug>.zip` and `<slug>-manifest.txt`; set: that zip is deployed and nothing is built, and `php_version`, `node_version`, `composer_command`, `asset_command` and `exclude_from` are not used. Empty: the workflow builds its own zip.
-- `zip_sha256` (string, default `""`) - with `release_tag`: the sha256 the release zip must have, the `zip_sha256` output of `wp-release-zip.yml`; empty: only the digest GitHub recorded is compared
+- `zip_sha256` (string, default `""`) - with `release_tag`: the sha256 the release zip must have, the `zip_sha256` output of `wp-release-zip.yml`. Required for a run that can deploy (a tag, `dry_run` off); a run that cannot deploy may leave it empty and compares only the digest GitHub recorded
 - `composer_command` (string, default `composer install --no-dev --optimize-autoloader --prefer-dist --no-interaction`) - as in `wp-build.yml`; empty skips it
 - `asset_command` (string, default `npm ci && npm run build`) - as in `wp-build.yml`; runs only when the plugin has a `package.json`
 - `exclude_from` (string, default `""`) - as in `wp-build.yml`; empty uses the plugin's `.distignore`

@@ -23,7 +23,8 @@ name: wp-org-deploy
 #           and uploaded as an artifact. Nothing is rebuilt after this job.
 #   fetch   with release_tag, in place of build. `contents: read`: takes
 #           <slug>.zip and <slug>-manifest.txt from that release, compares
-#           the zip with the digest GitHub recorded and with `zip_sha256`,
+#           the zip with `zip_sha256` (required to deploy) and with the
+#           digest GitHub recorded,
 #           and its file list with the manifest, runs ci_wp_verify_dist.sh
 #           on it and uploads it as the artifact.
 #   check   no secrets, no token scope: takes the artifact, compares the
@@ -132,8 +133,10 @@ on:
         type: string
         default: ""
       # With release_tag: the sha256 the zip must have, the zip_sha256 output
-      # of wp-release-zip.yml. Empty: the digest GitHub recorded for the
-      # asset is the only hash compared.
+      # of wp-release-zip.yml in the same run. Required for a run that can
+      # deploy (a tag, dry_run off): the digest GitHub reports for the asset
+      # changes with the asset, so it does not say which zip this is. A run
+      # that cannot deploy may leave it empty and compares the digest only.
       zip_sha256:
         type: string
         default: ""
@@ -271,8 +274,9 @@ jobs:
 
   # release_tag set: nothing is built. The zip is the asset <slug>.zip of
   # that release, the file wp-release-zip.yml attached, taken with its
-  # manifest. It must be the file GitHub recorded (the asset's digest) and,
-  # when zip_sha256 is given, the file that workflow hashed; it must hold
+  # manifest. It must be the file that workflow hashed (zip_sha256, which
+  # a run that can deploy must give) and the file GitHub recorded (the
+  # asset's digest, never the only check before a deploy); it must hold
   # the files its manifest lists; and the payload check runs on it again.
   # The check and deploy jobs then take it exactly as they take a build.
   fetch:
@@ -372,6 +376,7 @@ jobs:
           SLUG: ${{ inputs.slug }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           EXPECT_SHA256: ${{ inputs.zip_sha256 }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
           fail() { echo "::error::$*"; exit 1; }
@@ -384,6 +389,12 @@ jobs:
           fi
           if [[ -n "$EXPECT_SHA256" && ! "$EXPECT_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
             fail "zip_sha256 is not a sha256: 64 lower-case hex digits"
+          fi
+          # A run that can deploy needs zip_sha256. The digest GitHub reports
+          # is stored with the asset: whoever can replace the asset replaces
+          # the digest with it, so it is no proof of which zip this is.
+          if [[ -z "$EXPECT_SHA256" && "${GITHUB_REF_TYPE:-}" == "tag" && "$DRY_RUN" != "true" ]]; then
+            fail "zip_sha256 is empty. A run that can deploy a release zip needs the sha256 it must have: pass the zip_sha256 output of wp-release-zip.yml. Nothing is deployed."
           fi
           zip_name="${SLUG}.zip"
           manifest_name="${SLUG}-manifest.txt"
@@ -411,8 +422,10 @@ jobs:
             fail "the download did not leave exactly ${zip_name} and ${manifest_name}"
           fi
 
-          # The download is the recorded file, and the file wp-release-zip.yml
-          # hashed. With neither hash there is nothing to compare with.
+          # The download is the file wp-release-zip.yml hashed (zip_sha256),
+          # and the file GitHub recorded. The digest is a second check, on
+          # the download; alone it is accepted only by a run that cannot
+          # deploy (see above). With neither hash there is nothing to compare.
           if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
           sum="$("${h[@]}" "$zip" | cut -d' ' -f1)"
           if [[ -z "$digest" && -z "$EXPECT_SHA256" ]]; then
@@ -868,9 +881,11 @@ jobs:
   # The only job with the credentials. It runs nothing from the plugin: no
   # build, no script of the tree. The tag and dry_run are tested here again,
   # by GitHub, not only read from the check job's output.
+  # A zip from a release deploys only with zip_sha256: tested here again, by
+  # GitHub, as the tag and dry_run are.
   deploy:
     needs: [build, check]
-    if: ${{ !cancelled() && needs.check.result == 'success' && needs.check.outputs.mode == 'deploy' && github.ref_type == 'tag' && !inputs.dry_run }}
+    if: ${{ !cancelled() && needs.check.result == 'success' && needs.check.outputs.mode == 'deploy' && github.ref_type == 'tag' && !inputs.dry_run && (inputs.release_tag == '' || inputs.zip_sha256 != '') }}
     permissions:
       contents: read
     runs-on: ${{ inputs.runner }}

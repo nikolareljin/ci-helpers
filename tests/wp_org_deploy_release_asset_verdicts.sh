@@ -9,8 +9,10 @@
 #              vendored ci_wp_verify_dist.sh and a real gitleaks.
 #              The assets are made as wp-release-zip.yml makes them, from
 #              tests/fixtures/wp-plugin-dist. That zip is taken and its
-#              Version: accepted. A zip that is not the one `zip_sha256`
-#              names, a download that is not the file GitHub recorded, an
+#              Version: accepted. A run that can deploy with no
+#              `zip_sha256`, an asset replaced together with its digest, a
+#              zip that is not the one `zip_sha256` names, a download that
+#              is not the file GitHub recorded, an
 #              asset with no hash to compare with, a zip whose files are not
 #              the manifest's, a missing asset, a zip with a credential, and
 #              a release_tag that is not the zip's version or the run's tag
@@ -96,8 +98,8 @@ env = assets["env"]
 if assets.get("id") != "assets" or env.get("GH_TOKEN") != "${{ github.token }}":
     errs.append("the fetch step must be id assets and read with the job token")
 if env.get("RELEASE_TAG") != "${{ inputs.release_tag }}" or env.get("EXPECT_SHA256") != "${{ inputs.zip_sha256 }}" \
-        or env.get("SLUG") != "${{ inputs.slug }}":
-    errs.append("the fetch step must take slug, release_tag and zip_sha256 as environment")
+        or env.get("SLUG") != "${{ inputs.slug }}" or env.get("DRY_RUN") != "${{ inputs.dry_run }}":
+    errs.append("the fetch step must take slug, release_tag, zip_sha256 and dry_run as environment")
 if verify.get("if") != "${{ inputs.verify_dist }}" or verify["env"].get("PACKAGE_ZIP") != "${{ steps.assets.outputs.zip }}":
     errs.append("the verify step must check the fetched zip, when verify_dist is on")
 if verify.get("working-directory") != "${{ inputs.working_directory }}":
@@ -124,6 +126,8 @@ if "needs.fetch.result == 'success'" not in check.get("if", "") or "fetch" not i
     errs.append("check must run after a fetch as after a build")
 if "needs.check.outputs.mode == 'deploy'" not in deploy.get("if", "") or "github.ref_type == 'tag'" not in deploy.get("if", ""):
     errs.append("deploy must still run only for mode deploy, on a tag")
+if not deploy.get("if", "").endswith("&& !inputs.dry_run && (inputs.release_tag == '' || inputs.zip_sha256 != '') }}"):
+    errs.append("deploy must not run for a release zip without zip_sha256")
 if step(deploy, "Deploy to WordPress.org")["env"].get("ZIP_SHA256") != "${{ needs.check.outputs.sha256 }}":
     errs.append("the deploy step must be given the sha256 the check job recorded")
 
@@ -348,11 +352,36 @@ fetch GH_DIGEST=none "EXPECT_SHA256=$good_sum"
 if [[ "$rc" != 0 || "$(out no-digest sha256)" != "$good_sum" ]]; then bad "no-digest: zip_sha256 alone was not enough (exit $rc)"; show no-digest
 else echo "ok   no-digest: with no digest from GitHub, a matching zip_sha256 is taken"; fi
 
-# The digest alone, with no zip_sha256.
+# The digest alone, with no zip_sha256: taken only by a run that cannot
+# deploy (a branch, or dry_run). On a tag with dry_run off it is refused
+# before gh is called, whatever the digest says.
 c="digest-only"; release
 fetch
-if [[ "$rc" != 0 || "$(out digest-only sha256)" != "$good_sum" ]]; then bad "digest-only: the recorded digest alone was not enough (exit $rc)"; show digest-only
-else echo "ok   digest-only: with no zip_sha256, the recorded digest is the hash compared"; fi
+if [[ "$rc" != 0 || "$(out digest-only sha256)" != "$good_sum" ]]; then bad "digest-only: on a branch the recorded digest alone was not enough (exit $rc)"; show digest-only; fi
+fetch GITHUB_REF_TYPE=tag GITHUB_REF_NAME=1.2.0 DRY_RUN=true
+if [[ "$rc" != 0 || "$(out digest-only sha256)" != "$good_sum" ]]; then bad "digest-only: in a dry run on a tag the recorded digest alone was not enough (exit $rc)"; show digest-only
+else echo "ok   digest-only: a run that cannot deploy takes the zip on the recorded digest"; fi
+c="must-hash"; release
+fetch GITHUB_REF_TYPE=tag GITHUB_REF_NAME=1.2.0 DRY_RUN=false
+refused "zip_sha256 is empty. A run that can deploy a release zip needs the sha256 it must have"
+if [[ "$(calls must-hash)" != 0 ]]; then bad "must-hash: gh was called before the missing zip_sha256 was refused"; fi
+fetch GITHUB_REF_TYPE=tag GITHUB_REF_NAME=1.2.0 DRY_RUN=false "EXPECT_SHA256=$good_sum"
+if [[ "$rc" != 0 || "$(out must-hash sha256)" != "$good_sum" ]]; then bad "must-hash: a deploying run with the right zip_sha256 was refused (exit $rc)"; show must-hash; fi
+
+# The asset replaced by someone who can write to the release: another zip,
+# its manifest, and the digest GitHub now reports for it all agree. Only
+# zip_sha256, which the uploader cannot change, tells the two apart.
+c="replaced"; release
+mkdir -p "$work/replaced.z"
+( cd "$work/replaced.z" && unzip -q "$good_zip" && echo '<?php // not the release' > "$slug/includes/added.php" && zip -qr "$assets/new.zip" "$slug" )
+mv "$assets/new.zip" "$assets/$slug.zip"
+unzip -Z1 "$assets/$slug.zip" | grep -v '/$' | sed "s|^$slug/||" | LC_ALL=C sort > "$assets/$slug-manifest.txt"
+fetch
+[[ "$rc" == 0 ]] || { bad "replaced: the replaced asset does not agree with its own digest and manifest, so this case shows nothing (exit $rc)"; show replaced; }
+fetch GITHUB_REF_TYPE=tag GITHUB_REF_NAME=1.2.0 DRY_RUN=false "EXPECT_SHA256=$good_sum"
+refused "$slug.zip on release 1.2.0 is not the zip zip_sha256 names; nothing is deployed"
+fetch GITHUB_REF_TYPE=tag GITHUB_REF_NAME=1.2.0 DRY_RUN=false
+refused "zip_sha256 is empty"
 
 # ------------------------------------------------------------ the manifest
 c="manifest"; release

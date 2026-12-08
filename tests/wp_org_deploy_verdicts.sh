@@ -145,7 +145,8 @@ for flag in ("--location", " -L", "--user", " -u "):
 
 # deploy: the only job with the credentials, on a tag, never in a dry run.
 want_if = ("${{ !cancelled() && needs.check.result == 'success' && needs.check.outputs.mode == 'deploy' && "
-           "github.ref_type == 'tag' && !inputs.dry_run }}")
+           "github.ref_type == 'tag' && !inputs.dry_run && "
+           "(inputs.release_tag == '' || inputs.zip_sha256 != '') }}")
 if deploy.get("if") != want_if or deploy.get("needs") != ["build", "check"]:
     errs.append(f"deploy must need build and check and run only if: {want_if}")
 if deploy.get("environment") != "${{ inputs.environment }}":
