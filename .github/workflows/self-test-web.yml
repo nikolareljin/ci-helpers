@@ -598,6 +598,136 @@ jobs:
           WP_ORG_DEPLOY_REQUIRE_SVN: "1"
         run: bash tests/wp_org_deploy_verdicts.sh
 
+  # wp-release-zip end to end as a dry run: the build with every rule at
+  # error, the artifact taken by id in the upload job, both files compared
+  # with the build job's sha256, the publication check in release mode, and
+  # the two reads of a real release with the job token. Tag 1.0.10 is a
+  # release of this repository on another commit, which a dry run reports as
+  # a notice. Nothing is attached. `contents: write` is what the called
+  # workflow's upload job declares; a caller that grants less is refused at
+  # startup. The key holds the run id: runs for one tag queue, and two pull
+  # requests must not wait on each other here.
+  wp-release-zip-dry-run-attaches-nothing:
+    permissions:
+      contents: write
+    uses: ./.github/workflows/wp-release-zip.yml
+    with:
+      working_directory: tests/fixtures/wp-plugin-dist
+      concurrency_key: self-test-${{ github.run_id }}
+      slug: wp-plugin-dist
+      composer_command: ""
+      min_pot_strings: "2"
+      required_files: includes/thing.php
+      tag: "1.0.10"
+      dry_run: true
+      artifact_name: wp-release-zip-dry-run
+
+  # What the leg above reported, against the artifact it built. A run that
+  # checked nothing would be green too.
+  wp-release-zip-reports-what-it-checked:
+    needs: wp-release-zip-dry-run-attaches-nothing
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2 @ 2026-10-16
+        with:
+          artifact-ids: ${{ needs.wp-release-zip-dry-run-attaches-nothing.outputs.artifact_id }}
+          path: ${{ runner.temp }}/release-zip
+      - name: The names, the sha256 and the release, and nothing uploaded
+        shell: bash
+        env:
+          VERSION: ${{ needs.wp-release-zip-dry-run-attaches-nothing.outputs.version }}
+          ZIP_NAME: ${{ needs.wp-release-zip-dry-run-attaches-nothing.outputs.zip_name }}
+          MANIFEST_NAME: ${{ needs.wp-release-zip-dry-run-attaches-nothing.outputs.manifest_name }}
+          ZIP_SHA256: ${{ needs.wp-release-zip-dry-run-attaches-nothing.outputs.zip_sha256 }}
+          UPLOADED: ${{ needs.wp-release-zip-dry-run-attaches-nothing.outputs.uploaded }}
+          RELEASE_URL: ${{ needs.wp-release-zip-dry-run-attaches-nothing.outputs.release_url }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$VERSION" != "1.2.0" || "$ZIP_NAME" != "wp-plugin-dist.zip" || "$MANIFEST_NAME" != "wp-plugin-dist-manifest.txt" || "$UPLOADED" != "false" ]]; then
+            echo "::error::outputs: version '${VERSION}', zip_name '${ZIP_NAME}', manifest_name '${MANIFEST_NAME}', uploaded '${UPLOADED}'"
+            exit 1
+          fi
+          cd "${RUNNER_TEMP}/release-zip"
+          got="$(find . -type f | LC_ALL=C sort | tr '\n' ' ')"
+          want="./wp-plugin-dist-1.2.0.manifest.txt ./wp-plugin-dist-1.2.0.zip "
+          if [[ "$got" != "$want" ]]; then
+            echo "::error::the artifact holds '${got}', expected '${want}'"
+            exit 1
+          fi
+          sum="$(sha256sum wp-plugin-dist-1.2.0.zip | cut -d' ' -f1)"
+          if [[ "$sum" != "$ZIP_SHA256" ]]; then
+            echo "::error::zip_sha256 is '${ZIP_SHA256}', the artifact's zip is ${sum}"
+            exit 1
+          fi
+          want_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/1.0.10"
+          if [[ "$RELEASE_URL" != "$want_url" ]]; then
+            echo "::error::release_url is '${RELEASE_URL}', expected ${want_url}"
+            exit 1
+          fi
+          # The dry run left the release as it was: no asset of either name.
+          assets="$(gh release view 1.0.10 --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+          if grep -qxF -e "$ZIP_NAME" -e "$MANIFEST_NAME" <<< "$assets"; then
+            echo "::error::release 1.0.10 holds ${ZIP_NAME} or ${MANIFEST_NAME} after a dry run"
+            exit 1
+          fi
+          echo "dry run verified: ${ZIP_NAME} (${sum}) checked against ${want_url}, nothing attached"
+
+  # The failing direction and the upload, which `uses:` cannot express and a
+  # self-test must not run for real: the workflow's own steps with the
+  # vendored script and the pinned gitleaks, then the upload job's steps
+  # against a stand-in gh. A package with a credential and one above the size
+  # limit never reach gh; a clean one is attached, and attached again.
+  wp-release-zip-real-verdicts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: Install the pinned gitleaks
+        id: gitleaks
+        shell: bash
+        run: |
+          set -euo pipefail
+          GITLEAKS_VERSION="$(awk -F= '$1 == "GITLEAKS_VERSION" { print $2; exit }' scanner-pins.env)"
+          export GITLEAKS_VERSION
+          bash scripts/install_gitleaks.sh
+      - name: A clean package is attached, a refused one never reaches gh
+        shell: bash
+        env:
+          GITLEAKS_BIN: ${{ steps.gitleaks.outputs.gl_bin }}
+        run: bash tests/wp_release_zip_verdicts.sh
+
+  # wp-org-deploy with `release_tag`, where the zip is the release asset and
+  # nothing is built. No release of this repository carries a plugin zip and
+  # a self-test must not attach one, so the fetch job's steps and the check
+  # job's version step run against a stand-in gh: the asset is taken when its
+  # sha256 and manifest agree, and refused when zip_sha256 names another
+  # file, the download is not the file GitHub recorded, or the zip holds a
+  # credential.
+  wp-org-deploy-release-asset-real-verdicts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: Install the pinned gitleaks
+        id: gitleaks
+        shell: bash
+        run: |
+          set -euo pipefail
+          GITLEAKS_VERSION="$(awk -F= '$1 == "GITLEAKS_VERSION" { print $2; exit }' scanner-pins.env)"
+          export GITLEAKS_VERSION
+          bash scripts/install_gitleaks.sh
+      - name: The release zip is taken, a zip that is not it is refused
+        shell: bash
+        env:
+          GITLEAKS_BIN: ${{ steps.gitleaks.outputs.gl_bin }}
+        run: bash tests/wp_org_deploy_release_asset_verdicts.sh
+
   # wp-smoke end to end on a plugin that meets every rule, on both legs: the
   # script-helpers checkout, the four images by digest, a REST namespace, an
   # option prefix and the plugin's own assertion script. That script fails
@@ -1540,9 +1670,13 @@ jobs:
       - wp-pot-uploads-a-changed-pot
       - wp-pot-uploads-the-generated-pot
       - wp-pot-real-verdicts
+      - wp-release-zip-dry-run-attaches-nothing
+      - wp-release-zip-reports-what-it-checked
+      - wp-release-zip-real-verdicts
       - wp-org-deploy-dry-run-uploads-nothing
       - wp-org-deploy-reports-the-skip
       - wp-org-deploy-real-verdicts
+      - wp-org-deploy-release-asset-real-verdicts
       - wp-smoke-passes-a-clean-plugin
       - wp-smoke-real-verdicts
       - laravel-runs-against-a-real-database

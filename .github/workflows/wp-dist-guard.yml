@@ -58,6 +58,10 @@ on:
       warn_size_kb:
         type: string
         default: ""
+      # Allow max_size_kb above 25600.
+      allow_oversize:
+        type: boolean
+        default: false
       required_files:
         type: string
         default: ""
@@ -121,6 +125,7 @@ jobs:
       dist_rule_levels: ${{ inputs.rule_levels }}
       dist_max_size_kb: ${{ inputs.max_size_kb }}
       dist_warn_size_kb: ${{ inputs.warn_size_kb }}
+      dist_allow_oversize: ${{ inputs.allow_oversize }}
       dist_required_files: ${{ inputs.required_files }}
       dist_extra_forbidden: ${{ inputs.extra_forbidden }}
       dist_allow_entries: ${{ inputs.allow_entries }}
