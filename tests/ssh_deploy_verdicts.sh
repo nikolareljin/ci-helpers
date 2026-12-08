@@ -129,6 +129,25 @@ for want in ("-o StrictHostKeyChecking=yes", "-o UserKnownHostsFile=./known_host
              "-o GlobalKnownHostsFile=/dev/null", "-F /dev/null", "-o BatchMode=yes"):
     if want not in src_code:
         errs.append(f"ssh_deploy.sh does not pass {want}")
+# The script's own variable names, from every assignment, `local`,
+# `declare`, `for`, `read`, `printf -v` and `mapfile` in it. One the caller
+# exported stays exported, with the value the script gives it, unless the
+# script unsets it first.
+plain = re.sub(r"'[^'\n]*'", "''", src_code)
+own = set(re.findall(r"(?m)(?:^|[;&|(]|\b(?:then|do|else)\b)\s*([a-z_][a-z0-9_]*)\+?=", plain))
+for rest in re.findall(r"\b(?:(?:local|declare|typeset|readonly)\s+|(?:read|mapfile|readarray)\s+(?=-))([^;<\n]*)", plain):
+    rest = re.sub(r'=(?:"[^"]*"|\S*)', "", rest)
+    own.update(n for n in re.findall(r"(?:^|\s)([a-z_][a-z0-9_]*)", rest) if n != "_")
+own.update(re.findall(r"\bfor\s+([a-z_][a-z0-9_]*)\s+in\b|\bprintf\s+-v\s+([a-z_][a-z0-9_]*)", plain))
+own = {n for group in own for n in ([group] if isinstance(group, str) else group) if n}
+first = re.search(r"(?m)^[a-z_][a-z0-9_]*=|^[a-z_][a-z0-9_]*\(\)", src_code).start()
+unset = set(" ".join(re.findall(r"(?m)^unset -v (.*)$", src_code[:first])).split())
+if own - unset:
+    errs.append(f"ssh_deploy.sh does not unset its own {sorted(own - unset)} before its first assignment: "
+                "a caller's export of that name would reach every child")
+if unset - own:
+    errs.append(f"ssh_deploy.sh unsets {sorted(unset - own)}, which it never assigns")
+open(f"{work}/own-names", "w").write("".join(f"{name}\n" for name in sorted(own)))
 for name in ins:
     if re.search(r"ssh_(opt|arg|flag|config)|strict|host_key_check", name):
         errs.append(f"input {name} looks like a way to change how ssh checks the host")
@@ -249,6 +268,7 @@ EOF
 cat > "$work/stub/rsync" <<'EOF'
 #!/bin/sh
 { printf 'rsync'; for a in "$@"; do printf ' [%s]' "$a"; done; printf '\n'; } >> "$CALLS"
+/usr/bin/env > "$CALLS.rsync-env"
 exit 0
 EOF
 chmod +x "$work/stub/ssh" "$work/stub/rsync"
@@ -435,11 +455,27 @@ ssh-keygen -q -t ed25519 -N '' -C other-host -f "$work/other_host_key"
 ssh-keygen -q -t ed25519 -N 'passphrase' -C locked -f "$work/locked_key"
 key="$(cat "$work/user_key")"
 known_stub="deploy.example.org $(cut -d' ' -f1,2 "$work/host_key.pub")"
+# The script's own variable names, exported by the caller: deploy gets
+# every one, and none may reach ssh or rsync. `_` is the shell's own.
+own_env=()
+while IFS= read -r own_name; do own_env+=("$own_name=caller-$own_name"); done < "$work/own-names"
+[[ ${#own_env[@]} -ge 20 ]] || { echo "FAIL premise: ssh_deploy.sh has ${#own_env[@]} variables of its own; expected 20 or more" >&2; exit 1; }
+# own_reached < <env record>: the lower-case names in it. An empty record
+# is reported too, and the callers count a missing one: neither shows
+# that nothing reached the tool.
+own_reached() {
+  local line seen=0
+  while IFS= read -r line; do
+    seen=1
+    case "$line" in _=*) ;; [a-z_]*=*) printf '%s ' "${line%%=*}" ;; esac
+  done
+  [[ "$seen" == 1 ]] || printf '(an empty record) '
+}
 # deploy <case> [NAME=value ...]: every secret set, then the overrides.
 deploy() {
   local c="$1"; shift
   run "$c" deploy PAYLOAD_DIR="$payload" REMOTE_PATH="${REMOTE:-/srv/app}" SSH_HOST="${HOST:-deploy.example.org}" \
-    SSH_USER="${LOGIN:-deploy}" SSH_KEY="$key" SSH_KNOWN_HOSTS="${KNOWN:-$known_stub}" "$@"
+    SSH_USER="${LOGIN:-deploy}" SSH_KEY="$key" SSH_KNOWN_HOSTS="${KNOWN:-$known_stub}" "${own_env[@]}" "$@"
 }
 deploy k1 SSH_KNOWN_HOSTS=
 refused k1 "an empty ssh_known_hosts" "ssh_known_hosts is empty"
@@ -543,6 +579,9 @@ else
     bad "the key is in ssh's arguments or environment, or in the output"
   fi
   if grep -q "^SSH_KEY=" "$calls.env"; then bad "SSH_KEY is in the environment ssh was started with"; fi
+  if [[ -n "$(own_reached < "$calls.env" || echo missing)$(own_reached < "$calls.rsync-env" || echo missing)" ]]; then
+    bad "the caller's export of the script's own $(own_reached < "$calls.env")reached ssh, $(own_reached < "$calls.rsync-env")reached rsync"
+  fi
   [[ "$(cat "$calls.keymode")" == 600 && "$(cat "$calls.dirmode")" == 700 ]] \
     || bad "the key file is $(cat "$calls.keymode") in a $(cat "$calls.dirmode") directory; expected 600 in 700"
   [[ "$(cat "$calls.known")" == "$known_stub" ]] || bad "the known_hosts file ssh read is not ssh_known_hosts"

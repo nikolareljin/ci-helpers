@@ -7,6 +7,7 @@
 
 ### Fixed
 
+- **`scripts/fly_deploy.sh`, `scripts/ssh_deploy.sh`**: a variable the caller exported under a name the script uses itself (`token`, `payload`, `host`, `tmp`, a `local` included) stayed exported with the value the script gave it, so every child got it. With `token` exported, `flyctl version`, `flyctl agent stop` and the config check were started with the Fly.io token in their environment; with `ssh_deploy.sh`, `ssh` and `rsync` got the script's settings and the path of the private key directory. Each script now unsets its own names before its first assignment. `fly-deploy.yml` and `ssh-deploy.yml` were not affected: each step starts the script from an environment that holds only the names it lists.
 - **`self-test (web)` `wp-check-*` legs**: Plugin Check reports `outdated_tested_upto_header` once WordPress 7.2 is current, so every fixture readme that says `Tested up to: 7.1` failed `wp-check-clean`. The nine readmes under `tests/fixtures/wp-*` now say `7.2`. `wp-check-error` keeps `6.3` on purpose: it is the outdated fixture. The fixtures need this bump after each WordPress release.
 
 ## 2026-12-08 — v1.1.0
