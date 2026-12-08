@@ -271,7 +271,7 @@ deploy() {
   [[ -n "${token//[[:space:]]/}" ]] \
     || fail "netlify_auth_token is not set. Pass the secret to the workflow by name; with the environment input, it is that GitHub Environment's. Create one under User settings, Applications, Personal access tokens on Netlify."
   case "$token" in
-    *[[:cntrl:]]*|*[[:space:]]*) fail "netlify_auth_token holds white space or a control character; it is one word" ;;
+    *[![:graph:]]*) fail "netlify_auth_token holds white space, a control character or a character that is not ASCII; it is one word" ;;
   esac
   private_home
 

@@ -562,8 +562,9 @@ cp "$work/hostile-py/start.py" "$work/hostile-py/sitecustomize.py"
 conf "{\"token\": \"$token\"}"
 deploy d1 NETLIFY_AUTH_TOKEN=; refused d1 "no token" "netlify_auth_token is not set"
 deploy d2 NETLIFY_AUTH_TOKEN=$'  \n'; refused d2 "a token of white space" "netlify_auth_token is not set"
-deploy d3 NETLIFY_AUTH_TOKEN="first${token}"$'\n'"second"; refused d3 "a token of two lines" "holds white space or a control character"
-deploy d3b NETLIFY_AUTH_TOKEN="Bearer ${token}"; refused d3b "a token of two words" "holds white space or a control character"
+deploy d3 NETLIFY_AUTH_TOKEN="first${token}"$'\n'"second"; refused d3 "a token of two lines" "holds white space, a control character"
+deploy d3b NETLIFY_AUTH_TOKEN="Bearer ${token}"; refused d3b "a token of two words" "holds white space, a control character"
+deploy d3c NETLIFY_AUTH_TOKEN="tok$(printf '\303\251')n"; refused d3c "a token that is not ASCII" "a character that is not ASCII"
 deploy d4 DEPLOY_SITE_ID=--help; refused d4 "a setting plan refuses, in deploy too" "site_id is not a Netlify site ID"
 deploy d5 NETLIFY_AUTH_TOKEN= NETLIFY_TOKEN="$token"; refused d5 "a token under a name the workflow does not set" "netlify_auth_token is not set"
 
@@ -824,6 +825,23 @@ if [[ "$rc" != 1 || -s "$work/stub.api" ]] || ! grep -q "'host.txt' is not a reg
   bad "netlify_api.py on a payload with a symlink: exit $rc, requests: $(api kinds)"; show a6
 else
   echo "ok   netlify_api.py: a symlink in the payload is not read, and nothing is sent"
+fi
+# A token that is not printable ASCII: refused, not sent and not a traceback.
+: > "$work/stub.api"
+rc=0; env -i NETLIFY_AUTH_TOKEN="tok$(printf '\342\200\231')en" LANG=C.UTF-8 /usr/bin/python3 -I "$lib/netlify_api.py" deploy "http://127.0.0.1:$port" "$site" production "$payload" > "$work/a7.log" 2>&1 || rc=$?
+if [[ "$rc" != 1 || -s "$work/stub.api" ]] || grep -q Traceback "$work/a7.log" || ! grep -q "not one word of printable ASCII" "$work/a7.log"; then
+  bad "netlify_api.py with a token that is not ASCII: exit $rc, requests: $(api kinds)"; show a7
+else
+  echo "ok   netlify_api.py: a token that is not printable ASCII is refused before any request"
+fi
+# A name that is not UTF-8: refused before the deploy is created.
+rm -rf "$work/latin"; mkdir "$work/latin"; echo x > "$work/latin/index.html"; echo y > "$work/latin/$(printf 'caf\351.html')"
+: > "$work/stub.api"
+rc=0; env -i NETLIFY_AUTH_TOKEN="$token" LANG=C.UTF-8 /usr/bin/python3 -I "$lib/netlify_api.py" deploy "http://127.0.0.1:$port" "$site" production "$work/latin" > "$work/a8.log" 2>&1 || rc=$?
+if [[ "$rc" != 1 || -s "$work/stub.api" ]] || grep -q Traceback "$work/a8.log" || ! grep -q "is not a UTF-8 name" "$work/a8.log"; then
+  bad "netlify_api.py on a name that is not UTF-8: exit $rc, requests: $(api kinds)"; show a8
+else
+  echo "ok   netlify_api.py: a name that is not UTF-8 is refused before any request"
 fi
 rc=0; /usr/bin/python3 -I "$lib/netlify_api.py" deploy > /dev/null 2>&1 || rc=$?
 if [[ "$rc" != 2 ]]; then bad "netlify_api.py with no arguments: exit $rc; expected 2"; else echo "ok   netlify_api.py: a usage error is exit 2"; fi

@@ -247,6 +247,10 @@ def digests(root):
         for name in sorted(names):
             full = os.path.join(base, name)
             rel = os.path.relpath(full, root).replace(os.sep, "/")
+            try:
+                rel.encode("utf-8")
+            except UnicodeEncodeError:
+                raise Failed(f"'{clean(rel)}' is not a UTF-8 name")
             digest = hashlib.new(FILE_DIGEST)
             try:
                 with open_file(full) as handle:
@@ -292,8 +296,8 @@ def wait_for(api, path, done, limit, doing):
 def deploy(origin, site, target, root):
     global token
     token = os.environ.pop("NETLIFY_AUTH_TOKEN", "")
-    if not token or re.search(r"\s|[\x00-\x1f\x7f]", token):
-        raise Failed("NETLIFY_AUTH_TOKEN is empty or is not one word")
+    if not re.fullmatch(r"[\x21-\x7e]+", token):
+        raise Failed("NETLIFY_AUTH_TOKEN is empty or is not one word of printable ASCII")
     if not SITE_RE.fullmatch(site):
         raise Failed("the site ID is not a Netlify site ID")
     if target not in ("production", "draft"):
