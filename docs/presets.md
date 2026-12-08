@@ -437,9 +437,9 @@ Workflows: `.github/workflows/wp-phpunit.yml`,
 `.github/workflows/wp-plugin-check.yml`, `.github/workflows/wp-build.yml`,
 `.github/workflows/wp-dist-guard.yml`, `.github/workflows/wp-release-gate.yml`,
 `.github/workflows/wp-pot.yml`, `.github/workflows/wp-release-zip.yml`,
-`.github/workflows/wp-smoke.yml`
+`.github/workflows/wp-smoke.yml`, `.github/workflows/wp-org-deploy.yml`
 
-Eight workflows cover a WordPress plugin. Use any of them alone.
+Nine workflows cover a WordPress plugin. Use any of them alone.
 
 | Workflow | Runs | script-helpers |
 |---|---|---|
@@ -451,8 +451,10 @@ Eight workflows cover a WordPress plugin. Use any of them alone.
 | [`wp-pot.yml`](workflows.md#wp-potyml) | On a push to the base branch: the POT is regenerated with stable headers and, when it changed, a pull request is opened with it | [`ci_wp_make_pot.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_make_potsh) |
 | [`wp-release-zip.yml`](workflows.md#wp-release-zipyml) | On a release tag: `wp-build.yml` with `verify_dist` on, then the checked zip and its manifest attached to the GitHub Release as `<slug>.zip` and `<slug>-manifest.txt` | [`ci_wp_build.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_buildsh), [`ci_wp_verify_dist.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_verify_distsh) |
 | [`wp-smoke.yml`](workflows.md#wp-smokeyml) | On the floor and the latest WordPress, in a Docker stack: the plugin activates, its pages answer 200 with nothing in `debug.log`, its REST namespaces answer, uninstall leaves nothing, and the same on multisite | [`ci_wp_smoke.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_smokesh) |
+| [`wp-org-deploy.yml`](workflows.md#wp-org-deployyml) | On the release tag: the zip is built and checked once, then committed to the plugin's WordPress.org Subversion repository (`/trunk`, `/tags/<version>`, `/assets`); any other ref is a dry run | [`ci_wp_build.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_buildsh), [`ci_wp_verify_dist.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_verify_distsh) |
 
 Each one runs the script-helpers script, so the same command runs on a laptop.
+The commit of `wp-org-deploy.yml` is this repository's `scripts/wp_org_deploy.sh`.
 [`php-scan.yml`](workflows.md#php-scanyml) also detects WordPress and adds a
 `WordPress` PHPCS standard run and a WP-CLI scan. The
 [`wp-plugin-check`](actions.md#wp-plugin-check) composite action runs Plugin
@@ -484,6 +486,8 @@ What the plugin needs:
   unless those rules are set to `off`.
 - For `wp-pot.yml`, a `Text Domain:` equal to `slug`, and a calling job that
   grants `contents: write` and `pull-requests: write`.
+- For `wp-org-deploy.yml`, a `Version:` equal to the release tag, the secrets
+  `SVN_USERNAME` and `SVN_PASSWORD`, and a run on the tag.
 - For `wp-release-zip.yml`, an existing release for `tag`, a run on that tag,
   and a calling job that grants `contents: write`.
 - For `wp-smoke.yml`, `wp_floor_image` set to the WordPress the plugin names
