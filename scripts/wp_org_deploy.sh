@@ -228,6 +228,9 @@ rc=0
 out="$(cd "$wc" && printf '%s\n' "$SVN_PASSWORD" | svn_do commit --password-from-stdin \
   -m "Release ${version}" . 2>&1)" || rc=$?
 anonymous_config
+# Read before the values are replaced: a short user name is part of
+# "Committed revision".
+revision="$(printf '%s\n' "$out" | sed -n 's/^Committed revision \([0-9][0-9]*\)\.$/\1/p' | tail -n 1)"
 # Shown without either value, whatever the server or the client put there.
 out="${out//"$SVN_PASSWORD"/***}"
 out="${out//"$SVN_USERNAME"/***}"
@@ -235,7 +238,6 @@ printf '%s\n' "$out"
 if [[ "$rc" != 0 ]]; then
   fail "the commit to ${url} failed. Check SVN_USERNAME and SVN_PASSWORD, and that the account may commit to ${slug}."
 fi
-revision="$(printf '%s\n' "$out" | sed -n 's/^Committed revision \([0-9][0-9]*\)\.$/\1/p' | tail -n 1)"
 
 # Read back from the server, not from the working copy.
 svn_do info "${url}/tags/${version}" >/dev/null 2>&1 \

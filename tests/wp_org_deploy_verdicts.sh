@@ -661,6 +661,16 @@ elif ! no_trace c1; then bad "a user name with %: a credential is in the output"
 else
   echo "ok   a user name with a % commits as itself, and /assets is created when missing"
 fi
+# A one-letter user name: replacing it in the output must not cost the
+# revision ("Committed revision N." holds most letters).
+user='e'
+repo e
+deploy e1 e 1.2.0 "$work/v1.zip"
+if [[ "$rc" != 0 || "$(out e1 deployed)" != true || "$(out e1 revision)" != 2 ]]; then
+  bad "a one-letter user name: exit $rc, revision '$(out e1 revision)'; expected 2"; show e1
+else
+  echo "ok   the revision is reported whatever the user name is"
+fi
 user='wporg-deploy-user'
 
 # ------------------------------------------------- the deploy step, as written
