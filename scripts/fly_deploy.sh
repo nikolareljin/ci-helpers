@@ -9,14 +9,18 @@
 #           Refused: a source outside SOURCE_ROOT, a device, fifo or socket,
 #           a symlink that is absolute or holds `..`, a name with a control
 #           character or a backslash, and a tree without DEPLOY_CONFIG.
-#   plan    Check PAYLOAD_DIR, the settings and the flyctl binary. No
-#           secret is read and Fly.io is not contacted.
+#   plan    Check PAYLOAD_DIR, the settings, the config file
+#           (scripts/fly_config_check.py: TOML, and every local file it
+#           names is inside the payload) and the flyctl binary. No secret
+#           is read and Fly.io is not contacted.
 #   deploy  The checks of plan, then `flyctl deploy` in PAYLOAD_DIR.
 #
 #   SOURCE_DIR        stage: the app directory (fly.toml, the Dockerfile)
 #   SOURCE_ROOT       stage: SOURCE_DIR must resolve inside this directory
 #   OUT_DIR           stage: an existing directory for payload.tar.gz
 #   PAYLOAD_EXCLUDES  stage: comma-separated rsync exclude patterns
+#   CONFIG_SHA256     stage: the sha256 the config file had before
+#                     build_command ran; a config that differs is refused
 #   PAYLOAD_DIR       plan, deploy: the unpacked payload
 #   DEPLOY_APP        plan, deploy: the Fly.io app (lower-case letters,
 #                     digits and -)
@@ -56,6 +60,7 @@ set -euo pipefail
 set +xv
 export LC_ALL=C
 
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fail() { echo "::error::fly_deploy: $*" >&2; exit 1; }
 output() { if [[ -n "${GITHUB_OUTPUT:-}" ]]; then echo "$1" >> "$GITHUB_OUTPUT"; fi; }
 summary() { if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then printf '%s\n' "$@" >> "$GITHUB_STEP_SUMMARY"; fi; }
@@ -155,6 +160,17 @@ stage() {
     esac
   done < <(find "$tree/payload" -type l -print)
   config_in "$tree/payload"
+  # CONFIG_SHA256: the config as it was checked out. A build_command that
+  # rewrites it would deploy a config that is in no commit.
+  if [[ -n "${CONFIG_SHA256:-}" ]]; then
+    if command -v sha256sum >/dev/null 2>&1; then
+      found="$(sha256sum < "$tree/payload/$config" | cut -d' ' -f1)"
+    else
+      found="$(shasum -a 256 < "$tree/payload/$config" | cut -d' ' -f1)"
+    fi
+    [[ "$found" == "$CONFIG_SHA256" ]] \
+      || fail "$config changed after the checkout: build_command wrote it. The config that is deployed is the one in the commit; keep build_command off it."
+  fi
   files="$(count_files "$tree/payload")"
   (cd "$tree" && COPYFILE_DISABLE=1 tar -czf "$out/payload.tar.gz" payload) \
     || fail "cannot pack the payload"
@@ -176,6 +192,11 @@ check_settings() {
     || fail "the payload holds something other than files, directories and symlinks"
   read_config
   config_in "$payload"
+  # The config is the caller's, and flyctl reads it with the token: every
+  # local file it names must be inside the payload.
+  [[ -x /usr/bin/python3 ]] || fail "/usr/bin/python3 is missing; the deploy runner needs Python 3.11 or later to check the config"
+  /usr/bin/python3 -I "$here/fly_config_check.py" "$payload" "$config" \
+    || fail "the config was refused (above); nothing was sent"
   files="$(count_files "$payload")"
 
   [[ -n "$app" ]] || fail "app is empty; name the Fly.io app to deploy"

@@ -163,11 +163,15 @@ notes:
     `tests/fly_deploy_verdicts.sh` runs that step as written, and
     `scripts/fly_deploy.sh` and `scripts/install_flyctl.sh`, with a stand-in
     flyctl and a stand-in download: the arguments, the token in the
-    environment of one call only, the private HOME, the refusals. What no
+    environment of one call only, the private HOME, the refusals, a config
+    that names a file outside the payload and a config the build rewrote.
+    What no
     test here reaches is Fly.io: a real `flyctl deploy` (the token accepted,
     the remote build, the rollout, a release command, the questions flyctl
     asks), the agent flyctl may leave running, `FLY_SEND_METRICS=false` as
-    flyctl reads it, the `environment` input with a real GitHub Environment,
+    flyctl reads it, which config keys flyctl opens as local files beyond
+    the ones `scripts/fly_config_check.py` lists, the `environment` input
+    with a real GitHub Environment,
     GitHub's masking of the secret in a real run, a `deploy_runner` that is
     macOS or arm64, and the `image`, `config`, `node_version`,
     `python_version`, `go_version` and `submodules` inputs.

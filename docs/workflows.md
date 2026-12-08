@@ -336,19 +336,19 @@ Two jobs:
 
 | Job | Holds | Does |
 |---|---|---|
-| `build` | `contents: read`, no secret | Checks out the caller, sets up the named toolchains, runs `build_command`, packs `working_directory` without `payload_excludes` as one tarball with a sha256 manifest |
-| `deploy` | `contents: read`, the token in one step | Checks out nothing of the caller's. Installs the pinned flyctl, checks the tarball against the manifest, unpacks it with `scripts/safe_untar.py`, checks the settings and that flyctl starts, then runs `scripts/fly_deploy.sh` |
+| `build` | `contents: read`, no secret | Checks out the caller, records the sha256 of the config file, sets up the named toolchains, runs `build_command`, packs `working_directory` without `payload_excludes` as one tarball with a sha256 manifest |
+| `deploy` | `contents: read`, the token in one step | Checks out nothing of the caller's. Installs the pinned flyctl, checks the tarball against the manifest, unpacks it with `scripts/safe_untar.py`, checks the settings, the config file and that flyctl starts, then runs `scripts/fly_deploy.sh` |
 
 Inputs:
 
 - `runner` (string, default `ubuntu-latest`) - the `build` job. It needs `rsync` and `tar`; a missing one fails with its name
-- `deploy_runner` (string, default `ubuntu-latest`) - the `deploy` job, which holds the token. Linux or macOS, x86_64 or arm64, with `curl`, `tar` and `/usr/bin/python3`; any other platform fails before a download
+- `deploy_runner` (string, default `ubuntu-latest`) - the `deploy` job, which holds the token. Linux or macOS, x86_64 or arm64, with `curl`, `tar` and a `/usr/bin/python3` that is 3.11 or later (the macOS system Python is older); any other platform fails before a download
 - `working_directory` (string, default `"."`) - the app directory: the config file and, without `image`, the Dockerfile. All of it is the build context
 - `fetch_depth` (number, default `1`), `submodules` (string, default `"false"`)
 - `node_version`, `python_version`, `go_version` (string, default `""`) - toolchains for `build_command`; empty sets none up. `go_version: go.mod` reads `<working_directory>/go.mod`
 - `build_command` (string, default `""`) - runs in `working_directory` before the files are packed, for files the Dockerfile copies and the repository does not hold; empty sends the tree as checked out
 - `app` (string, required) - the Fly.io app: lower-case letters, digits and `-`
-- `config` (string, default `fly.toml`) - the config file, relative to `working_directory`
+- `config` (string, default `fly.toml`) - the config file, relative to `working_directory`: a `.toml` file that is in the commit
 - `image` (string, default `""`) - a prebuilt image to roll out (`--image`), such as `registry.fly.io/my-app:v1`; empty builds the payload on Fly.io
 - `strategy` (string, default `""`) - `rolling`, `immediate`, `canary` or `bluegreen`; empty uses the `[deploy]` strategy of the config file
 - `payload_excludes` (string, default `.git`) - comma-separated rsync exclude patterns. A match is not packed, so it is not in the build context; `.dockerignore` still applies on top
@@ -390,11 +390,33 @@ No action, no install script and no checksums file is fetched. The check
 step then requires `flyctl version` to report that version. A dry run does
 both.
 
+### The config file is checked
+
+flyctl reads the config on the runner with the token in its environment, and
+a config can name local files that flyctl uploads to the app. Two checks keep
+a file of the runner's out of a deploy:
+
+- The `build` job records the sha256 of the config before `build_command`
+  runs and refuses to pack a config that differs. What is deployed is the
+  config in the commit; `build_command` cannot write it.
+- Before flyctl starts, in a dry run too, `scripts/fly_config_check.py`
+  parses the config as TOML and refuses a `dockerfile`, `ignorefile`,
+  `local_path`, `file`, `compose`, `fly_src` or `machine_config` value, in
+  any section, that is absolute, holds `..`, or resolves outside the app
+  directory through a symlink. `machine_config` may be inline JSON. A flat
+  `[env]`, `args`, `metadata`, `labels` or `headers` table holds the
+  caller's own names and is not read.
+
+A config in a subdirectory (`config: deploy/staging.toml`) names its
+Dockerfile without `..`.
+
 ### What the deploy refuses
 
 | Refused | Why |
 |---|---|
-| An app directory without the `config` file, or a `config` that is absolute, a symlink, or holds `.` or `..` | flyctl deploys an existing app from its config file |
+| An app directory without the `config` file, or a `config` that is absolute, a symlink, not a `.toml` file, not valid TOML, or holds `.` or `..` | flyctl deploys an existing app from its config file, and only a TOML config is checked |
+| A config that `build_command` changed | The deployed config is the one in the commit |
+| A config that names a local file by an absolute path, with `..`, or through a symlink out of the app directory | flyctl would upload a file of the runner's |
 | An `app` that is not lower-case letters, digits and `-`, an `image` with a space or a leading `-`, a `strategy` outside the four | Each becomes one flyctl argument |
 | A symlink that is absolute or holds `..`, a device, a fifo, a socket, a file name with a control character or a backslash | Leave it out with `payload_excludes` |
 | A payload over 8 GiB or 500000 entries | The limits of `scripts/safe_untar.py` |

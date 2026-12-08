@@ -17,6 +17,11 @@
 #              are refused.
 #              plan: the settings a deploy refuses, with flyctl started for
 #              `version` only and never with the token.
+#              the config: a file that is not TOML, and a `dockerfile`,
+#              `ignorefile`, `local_path`, compose or machine config file
+#              that is absolute, holds `..` or leaves the payload through a
+#              symlink, are refused in plan and in deploy before flyctl
+#              starts; a config the build rewrote is refused by stage.
 #              deploy with a stand-in flyctl: a missing token is refused
 #              before `flyctl deploy`; flyctl gets the token in its
 #              environment and not in its arguments, a private HOME that is
@@ -111,6 +116,10 @@ for label, t in (("fly-deploy.yml", code), ("fly_deploy.sh", src_code)):
             errs.append(f"{label} names {flag}")
     if re.search(r"(?m)(^|[;&|(]|\$\()\s*(docker|podman)\b", t):
         errs.append(f"{label} runs docker: the build is Fly.io's")
+if '/usr/bin/python3 -I "$here/fly_config_check.py" "$payload" "$config"' not in src_code:
+    errs.append("fly_deploy.sh must check the config with fly_config_check.py under /usr/bin/python3 -I")
+if not (src_code.index("fly_config_check.py") < src_code.index('"$flyctl" version')):
+    errs.append("the config is checked before flyctl is started at all")
 if 'args=(deploy --app "$app" --config "./$config" --remote-only)' not in src_code:
     errs.append("fly_deploy.sh must start flyctl as deploy --app <app> --config ./<config> --remote-only")
 started = sorted(m for m in re.findall(r'"\$flyctl" (\S+)', src_code) if m not in ("==", "&&", "]]"))
@@ -143,6 +152,19 @@ pack = step(build, "Pack and list the payload")
 build_step = step(build, "Build")
 if build_step.get("if") != "${{ inputs.build_command != '' }}" or build_step["env"] != {"BUILD_COMMAND": "${{ inputs.build_command }}"}:
     errs.append("the Build step takes build_command from its env, only when it is set")
+record = step(build, "Record the config file")
+bnames = [s.get("name") for s in build["steps"]]
+if not (bnames.index("Record the config file") < bnames.index("Build") < bnames.index("Pack and list the payload")):
+    errs.append("the config is recorded before Build, and packed after it")
+for s in build["steps"][:bnames.index("Record the config file")]:
+    if "run" in s and s.get("name") not in ("Reserve ci-helpers scripts directory", "Isolate ci-helpers scripts"):
+        errs.append(f"build step {s.get('name')} runs a script before the config is recorded")
+if record.get("id") != "config" or "if" in record or "${{" in record["run"]:
+    errs.append("the record step is id config, runs always and splices no expression")
+if record["env"] != {"WORKDIR": "${{ inputs.working_directory }}", "DEPLOY_CONFIG": "${{ inputs.config }}"}:
+    errs.append("the record step reads working_directory and config from its env")
+if pack["env"].get("CONFIG_SHA256") != "${{ steps.config.outputs.sha256 }}":
+    errs.append("the pack step must get the recorded digest as CONFIG_SHA256")
 if build["outputs"] != {"artifact": "${{ steps.stage.outputs.artifact }}", "manifest": "${{ steps.stage.outputs.manifest }}"}:
     errs.append("build must hand over the artifact name and the manifest")
 
@@ -223,6 +245,7 @@ for name, value in (("deployed", "${{ jobs.deploy.outputs.deployed || 'false' }}
 if deploy["outputs"] != {"deployed": "${{ steps.fly.outputs.deployed }}", "files": "${{ steps.plan.outputs.files }}"}:
     errs.append("the deploy job reports deployed from the deploy step and files from the check step")
 
+open(f"{work}/record.sh", "w").write(record["run"])
 for key, s in (("pack", pack), ("isolate", isolate), ("plan", plan), ("fly", fly), ("release", release)):
     open(f"{work}/{key}.sh", "w").write(s["run"])
     open(f"{work}/{key}.env", "w").write("".join(f"{k}\n" for k, v in s["env"].items() if v == ""))
@@ -457,6 +480,12 @@ stage s12 "$src/pipe" "fifo"
 if [[ "$rc" != 0 || "$(out s12 files)" != 1 ]]; then bad "stage with the fifo excluded: exit $rc"; show s12
 else echo "ok   stage: what payload_excludes names is not read at all"; fi
 rm -rf "$src/pipe" "$src/empty-app"
+good_sha="$(sha "$src/fly.toml" | cut -d' ' -f1)"
+stage s13 "$src" ".git,drafts" CONFIG_SHA256="$good_sha"
+if [[ "$rc" != 0 || "$(out s13 files)" != 5 ]]; then bad "stage with the config's own digest: exit $rc"; show s13
+else echo "ok   stage: a config that is the one recorded before the build passes"; fi
+stage s14 "$src" ".git,drafts" CONFIG_SHA256="$(printf 'another config' | sha | cut -d' ' -f1)"
+stage_refused s14 "a config the build rewrote" "fly.toml changed after the checkout"
 
 # ---------------------------------------------------------------------- plan
 RUN_CWD="$work"
@@ -605,6 +634,130 @@ fi
 run u1 publish
 if [[ "$rc" != 2 ]]; then bad "an unknown mode: exit $rc; expected 2"; else echo "ok   an unknown mode is a usage error"; fi
 
+# ---------------------------------------------------------- plan, the config
+# The config is the caller's and flyctl reads it with the token: a local
+# file it names must be inside the payload. cfg <text>: a copy of the
+# payload whose fly.toml is <text>.
+cfg() {
+  chmod -R u+w "$work/cp" 2>/dev/null || true
+  rm -rf "$work/cp"; cp -RP "$payload" "$work/cp"
+  printf '%s\n' "$1" > "$work/cp/fly.toml"
+}
+cfg_plan() { plan "$1" PAYLOAD_DIR="$work/cp" "${@:2}"; }
+cfg_refused() {  # <label> <message>: plan and deploy both refuse, and flyctl never starts
+  cfg_plan c1
+  if [[ -s "$work/calls" ]]; then bad "$1: flyctl was started on a refused config: $(tr '\n' ';' < "$work/calls")"; fi
+  refused c1 "config with $1" "$2"
+  deploy c2 PAYLOAD_DIR="$work/cp"
+  refused c2 "config with $1, in deploy too" "$2"
+}
+base='app = "ci-helpers-fixture"'
+cfg "$base"$'\n[build]\n  dockerfile = "/etc/hostname"'
+cfg_refused "an absolute build.dockerfile" "build.dockerfile is an absolute path"
+cfg "$base"$'\n[build]\n  dockerfile = "../../etc/hostname"'
+cfg_refused "a build.dockerfile with .." "build.dockerfile holds a '..' segment"
+cfg "$base"$'\n[build]\n  dockerfile = "bin/../../Dockerfile"'
+cfg_refused "a build.dockerfile with .. in the middle" "build.dockerfile holds a '..' segment"
+cfg "$base"$'\n[build]\n  ignorefile = "/home/runner/.netrc"'
+cfg_refused "an absolute build.ignorefile" "build.ignorefile is an absolute path"
+cfg "$base"$'\n[build]\n  dockerfile = "~/Dockerfile"'
+cfg_refused "a build.dockerfile under ~" "build.dockerfile is an absolute path"
+cfg "$base"$'\n[[files]]\n  guest_path = "/data/key"\n  local_path = "/home/runner/.ssh/id_ed25519"'
+cfg_refused "an absolute files.local_path" "files[0].local_path is an absolute path"
+cfg "$base"$'\n[[files]]\n  guest_path = "/a"\n  raw_value = "eA=="\n[[files]]\n  guest_path = "/b"\n  local_path = "../../../etc/passwd"'
+cfg_refused "a second files.local_path with .." "files[1].local_path holds a '..' segment"
+cfg "$base"$'\n[processes]\n  app = "run"\n[[machine.files]]\n  guest_path = "/b"\n  local_path = "/etc/passwd"'
+cfg_refused "a local_path in a nested section" "machine.files[0].local_path is an absolute path"
+cfg "$base"$'\n[[vm]]\n  [[vm.containers]]\n    [[vm.containers.files]]\n      local_path = "/proc/self/environ"'
+cfg_refused "a local_path three sections down" "vm[0].containers[0].files[0].local_path is an absolute path"
+cfg "$base"$'\n[experimental]\n  machine_config = "/etc/machine.json"'
+cfg_refused "an absolute machine_config file" "experimental.machine_config is an absolute path"
+cfg "$base"$'\n[build.compose]\n  file = "../compose.yml"'
+cfg_refused "a compose file with .." "build.compose.file holds a '..' segment"
+cfg "$base"$'\n[build]\n  dockerfile = 7'
+cfg_refused "a dockerfile that is not a string" "build.dockerfile is not a string"
+cfg "$base"$'\n[build]\n  dockerfile = "docker\\\\Dockerfile"'
+cfg_refused "a dockerfile with a backslash" "holds a control character or a backslash"
+cfg "$base"$'\n[build]\n  dockerfile = "Dockerfile"'; ln -s /etc "$work/cp/esc"
+printf '%s\n' "$base" '[build]' '  dockerfile = "esc/hostname"' > "$work/cp/fly.toml"
+cfg_refused "a dockerfile through a symlink out of the payload" "build.dockerfile resolves outside the app directory"
+cfg "$base"; ln -s /etc/hostname "$work/cp/hosts"
+printf '%s\n' "$base" '[[files]]' '  guest_path = "/h"' '  local_path = "hosts"' > "$work/cp/fly.toml"
+cfg_refused "a local_path that is a symlink out of the payload" "files[0].local_path resolves outside the app directory"
+# A table named like a map of the caller's own names is skipped only when
+# it is flat.
+cfg "$base"$'\n[env]\n  A = "1"\n[[env.files]]\n  local_path = "/etc/passwd"'
+cfg_refused "a local_path under a table named env" "env.files[0].local_path is an absolute path"
+cfg "$base"$'\n[build]\n  Dockerfile = "/etc/hostname"'
+cfg_refused "a key in another case" "build.Dockerfile is an absolute path"
+cfg 'app = "ci-helpers-fixture'
+cfg_refused "a file that is not TOML" "fly.toml is not valid TOML"
+cfg '{"app": "ci-helpers-fixture", "build": {"dockerfile": "/etc/hostname"}}'
+cfg_refused "JSON in a .toml file" "fly.toml is not valid TOML"
+cfg "$base"; cp "$work/cp/fly.toml" "$work/cp/fly.json"
+cfg_plan c3 DEPLOY_CONFIG=fly.json; refused c3 "a config that is not a .toml file" "does not end in .toml"
+cp "$work/cp/fly.toml" "$work/cp/fly.yaml"
+cfg_plan c3 DEPLOY_CONFIG=fly.yaml; refused c3 "a YAML config" "does not end in .toml"
+# What a real config holds, and must keep passing: relative files, URL
+# paths, paths inside the image, inline machine config.
+mkdir -p "$work/keep"
+cat > "$work/keep/fly.toml" <<'EOF'
+app = "ci-helpers-fixture"
+primary_region = "ams"
+
+[build]
+  dockerfile = "docker/Dockerfile.prod"
+  ignorefile = ".dockerignore.prod"
+  [build.args]
+    FILE = "/etc/app.conf"
+
+[deploy]
+  release_command = "/app/bin/migrate --path /data/../db"
+
+[experimental]
+  machine_config = '{"init": {"cmd": ["/run.sh"]}}'
+
+[env]
+  CONFIG_FILE = "/etc/app/config.toml"
+  file = "/etc/app/other.conf"
+  DOCKERFILE = "/srv/Dockerfile"
+
+[[files]]
+  guest_path = "/etc/app/config.toml"
+  local_path = "bin/run.sh"
+
+[[files]]
+  guest_path = "/etc/app/token"
+  secret_name = "APP_TOKEN"
+
+[[mounts]]
+  source = "data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  [[http_service.checks]]
+    path = "/healthz"
+
+[[statics]]
+  guest_path = "/app/public"
+  url_prefix = "/static"
+EOF
+cfg "$(cat "$work/keep/fly.toml")"
+cfg_plan c4
+if [[ "$rc" != 0 || "$(cat "$work/calls")" != "flyctl [version]" ]]; then
+  bad "plan refuses a config with relative files, URL paths, image paths and inline machine config: exit $rc"; show c4
+else
+  echo "ok   plan: a config with relative local files, URL paths, image paths and inline machine config passes"
+fi
+plan c5
+if [[ "$rc" != 0 ]] || ! grep -q "fly.toml: TOML, and every local file it names is inside the app directory" "$work/c5.log"; then
+  bad "plan on the fixture's own config: exit $rc"; show c5
+else
+  echo "ok   plan: the fixture's config passes the check"
+fi
+chmod -R u+w "$work/cp" 2>/dev/null || true; rm -rf "$work/cp"
+
 # ---------------------------------------------- the workflow's steps, as written
 if [[ ! -x /usr/bin/python3 || ! -x /usr/bin/rsync && ! -x /bin/rsync ]]; then
   bad "/usr/bin/python3 or rsync is missing: the workflow's steps need them"
@@ -645,8 +798,41 @@ else
         GITHUB_OUTPUT="$work/$c.out" GITHUB_STEP_SUMMARY="$work/$c.summary" "$@" \
         /bin/sh -e "$work/$which.sh" ) < "$work/stdin" > "$work/$c.log" 2>&1 || rc=$?
   }
+  # The build job's record step, before the build.
+  record() {  # record <case> <config>: in $src, as the runner starts a bash step
+    : > "$work/$1.out"; rc=0
+    ( cd "$src" && env -i PATH=/usr/bin:/bin HOME="$work/home" WORKDIR=. DEPLOY_CONFIG="$2" GITHUB_OUTPUT="$work/$1.out" \
+        /bin/bash --noprofile --norc -e -o pipefail "$work/record.sh" ) > "$work/$1.log" 2>&1 || rc=$?
+  }
+  record r0 fly.toml
+  recorded="$(out r0 sha256)"
+  if [[ "$rc" != 0 || "$recorded" != "$(sha "$src/fly.toml" | cut -d' ' -f1)" ]]; then
+    bad "the record step on the fixture: exit $rc, sha256 '$recorded'"; show r0
+  else
+    echo "ok   the workflow's record step writes the sha256 of the config in the checkout"
+  fi
+  record r1 fly.missing.toml
+  if [[ "$rc" == 0 || -n "$(out r1 sha256)" ]] || ! grep -q "there is no fly.missing.toml in working_directory" "$work/r1.log"; then
+    bad "the record step must fail when the checkout has no config: exit $rc"; show r1
+  else
+    echo "ok   the workflow's record step fails when the checkout has no config file"
+  fi
+  ln -s fly.toml "$src/link.toml"; record r2 link.toml; rm "$src/link.toml"
+  if [[ "$rc" == 0 ]]; then bad "the record step accepts a config that is a symlink"; show r2
+  else echo "ok   the workflow's record step refuses a config that is a symlink"; fi
+  # What a build_command does after the record step.
+  cp "$src/fly.toml" "$work/fly.toml.orig"
+  printf '\n[build]\n  ignorefile = "/home/runner/.netrc"\n' >> "$src/fly.toml"
+  wstep w0c pack PATH=/usr/bin:/bin GITHUB_WORKSPACE="$src" WORKDIR=. DEPLOY_CONFIG=fly.toml CONFIG_SHA256="$recorded" \
+    PAYLOAD_EXCLUDES=".git, drafts" RUN_ID=7 RUN_ATTEMPT=2
+  cp "$work/fly.toml.orig" "$src/fly.toml"
+  if [[ "$rc" == 0 || -n "$(out w0c artifact)" ]] || ! grep -q "fly.toml changed after the checkout" "$work/w0c.log"; then
+    bad "the pack step must refuse a config the build rewrote: exit $rc"; show w0c
+  else
+    echo "ok   the workflow's pack step refuses a config that build_command rewrote, and names no artifact"
+  fi
   # The build job's pack step on the checkout, with the build job's PATH.
-  wstep w0 pack PATH=/usr/bin:/bin GITHUB_WORKSPACE="$src" WORKDIR=. DEPLOY_CONFIG=fly.toml \
+  wstep w0 pack PATH=/usr/bin:/bin GITHUB_WORKSPACE="$src" WORKDIR=. DEPLOY_CONFIG=fly.toml CONFIG_SHA256="$recorded" \
     PAYLOAD_EXCLUDES=".git, drafts" RUN_ID=7 RUN_ATTEMPT=2
   manifest="$(awk '/^manifest<</ { d = substr($0, 11); on = 1; next } on && $0 == d { on = 0 } on' "$work/w0.out")"
   if [[ "$rc" != 0 || ! "$(out w0 artifact)" =~ ^fly-deploy-7-2-[0-9a-f]{16}$ || "$(out w0 files)" != 5 ]] \
@@ -657,7 +843,7 @@ else
   fi
   # What upload-artifact and download-artifact do between the jobs.
   cp -R "$wrt/fly-deploy-out" "$wrt/fly-deploy-in"
-  wstep w0b pack PATH=/usr/bin:/bin GITHUB_WORKSPACE="$src" WORKDIR=../outside DEPLOY_CONFIG=fly.toml PAYLOAD_EXCLUDES="" RUN_ID=7 RUN_ATTEMPT=2
+  wstep w0b pack PATH=/usr/bin:/bin GITHUB_WORKSPACE="$src" WORKDIR=../outside DEPLOY_CONFIG=fly.toml CONFIG_SHA256="" PAYLOAD_EXCLUDES="" RUN_ID=7 RUN_ATTEMPT=2
   if [[ "$rc" == 0 || -n "$(out w0b artifact)" ]] || ! grep -q "resolves outside the checkout" "$work/w0b.log"; then
     bad "the pack step must refuse a working_directory outside the workspace: exit $rc"; show w0b
   else
@@ -690,7 +876,32 @@ else
     bad "the check step must refuse a bad app name, in a dry run too: exit $rc"; show w4
   else echo "ok   the workflow's check step refuses a bad setting before the step with the secret"; fi
 
-  # The payload again, for the deploy step.
+  # A payload whose config names a file of the runner's: packed without the
+  # recorded digest, as if the commit itself held it.
+  printf '\n[[files]]\n  guest_path = "/k"\n  local_path = "/home/runner/.ssh/id_ed25519"\n' >> "$src/fly.toml"
+  wstep w4a pack PATH=/usr/bin:/bin GITHUB_WORKSPACE="$src" WORKDIR=. DEPLOY_CONFIG=fly.toml CONFIG_SHA256="" \
+    PAYLOAD_EXCLUDES=".git, drafts" RUN_ID=7 RUN_ATTEMPT=3
+  cp "$work/fly.toml.orig" "$src/fly.toml"
+  evil="$(awk '/^manifest<</ { d = substr($0, 11); on = 1; next } on && $0 == d { on = 0 } on' "$work/w4a.out")"
+  rm -rf "$wrt/fly-deploy-in"; cp -R "$wrt/fly-deploy-out" "$wrt/fly-deploy-in"
+  wplan w4b MANIFEST="$evil"
+  if [[ "$rc" != 1 || -s "$work/calls" || -n "$(out w4b files)" ]] || ! grep -q "files\[0\].local_path is an absolute path" "$work/w4b.log"; then
+    bad "the check step must refuse a config that names a runner file, before flyctl starts: exit $rc"; show w4b
+  else
+    echo "ok   the workflow's check step refuses a config whose local_path is a file of the runner's, before flyctl starts"
+  fi
+  wstep w4c fly PAYLOAD_DIR="$wrt/fly-deploy-payload/payload" DEPLOY_APP=ci-helpers-fixture DEPLOY_CONFIG=fly.toml \
+    DEPLOY_IMAGE="" DEPLOY_STRATEGY="" FLYCTL="$flyctl" FLYCTL_VERSION="$version" FLY_API_TOKEN="$token"
+  if [[ "$rc" != 1 || -s "$work/calls" ]] || ! grep -q "files\[0\].local_path is an absolute path" "$work/w4c.log"; then
+    bad "the deploy step must refuse that config too, with flyctl never started: exit $rc"; show w4c
+  else
+    echo "ok   the workflow's deploy step refuses that config too, and flyctl never gets the token"
+  fi
+  # The fixture's payload again, for the deploy step.
+  wstep w4d pack PATH=/usr/bin:/bin GITHUB_WORKSPACE="$src" WORKDIR=. DEPLOY_CONFIG=fly.toml CONFIG_SHA256="$recorded" \
+    PAYLOAD_EXCLUDES=".git, drafts" RUN_ID=7 RUN_ATTEMPT=4
+  manifest="$(awk '/^manifest<</ { d = substr($0, 11); on = 1; next } on && $0 == d { on = 0 } on' "$work/w4d.out")"
+  rm -rf "$wrt/fly-deploy-in"; cp -R "$wrt/fly-deploy-out" "$wrt/fly-deploy-in"
   wplan w5
   wdeploy() {  # wdeploy <case> [NAME=value ...]
     local c="$1"; shift
@@ -735,4 +946,4 @@ else
 fi
 
 if [[ "$fail" != 0 ]]; then exit 1; fi
-echo "ok: fly-deploy verdicts: the wiring, the pinned install, the payload, the refusals and a deploy with a stand-in flyctl"
+echo "ok: fly-deploy verdicts: the wiring, the pinned install, the payload, the config, the refusals and a deploy with a stand-in flyctl"

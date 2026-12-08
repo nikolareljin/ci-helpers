@@ -7,13 +7,17 @@ name: fly-deploy
 #   build   `contents: read`, no secret. Checks out the caller, sets up the
 #           toolchains that are named, runs `build_command`, and packs
 #           `working_directory` without `payload_excludes` as one tarball
-#           with a sha256 manifest. Nothing is rebuilt after this job.
+#           with a sha256 manifest. The config file must be the one in the
+#           commit: a build_command that rewrites it fails the job.
+#           Nothing is rebuilt after this job.
 #   deploy  The only job with the token. It checks out nothing of the
 #           caller's and runs none of its code on the runner: it installs
 #           the flyctl release pinned in the library's toolchain-pins.env
 #           (scripts/install_flyctl.sh, sha256 checked), checks the tarball
 #           against the manifest, unpacks it with scripts/safe_untar.py,
-#           checks the settings and that flyctl starts, and then one step,
+#           checks the settings, the config (TOML, and every local file
+#           it names inside the payload: scripts/fly_config_check.py) and
+#           that flyctl starts, and then one step,
 #           the only one that reads the secret, runs scripts/fly_deploy.sh.
 #           With `dry_run` that step is skipped: everything before it runs
 #           and Fly.io is not contacted.
@@ -37,8 +41,8 @@ on:
         default: ubuntu-latest
       # The job that holds the token. A fresh hosted runner by default: a
       # reused self-hosted machine can carry state left by the build. It
-      # needs curl, tar and /usr/bin/python3, on Linux or macOS, x86_64 or
-      # arm64.
+      # needs curl, tar and /usr/bin/python3 3.11 or later, on Linux or
+      # macOS, x86_64 or arm64.
       deploy_runner:
         type: string
         default: ubuntu-latest
@@ -74,7 +78,9 @@ on:
       app:
         type: string
         required: true
-      # The config file, relative to working_directory.
+      # The config file, relative to working_directory: a .toml file in the
+      # commit. A `dockerfile`, `ignorefile` or `local_path` in it that is
+      # absolute, holds `..` or leaves the app directory is refused.
       config:
         type: string
         default: fly.toml
@@ -236,6 +242,30 @@ jobs:
           case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
           exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 WF_SHA="$WF_SHA" RUNNER_TEMP="$RUNNER_TEMP" GITHUB_OUTPUT="$GITHUB_OUTPUT" /bin/bash --noprofile --norc .ci-helpers-scripts/scripts/lib_isolate.sh
 
+      # Before build_command: the digest of the config as it is in the
+      # commit. The pack step refuses a config that differs, so the caller's
+      # build cannot rewrite what flyctl reads with the token.
+      - name: Record the config file
+        id: config
+        shell: bash
+        env:
+          WORKDIR: ${{ inputs.working_directory }}
+          DEPLOY_CONFIG: ${{ inputs.config }}
+        run: |
+          set -euo pipefail
+          file="${WORKDIR}/${DEPLOY_CONFIG}"
+          if [[ ! -f "$file" || -L "$file" ]]; then
+            echo "::error::there is no ${DEPLOY_CONFIG} in working_directory. flyctl deploys an existing app from its config file: run 'fly launch' once and commit the file, or name it with the config input."
+            exit 1
+          fi
+          if command -v sha256sum >/dev/null 2>&1; then
+            digest="$(sha256sum < "$file" | cut -d' ' -f1)"
+          else
+            digest="$(shasum -a 256 < "$file" | cut -d' ' -f1)"
+          fi
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::cannot hash ${DEPLOY_CONFIG}"; exit 1; }
+          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
+
       - name: Build
         if: ${{ inputs.build_command != '' }}
         working-directory: ${{ inputs.working_directory }}
@@ -260,6 +290,7 @@ jobs:
           LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
           WORKDIR: ${{ inputs.working_directory }}
           DEPLOY_CONFIG: ${{ inputs.config }}
+          CONFIG_SHA256: ${{ steps.config.outputs.sha256 }}
           PAYLOAD_EXCLUDES: ${{ inputs.payload_excludes }}
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
@@ -286,7 +317,7 @@ jobs:
         run: |
           set +xv
           case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
-          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 STEP_PATH="$PATH" LIB="$LIB" LIB_HASH="$LIB_HASH" WORKDIR="$WORKDIR" DEPLOY_CONFIG="$DEPLOY_CONFIG" PAYLOAD_EXCLUDES="$PAYLOAD_EXCLUDES" RUN_ID="$RUN_ID" RUN_ATTEMPT="$RUN_ATTEMPT" GITHUB_OUTPUT="$GITHUB_OUTPUT" GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_TOOL_CACHE="$RUNNER_TOOL_CACHE" CI="$CI" \
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 STEP_PATH="$PATH" LIB="$LIB" LIB_HASH="$LIB_HASH" WORKDIR="$WORKDIR" DEPLOY_CONFIG="$DEPLOY_CONFIG" CONFIG_SHA256="$CONFIG_SHA256" PAYLOAD_EXCLUDES="$PAYLOAD_EXCLUDES" RUN_ID="$RUN_ID" RUN_ATTEMPT="$RUN_ATTEMPT" GITHUB_OUTPUT="$GITHUB_OUTPUT" GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_TOOL_CACHE="$RUNNER_TOOL_CACHE" CI="$CI" \
             /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
           [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
           [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
