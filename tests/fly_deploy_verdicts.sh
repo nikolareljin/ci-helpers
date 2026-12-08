@@ -701,6 +701,31 @@ printf '%s\n' "$base" '[[statics]]' '  guest_path = "pub"' '  url_prefix = "/s"'
 cfg_refused "a relative statics guest_path through a symlink out of the payload" "statics[0].guest_path resolves outside the app directory"
 cfg "$base"$'\n[[statics]]\n  guest_path = 7\n  url_prefix = "/s"'
 cfg_refused "a guest_path that is not a string" "statics[0].guest_path is not a string"
+# flyctl matches keys without regard to case, and Unicode case folding maps
+# U+017F (long s) to s and U+212A (Kelvin sign) to k: a key that is not
+# ASCII is refused, so no spelling of a checked key gets past. The bytes
+# come from printf, to keep this file ASCII.
+long_s="$(printf '\305\277')"; kelvin="$(printf '\342\204\252')"
+cfg "$base"; printf '%s\n' "$base" "[build.\"compo${long_s}e\"]" '  file = "/etc/hostname"' > "$work/cp/fly.toml"
+cfg_refused "compose spelled with U+017F" "is not letters, digits, _ and -"
+cfg "$base"; printf '%s\n' "$base" '[build]' "  \"doc${kelvin}erfile\" = \"/etc/hostname\"" > "$work/cp/fly.toml"
+cfg_refused "dockerfile spelled with U+212A" "is not letters, digits, _ and -"
+cfg "$base"; printf '%s\n' "$base" '[[files]]' '  guest_path = "/k"' "  \"local_path${long_s}\" = \"/etc/passwd\"" > "$work/cp/fly.toml"
+cfg_refused "a non-ASCII key beside the checked ones" "is not letters, digits, _ and -"
+cfg "$base"; printf '%s\n' "$base" "[\"${long_s}tatics\"]" '  x = 1' > "$work/cp/fly.toml"
+cfg_refused "a non-ASCII section name" "is not letters, digits, _ and -"
+cfg "$base"; printf '%s\n' "$base" '[build]' '  "docker file" = "/etc/hostname"' > "$work/cp/fly.toml"
+cfg_refused "a key with a space" "is not letters, digits, _ and -"
+cfg "$base"$'\n[experimental]\n  "machine_config" = "m.json"'
+cfg_refused "machine_config as a quoted key" "experimental.machine_config is refused"
+cfg "$base"$'\n[experimental]\n  MACHINE_CONFIG = "m.json"'
+cfg_refused "machine_config in capitals" "experimental.MACHINE_CONFIG is refused"
+cfg "$base"$'\n[experimental]\n  machine-config = "m.json"'
+cfg_refused "machine_config with a hyphen" "experimental.machine-config is refused"
+cfg "$base"; printf '%s\n' "$base" '[env]' "  \"NAME_${long_s}\" = \"/etc/x\"" > "$work/cp/fly.toml"
+cfg_plan c6
+if [[ "$rc" != 0 ]]; then bad "plan refuses a non-ASCII name in a flat [env] table: exit $rc"; show c6
+else echo "ok   plan: a flat [env] table keeps its own names, non-ASCII ones too"; fi
 # A key this check does not know, with a path's name, is refused: the list
 # of keys that may name a file is closed.
 cfg "$base"$'\n[build]\n  context_dir = "."'

@@ -410,8 +410,10 @@ a file of the runner's out of a deploy:
 | `path`, `url_prefix`, `destination`, `index_document` | Not a runner file; not checked |
 | Any other key ending in `file`, `path`, `dir`, `directory`, `src`, `config` or `compose` | Refused as unknown: the list of keys that may name a file is closed |
 
-A flat `[env]`, `args`, `metadata`, `labels` or `headers` table holds the
-caller's own names (`FILE = "/etc/app.conf"`) and is not read.
+Keys are matched without regard to case. A key that is not ASCII letters,
+digits, `_` and `-` is refused. A flat `[env]`, `args`, `metadata`, `labels`
+or `headers` table holds the caller's own names (`FILE = "/etc/app.conf"`)
+and is not read.
 
 A config in a subdirectory (`config: deploy/staging.toml`) names its
 Dockerfile without `..`.

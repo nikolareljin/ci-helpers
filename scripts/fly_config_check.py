@@ -35,6 +35,10 @@ every depth, is one of:
               `compose`) is refused: a key this check does not know may be
               a file flyctl opens.
 
+Keys are matched without regard to case, as flyctl matches them, and a key
+that is not ASCII letters, digits, `_` and `-` is refused: Unicode case
+folding would let `machine_config` be spelled with U+017F.
+
 A flat table named `env`, `args`, `metadata`, `labels` or `headers` holds
 the caller's own names (an environment variable, a build argument) and is
 not read; the same name over a nested table is.
@@ -52,6 +56,10 @@ REFUSED_KEYS = {"machine_config", "compose"}
 NOT_HOST_KEYS = {"path", "url_prefix", "destination", "index_document", "tls_server_name"}
 PATH_LIKE = re.compile(r"(file|path|dir|directory|src|config|compose)$")
 FREE_MAPS = {"env", "args", "metadata", "labels", "headers"}
+# Every key outside a FREE_MAPS table. flyctl folds case when it matches a
+# key to a setting, and Unicode case folding maps letters such as U+017F to
+# ASCII: this check lowers ASCII only, so it refuses what it cannot fold.
+KEY = re.compile(r"[A-Za-z0-9_-]+")
 BAD_CHARS = re.compile(r"[\x00-\x1f\x7f\\]")
 
 
@@ -103,6 +111,9 @@ def walk(root, bases, where, node):
         return
     for key, value in node.items():
         here = f"{where}.{key}" if where else str(key)
+        if not KEY.fullmatch(str(key)):
+            fail(f"the key {ascii(str(key))} under '{where or 'the top level'}' is not letters, digits, _ and -. "
+                 "A key in another alphabet can read as a setting to flyctl and as nothing to this check.")
         name = str(key).replace("-", "_").lower()
         if name in REFUSED_KEYS:
             fail(f"{here} is refused: a machine config or a compose file names further files this check does not read. "
