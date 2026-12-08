@@ -153,6 +153,24 @@ notes:
     activates without a credential, so the first run on a real project is
     the first proof the editor accepts the blank project, the serial and the
     test arguments as the action's scripts passed them.
+  fly-deploy.yml: >-
+    Driven as a dry run on `tests/fixtures/fly-deploy`: a build command, the
+    payload packed without its excludes, the artifact handed to the `deploy`
+    job, the pinned flyctl downloaded and checked against its sha256, the
+    manifest check, the unpack, the settings check and `flyctl version` on
+    the real binary, with the outputs asserted (5 files, nothing deployed).
+    The step that reads the secret is skipped there.
+    `tests/fly_deploy_verdicts.sh` runs that step as written, and
+    `scripts/fly_deploy.sh` and `scripts/install_flyctl.sh`, with a stand-in
+    flyctl and a stand-in download: the arguments, the token in the
+    environment of one call only, the private HOME, the refusals. What no
+    test here reaches is Fly.io: a real `flyctl deploy` (the token accepted,
+    the remote build, the rollout, a release command, the questions flyctl
+    asks), the agent flyctl may leave running, `FLY_SEND_METRICS=false` as
+    flyctl reads it, the `environment` input with a real GitHub Environment,
+    GitHub's masking of the secret in a real run, a `deploy_runner` that is
+    macOS or arm64, and the `image`, `config`, `node_version`,
+    `python_version`, `go_version` and `submodules` inputs.
   release-rc-pr.yml: >-
     Needs `GH_PAT` because the default token cannot open a pull request that
     triggers further workflows. A 403 used to log a warning while the job

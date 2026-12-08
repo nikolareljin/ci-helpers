@@ -2407,6 +2407,62 @@ jobs:
           fi
           echo "empty and whitespace are refused with a reason, a real language is not"
 
+  # fly-deploy end to end as far as a run without a Fly.io account goes: the
+  # build command, the payload packed without its excludes, the artifact
+  # handed to the deploy job, the flyctl release pinned in toolchain-pins.env
+  # downloaded and checked against its sha256, the manifest check, the
+  # unpack, the settings check and `flyctl version` on the real binary.
+  # dry_run skips the one step that reads the secret; none is passed.
+  fly-deploy-dry-run-contacts-nothing:
+    uses: ./.github/workflows/fly-deploy.yml
+    with:
+      working_directory: tests/fixtures/fly-deploy
+      build_command: |
+        echo 8 > BUILD
+        grep -qx 8 BUILD
+      payload_excludes: ".git,drafts"
+      app: ci-helpers-fixture
+      strategy: rolling
+      dry_run: true
+
+  # What the leg above reported. A run that packed nothing would be green
+  # too.
+  fly-deploy-reports-the-dry-run:
+    needs: fly-deploy-dry-run-contacts-nothing
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Five files, nothing deployed
+        shell: bash
+        env:
+          FILES: ${{ needs.fly-deploy-dry-run-contacts-nothing.outputs.files }}
+          DEPLOYED: ${{ needs.fly-deploy-dry-run-contacts-nothing.outputs.deployed }}
+        run: |
+          set -euo pipefail
+          # fly.toml, Dockerfile, README.md, bin/run.sh and the BUILD file the
+          # build command wrote; drafts/ is excluded and the symlink is not a
+          # file.
+          if [[ "$FILES" != "5" || "$DEPLOYED" != "false" ]]; then
+            echo "::error::outputs: files '${FILES}', deployed '${DEPLOYED}'; expected 5 and false"
+            exit 1
+          fi
+          echo "the fixture was built, packed as 5 files and checked with the pinned flyctl; nothing was sent"
+
+  # The failing direction and the step with the secret, which `uses:` cannot
+  # express and a self-test cannot run against Fly.io: the workflow's own
+  # steps, scripts/fly_deploy.sh and scripts/install_flyctl.sh with a
+  # stand-in flyctl and a stand-in download.
+  fly-deploy-verdicts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: The wiring, the pinned install, the payload, the refusals and a deploy
+        shell: bash
+        run: bash tests/fly_deploy_verdicts.sh
+
   # docker-multiarch's build path, without a registry: the binfmt image
   # pinned in toolchain-pins.env, a docker-container builder on the pinned
   # BuildKit, and docker_build.sh for linux/amd64 and linux/arm64 with the
@@ -2709,6 +2765,9 @@ jobs:
       - codeql-scan-analyses-what-it-is-given
       - codeql-found-what-was-planted
       - codeql-refuses-what-it-must
+      - fly-deploy-dry-run-contacts-nothing
+      - fly-deploy-reports-the-dry-run
+      - fly-deploy-verdicts
       - artifact-parts-hand-off-on-windows
       - windows-sign-pfx-signs-a-real-exe
     if: ${{ always() }}
