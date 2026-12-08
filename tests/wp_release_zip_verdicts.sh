@@ -374,7 +374,7 @@ build_job() {
     checked="$(copies_artifact)"
   fi
   echo "$checked" > "$work/$c.checked-artifact"
-  stage=hash
+  stage="hash"
   run_step hash "$work/$c" "PACKAGE_ZIP=$zip" "MANIFEST=$manifest" "CHECKED=$checked"
   [[ "$rc" == 0 ]] || return 0
   cp "$work/$c.hash.out" "$work/$c.out"
@@ -446,7 +446,7 @@ stopped() {
 
 # ------------------------------------------------------------ clean package
 # With the publication-check action itself between the steps, in both modes.
-c=clean; new_case
+c="clean"; new_case
 REAL_ACTION=1 build_job MIN_POT_STRINGS=2 REQUIRED_FILES=includes/thing.php
 [[ "$stage" == built ]] || { bad "clean: the build job stopped at $stage (exit $rc)"; show clean; }
 download
@@ -490,7 +490,7 @@ fi
 
 # ------------------------------------------------- refused before any upload
 # A token made here, so that no credential-shaped text is committed.
-c=secrets; new_case
+c="secrets"; new_case
 token="ghp_$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 36 || true)"
 printf '<?php\n$wp_plugin_dist_token = "%s";\n' "$token" > "$p/includes/config.php"; rezip
 build_job
@@ -504,7 +504,7 @@ else
 fi
 
 # Bytes that do not compress, so the zip is above 1 KB.
-c=size; new_case
+c="size"; new_case
 python3 -c 'import hashlib,sys; b=b"x"; out=b""
 for _ in range(128): b=hashlib.sha256(b).digest(); out+=b
 sys.stdout.buffer.write(out)' > "$p/includes/blob.bin"; rezip
@@ -519,7 +519,7 @@ build_job MAX_SIZE_KB=1 WARN_SIZE_KB=1 DIST_LEVEL=off WP_GUARDS_RULE_LEVELS=dist
 [[ "$stage" == verify && "$rc" == 1 ]] || { bad "size: level off lowered the hard limit (stage $stage, exit $rc)"; show size; }
 
 # A limit above 25600 KB needs allow_oversize.
-c=oversize; new_case
+c="oversize"; new_case
 build_job MAX_SIZE_KB=30000
 [[ "$stage" == verify && "$rc" == 2 ]] || { bad "oversize: max_size_kb 30000 without allow_oversize: stage $stage exit $rc, expected the verify step to exit 2"; show oversize; }
 build_job MAX_SIZE_KB=30000 ALLOW_OVERSIZE=true
@@ -527,7 +527,7 @@ if [[ "$stage" != built ]]; then bad "oversize: allow_oversize did not allow max
 else echo "ok   oversize: max_size_kb above 25600 is refused without allow_oversize, taken with it"; fi
 
 # The hashes are of the checked copies: one that is missing fails the step.
-c=nocopy; new_case
+c="nocopy"; new_case
 build_job
 rm "$work/nocopy.tmp/checked-artifact/payload/wp-plugin-dist-1.2.0.zip"
 run_step hash "$work/nocopy" "PACKAGE_ZIP=$work/nocopy/build/wp-plugin-dist-1.2.0.zip" \
@@ -539,7 +539,7 @@ else
 fi
 
 # A rule at warn reports and does not stop the upload.
-c=warn; new_case
+c="warn"; new_case
 echo x > "$p/debug.log"; rezip
 build_job WP_GUARDS_RULE_LEVELS=dist.strays=warn
 if [[ "$stage" == built ]]; then download; upload_job; fi
@@ -559,41 +559,41 @@ built() {
   download
 }
 
-c=changed; built
+c="changed"; built
 echo tail >> "$work/changed.tmp/wp-release-zip-in/wp-plugin-dist-1.2.0.zip"
 upload_job; stopped changed check "the downloaded zip is not the file the build job checked"
 
-c=changed-manifest; built
+c="changed-manifest"; built
 echo extra.php >> "$work/changed-manifest.tmp/wp-release-zip-in/wp-plugin-dist-1.2.0.manifest.txt"
 upload_job; stopped changed-manifest check "the downloaded manifest is not the file the build job wrote"
 
-c=extra; built
+c="extra"; built
 echo x > "$work/extra.tmp/wp-release-zip-in/other.zip"
 upload_job; stopped extra check "the artifact does not hold exactly wp-plugin-dist-1.2.0.zip and wp-plugin-dist-1.2.0.manifest.txt"
 
-c=linked; built
+c="linked"; built
 mv "$work/linked.tmp/wp-release-zip-in/wp-plugin-dist-1.2.0.zip" "$work/linked.tmp/real.zip"
 ln -s "$work/linked.tmp/real.zip" "$work/linked.tmp/wp-release-zip-in/wp-plugin-dist-1.2.0.zip"
 upload_job; stopped linked check "the artifact's zip or manifest is not a regular file"
 
 # verify_dist did not run: no manifest, no hashes.
-c=unverified; built
+c="unverified"; built
 upload_job MANIFEST= ; stopped unverified check "the build job reported no zip or no manifest"
 upload_job ZIP_SHA256= ; stopped unverified check "the build job reported no sha256"
 upload_job MANIFEST_SHA256= ; stopped unverified check "the build job reported no sha256"
 
-c=slug; built
+c="slug"; built
 upload_job IN_SLUG=another-plugin; stopped slug check "the zip is named for another slug than the slug input"
 upload_job VERSION=1.3.0; stopped slug check "the zip is not named <slug>-<version>.zip"
 
 # Empty slug input: the name comes from the zip.
-c=noslug; built
+c="noslug"; built
 upload_job IN_SLUG=
 if [[ "$stage" != attached || "$(assets noslug)" != "$both" ]]; then bad "noslug: stage $stage exit $rc, assets '$(assets noslug)'"; show noslug
 else echo "ok   noslug: with no slug input the assets are named from the zip"; fi
 
 # ------------------------------------------------------------------ the tag
-c=tags; built
+c="tags"; built
 for t in "-1.2.0" "1.2 .0" "1..2" "1.2.0.lock" "a//b" "1.2.0/" $'1.2.0\n::error::x' "1.2.0;id" '$(id)' "1.2.0#a" ""; do
   upload_job "IN_TAG=$t"
   if [[ "$stage" != check || "$rc" == 0 || "$(calls tags)" != 0 ]]; then
@@ -603,7 +603,7 @@ done
 if grep -q '^::error::x' "$work/tags.log"; then bad "tags: a tag with a newline wrote its own annotation"; fi
 echo "ok   tags: names gh, a URL or the log would misread are refused before gh is called"
 
-c=slashed; built none none
+c="slashed"; built none none
 echo published > "$work/slashed.gh/release.plugin_v1.2.0+build@1"; echo "$sha" > "$work/slashed.gh/tag.plugin_v1.2.0+build@1"
 upload_job "IN_TAG=plugin/v1.2.0+build@1"
 if [[ "$stage" != attached || "$(assets slashed "plugin_v1.2.0+build@1")" != "$both" ]]; then
@@ -613,14 +613,14 @@ else
 fi
 
 # -------------------------------------------------------------- the release
-c=norelease; built none none
+c="norelease"; built none none
 upload_job; stopped norelease release "there is no release for tag 1.2.0. Create it first"
 
-c=othercommit; built published "$other"
+c="othercommit"; built published "$other"
 upload_job; stopped othercommit release "tag 1.2.0 is not the commit this run built ($sha). Run the workflow on the tag."
 
 # A draft release whose tag does not exist yet: attached, with a notice.
-c=draft; built draft none
+c="draft"; built draft none
 upload_job
 if [[ "$stage" != attached || "$(assets draft)" != "$both" ]] \
      || ! grep -qF "::notice::tag 1.2.0 does not exist yet (draft release)" "$work/draft.log"; then
@@ -629,29 +629,29 @@ else
   echo "ok   draft: a draft release with no tag yet takes the two assets"
 fi
 
-c=notag; built published none
+c="notag"; built published none
 upload_job; stopped notag release "the release for 1.2.0 is published and its tag cannot be read"
 
 # gh failing for another reason is not "no release", in a dry run either.
-c=broken; built
+c="broken"; built
 upload_job GH_BROKEN=1; stopped broken release "could not read the release for tag 1.2.0"
 upload_job GH_BROKEN=1 DRY_RUN=true
 [[ "$stage" == release && "$rc" != 0 ]] || { bad "broken: a dry run passed with gh failing (stage $stage, exit $rc)"; show broken; }
 
 # ----------------------------------------------------------------- dry run
-c=dry; built
+c="dry"; built
 upload_job DRY_RUN=true
 if [[ "$stage" != dry || "$rc" != 0 || "$(uploads dry)" != 0 || -n "$(assets dry)" || "$(out dry url)" != "https://github.com/o/r/releases/tag/1.2.0" ]]; then
   bad "dry: stage $stage exit $rc, $(uploads dry) uploads, url '$(out dry url)'"; show dry
 else
   echo "ok   dry run: checked, release found, nothing uploaded"
 fi
-c=dry-norelease; built none none
+c="dry-norelease"; built none none
 upload_job DRY_RUN=true
 if [[ "$stage" != dry || "$rc" != 0 || -n "$(out dry-norelease url)" ]] || ! grep -qF "::notice::dry run: there is no release for tag 1.2.0" "$work/dry-norelease.log"; then
   bad "dry-norelease: stage $stage exit $rc; a dry run reports a missing release as a notice"; show dry-norelease
 fi
-c=dry-othercommit; built published "$other"
+c="dry-othercommit"; built published "$other"
 upload_job DRY_RUN=true
 if [[ "$stage" != dry || "$rc" != 0 ]] || ! grep -qF "::notice::dry run: tag 1.2.0 is not the commit this run built" "$work/dry-othercommit.log"; then
   bad "dry-othercommit: stage $stage exit $rc; a dry run reports the other commit as a notice"; show dry-othercommit
@@ -661,7 +661,7 @@ fi
 
 # ------------------------------------------------------------------ attach
 # What the publication check hands over must be the two files and no more.
-c=handover; built
+c="handover"; built
 upload_job DRY_RUN=true
 staged="$work/handover.tmp/checked-release/payload"
 said="the publication check did not hand over exactly wp-plugin-dist.zip and wp-plugin-dist-manifest.txt"
@@ -694,7 +694,7 @@ FILES_OVERRIDE="$staged/000000/*"$'\n'"$staged/000001/*" upload_job
 [[ "$stage" == attached && "$(assets handover)" == "$both" ]] || { bad "handover: the two checked copies were not attached (stage $stage, exit $rc)"; show handover; }
 
 # An upload that reports success and leaves an asset missing fails the job.
-c=dropped; built
+c="dropped"; built
 upload_job GH_DROPS=wp-plugin-dist.zip
 if [[ "$stage" != attach || "$rc" == 0 || "$(out dropped uploaded)" == true ]] \
      || ! grep -qF "wp-plugin-dist.zip is not on the release with the size that was uploaded" "$work/dropped.log"; then
@@ -705,7 +705,7 @@ fi
 
 # The two steps that call gh hold the token: without it the stand-in refuses,
 # as gh does on a runner.
-c=notoken; built
+c="notoken"; built
 upload_job GH_TOKEN=
 [[ "$stage" == release && "$rc" != 0 ]] || bad "notoken: the release step passed without a token (stage $stage, exit $rc)"
 
