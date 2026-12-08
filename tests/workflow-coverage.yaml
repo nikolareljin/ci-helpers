@@ -159,3 +159,13 @@ notes:
     exited 0, the failure that prompted this list; a caller's job now fails
     on it, which tests/release_rc_pr_soft_fail_test.sh runs against a
     mocked API.
+  wp-pot.yml: >-
+    The `pot` job is driven twice: on the fixture's committed POT, which must
+    come back unchanged, and with a `pot_path` the fixture does not have, which
+    must pass the publication check and upload the generated file. The
+    `pull-request` job never runs in a self-test: it would push a branch to
+    this repository and open a pull request on it. Its two run steps are
+    driven by `tests/wp_pot_verdicts.sh` against a local bare repository and a
+    stand-in `gh`. What no test here reaches is the real `gh pr create`, the
+    push with the job token, and the commit under the outbound guard's hooks
+    on a runner.
