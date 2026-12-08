@@ -1,5 +1,9 @@
 ## Unreleased
 
+### Fixed
+
+- **`self-test (web)` `wp-check-*` legs**: Plugin Check reports `outdated_tested_upto_header` once WordPress 7.2 is current, so every fixture readme that says `Tested up to: 7.1` failed `wp-check-clean`. The nine readmes under `tests/fixtures/wp-*` now say `7.2`. `wp-check-error` keeps `6.3` on purpose: it is the outdated fixture. The fixtures need this bump after each WordPress release.
+
 ## 2026-12-08 — v1.1.0
 
 ### Added
