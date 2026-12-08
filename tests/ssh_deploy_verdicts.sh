@@ -483,7 +483,7 @@ else
               "[IdentitiesOnly=yes]" "[IdentityAgent=none]" "[ForwardAgent=no]" "[--] [deploy@deploy.example.org]"; do
     [[ "$mkdir_call" == *"$want"* && "$post_call" == *"$want"* ]] || bad "ssh is started without $want: $mkdir_call"
   done
-  [[ "$mkdir_call" == *"[mkdir -p -- '/srv/app']" ]] || bad "the first connection must create remote_path: $mkdir_call"
+  [[ "$mkdir_call" == *"[sh -c '"*"mkdir -p -- \"\$1\""*"' sh '/srv/app']" ]] || bad "the first connection must create remote_path: $mkdir_call"
   [[ "$post_call" == *"[cd -- '/srv/app' && exec sh -ec 'echo done']" ]] || bad "the post command: $post_call"
   for want in "[--delete]" "[--exclude=.env]" "[--exclude=storage]" "[--protect-args]" "[--checksum]" "[--executability]" \
               "StrictHostKeyChecking=yes" "UserKnownHostsFile=./known_hosts" "[--] [$payload/] [deploy@deploy.example.org:/srv/app/]"; do
@@ -555,6 +555,7 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 PubkeyAuthentication yes
 LogLevel ERROR
+SetEnv HOME=$work/remote/account
 EOF
 "$sshd_bin" -D -e -f "$work/sshd_config" > "$work/sshd.log" 2>&1 &
 server_pid=$!
@@ -629,6 +630,20 @@ if [[ "$rc" != 0 || ! -s "$site/bash.txt" ]]; then
 else
   echo "ok   post_deploy_shell bash runs the command with bash"
 fi
+
+# The account's home (HOME set by sshd), by another name or through a
+# symlink, and a directory above it, are refused with nothing sent.
+mkdir -p "$work/remote/account/.ssh"; echo key > "$work/remote/account/.ssh/authorized_keys"
+ln -s account "$work/remote/alias"
+home_ok=1
+for c in "m1 $work/remote/account" "m2 $work/remote/alias" "m3 $work/remote"; do
+  REMOTE="${c#* }" deploy "${c%% *}" SSH_PORT="$port" SYNC_DELETE=true
+  if [[ "$rc" != 1 || "$(out "${c%% *}" deployed)" == true || -e "$work/remote/account/index.html" || ! -f "$work/remote/account/.ssh/authorized_keys" ]] \
+     || ! grep -q "is the home directory of ssh_user" "$work/${c%% *}.log"; then
+    bad "remote_path ${c#* } is or holds the account's home: exit $rc; expected 1 and nothing sent"; show "${c%% *}"; home_ok=0
+  fi
+done
+[[ "$home_ok" != 1 ]] || echo "ok   refused, nothing sent: remote_path is the account's home, a symlink to it, or a directory above it"
 
 # The pinned key is the only one accepted.
 no_send() {  # no_send <case> <label> <dir that must not exist>

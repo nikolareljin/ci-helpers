@@ -215,6 +215,11 @@ plan() {
     "- Delete remote files not in the payload: $sync_delete" "" "Checked. This step sent nothing."
 }
 
+# Run on the host with remote_path as $1: create it, then exit 97 when it
+# resolves to the account's home directory or to a directory above it.
+# shellcheck disable=SC2016  # expanded on the host
+home_check='set -e; mkdir -p -- "$1"; r=$(cd -- "$1" && pwd -P); h=$(cd 2>/dev/null && pwd -P) || h=; [ -z "$h" ] || case "$h/" in "${r%/}"/*) exit 97 ;; esac'
+
 # One argument for the remote account's shell.
 quote_remote() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
 
@@ -278,9 +283,14 @@ deploy() {
 
   describe
   rc=0
-  ssh "${opts[@]}" -- "$target" "mkdir -p -- $q" < /dev/null || rc=$?
+  # The name checks above miss a home directory elsewhere (www-data's is
+  # /var/www) or reached through a symlink: compare the resolved paths there.
+  ssh "${opts[@]}" -- "$target" "sh -c $(quote_remote "$home_check") sh $q" < /dev/null || rc=$?
   if [[ "$rc" == 255 ]]; then
     fail "cannot open the SSH connection. ssh_known_hosts must hold the key the host presents, under the name or address in ssh_host, and the account must accept ssh_key. Nothing was sent."
+  fi
+  if [[ "$rc" == 97 ]]; then
+    fail "remote_path '$remote_path' is the home directory of ssh_user on the host, or holds it; it holds .ssh/authorized_keys. Deploy into a directory below it. Nothing was sent."
   fi
   [[ "$rc" == 0 ]] || fail "cannot create remote_path on the host (mkdir -p exited $rc). Nothing was sent."
 

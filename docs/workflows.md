@@ -2449,7 +2449,7 @@ that presents another key fails the deploy with nothing sent.
 | Refused | Why |
 |---|---|
 | `remote_path` that is `/`, a top-level directory (`/srv`), relative, or holds `.`, `..` or a control character | A typo there, with `sync_delete`, empties the wrong directory |
-| `remote_path` that is a home directory (`/home/<user>`) or an SSH configuration directory (`.ssh`, `/etc/ssh`) | It holds `authorized_keys`: `sync_delete` removes the key the deploy logged in with |
+| `remote_path` that is a home directory (`/home/<user>`, or on the host the account's own home or a directory above it, by any name or symlink) or an SSH configuration directory (`.ssh`, `/etc/ssh`) | It holds `authorized_keys`: `sync_delete` removes the key the deploy logged in with |
 | `remote_path` under `/boot`, `/dev`, `/proc`, `/sys`, `/run`, or a shared system directory such as `/usr/local` or `/var/lib` | Deploy into a directory below it |
 | A payload with no file | With `sync_delete` it empties `remote_path` |
 | A symlink that is absolute or holds `..`, a device, a fifo, a socket, a file name with a control character or a backslash | Leave it out with `sync_excludes` |
