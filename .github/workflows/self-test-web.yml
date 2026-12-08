@@ -535,6 +535,69 @@ jobs:
           WP_POT_REQUIRE_DOCKER: "1"
         run: bash tests/wp_pot_verdicts.sh
 
+  # wp-org-deploy end to end as far as a run without a tag, an account and a
+  # WordPress.org repository goes: the build with the payload check, the
+  # artifact handed to the check job, the Version: read from the zip, and the
+  # probe of plugins.svn.wordpress.org, which answers 404 for the fixture's
+  # slug. The deploy job must not run. `release_gate: false`: on this
+  # repository's own release/X.Y.Z pull requests the gate would compare the
+  # fixture with that version. No secrets are passed.
+  wp-org-deploy-dry-run-uploads-nothing:
+    uses: ./.github/workflows/wp-org-deploy.yml
+    with:
+      working_directory: tests/fixtures/wp-org-deploy
+      slug: ci-helpers-deploy-fixture
+      composer_command: ""
+      release_gate: false
+      dry_run: true
+
+  # What the leg above reported. A run that probed nothing would be green
+  # too.
+  wp-org-deploy-reports-the-skip:
+    needs: wp-org-deploy-dry-run-uploads-nothing
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Version 1.2.0, no repository, nothing deployed
+        shell: bash
+        env:
+          VERSION: ${{ needs.wp-org-deploy-dry-run-uploads-nothing.outputs.version }}
+          SVN_REPOSITORY: ${{ needs.wp-org-deploy-dry-run-uploads-nothing.outputs.svn_repository }}
+          DEPLOYED: ${{ needs.wp-org-deploy-dry-run-uploads-nothing.outputs.deployed }}
+          REVISION: ${{ needs.wp-org-deploy-dry-run-uploads-nothing.outputs.revision }}
+        run: |
+          set -euo pipefail
+          if [[ "$VERSION" != "1.2.0" || "$SVN_REPOSITORY" != "missing" || "$DEPLOYED" != "false" || -n "$REVISION" ]]; then
+            echo "::error::outputs: version '${VERSION}', svn_repository '${SVN_REPOSITORY}', deployed '${DEPLOYED}', revision '${REVISION}'; expected 1.2.0, missing, false and none"
+            exit 1
+          fi
+          echo "the fixture was built and checked as 1.2.0; WordPress.org has no repository for it and nothing was uploaded"
+
+  # The failing direction and the deploy job, which `uses:` cannot express
+  # and a self-test cannot run for real: the workflow's own steps and
+  # scripts/wp_org_deploy.sh against a local svnserve with one account, with
+  # the runner's Subversion as the deploy job installs it.
+  wp-org-deploy-real-verdicts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: Install Subversion
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -x /usr/bin/svn || ! -x /usr/bin/svnserve ]]; then
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends subversion
+          fi
+      - name: The version, the probe, the commit and the credentials
+        shell: bash
+        env:
+          WP_ORG_DEPLOY_REQUIRE_SVN: "1"
+        run: bash tests/wp_org_deploy_verdicts.sh
+
   # wp-smoke end to end on a plugin that meets every rule, on both legs: the
   # script-helpers checkout, the four images by digest, a REST namespace, an
   # option prefix and the plugin's own assertion script. That script fails
@@ -1477,6 +1540,9 @@ jobs:
       - wp-pot-uploads-a-changed-pot
       - wp-pot-uploads-the-generated-pot
       - wp-pot-real-verdicts
+      - wp-org-deploy-dry-run-uploads-nothing
+      - wp-org-deploy-reports-the-skip
+      - wp-org-deploy-real-verdicts
       - wp-smoke-passes-a-clean-plugin
       - wp-smoke-real-verdicts
       - laravel-runs-against-a-real-database

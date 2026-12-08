@@ -3135,6 +3135,182 @@ jobs:
       assert_script: test/smoke-assert.sh
 ```
 
+## wp-org-deploy.yml
+
+Workflow: `.github/workflows/wp-org-deploy.yml`
+
+Purpose: Deploy a WordPress plugin to its WordPress.org Subversion repository from the run that publishes the GitHub Release.
+
+The zip is built once, checked, and committed: its files replace `/trunk`,
+`/trunk` is copied to `/tags/<version>`, and the files of `assets_dir` replace
+`/assets`, in one commit with the message `Release <version>`. Nothing is
+rebuilt after the check.
+
+| Job | Token | Does |
+|---|---|---|
+| `gate` | `contents: read` | [`wp-release-gate.yml`](#wp-release-gateyml): on a tag or a `release/X.Y.Z` pull request, every version source in the tree names that version; skipped with `release_gate: false` |
+| `build` | `contents: read` | [`wp-build.yml`](#wp-buildyml) with `zip` and `verify_dist`: builds the zip, checks it with script-helpers' [`ci_wp_verify_dist.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_verify_distsh) and uploads it as `artifact_name` |
+| `check` | none | takes the artifact, compares the plugin's `Version:` with the tag, then asks `https://plugins.svn.wordpress.org/<slug>/` whether the repository exists |
+| `deploy` | `contents: read`, `SVN_USERNAME`, `SVN_PASSWORD` | installs Subversion with apt and commits the artifact with `scripts/wp_org_deploy.sh`; runs no code from the plugin |
+
+What a run uploads:
+
+| Run | Probe | Result |
+|---|---|---|
+| on a tag, `dry_run: false` | 200 | `deploy` commits to WordPress.org |
+| any | 404 | built and checked; a notice says the plugin has no repository yet; nothing uploaded |
+| `dry_run: true`, a branch or a pull request | 200 | built and checked; a notice; nothing uploaded |
+| on a tag, a pre-release version (`1.2.3-rc.1`), `deploy_prerelease: false` | 200 | built and checked; a notice; nothing uploaded |
+| any | anything else | the run fails |
+
+The `gate` job applies every rule of `wp-release-gate.yml` at its default
+level, so a plugin with no `CHANGELOG.md` entry for the version fails there:
+lower a rule with `release_rule_levels`, or set `release_gate: false`.
+
+On a tag the plugin's `Version:` in the zip must be the tag (`1.2.3` or
+`v1.2.3`). A mismatch fails the `check` job before the probe, so no request
+reaches WordPress.org. A `/tags/<version>` that already holds the zip's files
+is a finished deploy: nothing is committed and `/trunk` is left alone, so a
+rerun of an older release does not roll `/trunk` back. A `/tags/<version>`
+with other files fails the run: release a new version.
+
+**Why not `on: push: tags:`.** A tag pushed with `GITHUB_TOKEN` starts no
+workflow, so a tag created by [`auto-tag.yml`](#auto-tagyml) never fires a
+tag-push trigger and the deploy never runs.
+[`auto-tag-release.yml`](#auto-tag-releaseyml) dispatches the release workflow
+at the tag instead (`gh workflow run --ref <tag>`). That run's ref is the tag:
+it publishes the GitHub Release and then calls this workflow.
+
+The chain is: merge `release/X.Y.Z` -> `auto-tag-release.yml` tags `X.Y.Z` and
+dispatches `release.yml` at the tag -> `create-github-release.yml` ->
+`wp-org-deploy.yml`.
+
+```yaml
+# .github/workflows/auto-tag.yml
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+  pull-requests: read
+  actions: write
+jobs:
+  tag:
+    uses: nikolareljin/ci-helpers/.github/workflows/auto-tag-release.yml@production
+    with:
+      release_workflow: release.yml
+```
+
+```yaml
+# .github/workflows/release.yml
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Version tag to release (e.g. 1.2.3)"
+        type: string
+        required: true
+jobs:
+  release:
+    permissions:
+      contents: write
+    uses: nikolareljin/ci-helpers/.github/workflows/create-github-release.yml@production
+    with:
+      release_tag: ${{ inputs.release_tag }}
+  deploy:
+    needs: release
+    # A manual run from a branch publishes the release and deploys nothing.
+    if: ${{ github.ref_type == 'tag' && github.ref_name == inputs.release_tag }}
+    permissions:
+      contents: read
+    uses: nikolareljin/ci-helpers/.github/workflows/wp-org-deploy.yml@production
+    with:
+      slug: my-plugin
+      environment: wporg
+    secrets:
+      SVN_USERNAME: ${{ secrets.SVN_USERNAME }}
+      SVN_PASSWORD: ${{ secrets.SVN_PASSWORD }}
+```
+
+A dry run on pull requests builds, checks and probes, with no secrets:
+
+```yaml
+on:
+  pull_request:
+jobs:
+  deploy-dry-run:
+    permissions:
+      contents: read
+    uses: nikolareljin/ci-helpers/.github/workflows/wp-org-deploy.yml@production
+    with:
+      slug: my-plugin
+      dry_run: true
+```
+
+Secrets:
+
+- `SVN_USERNAME` and `SVN_PASSWORD` reach one step of the `deploy` job, as
+  environment. The user name goes to `svn` in a private config file and the
+  password on stdin. Neither is a command-line argument, neither is printed,
+  and the output of the commit is shown with both values replaced. Nothing is
+  cached; the config directory is removed when the step ends.
+- Pass both by name. Never `secrets: inherit`.
+- The credentials go to `https://plugins.svn.wordpress.org/<slug>` only; the
+  URL is not an input.
+- The `deploy` job runs only on a tag. A pull request from a fork gets no
+  secrets from GitHub and never reaches that job.
+- Recommended: keep both secrets in a GitHub Environment (for example
+  `wporg`) whose deployment rule allows release tags only, and name it in
+  `environment`. The caller still passes both by name; the `deploy` job
+  receives the Environment's values, and its protection rules apply.
+- A deploy with a secret missing fails before anything is sent.
+
+The plugin needs a `Version:` header in `main_file`, and for `verify_dist` a
+`readme.txt` whose `Stable tag:` is that version. Keep `assets_dir` out of the
+zip (`/.wordpress-org` in `.distignore`): `.png`, `.jpg`, `.gif` and `.svg`
+files in it get their image MIME type in Subversion, so WordPress.org shows
+them. A zip or an `assets_dir` that holds a symlink or a `.svn` entry (any
+case) is refused before anything is read from WordPress.org. The `deploy` job
+needs an Ubuntu runner.
+
+Inputs:
+- `runner` (string, default `ubuntu-24.04`)
+- `working_directory` (string, default `.`) - the plugin directory
+- `concurrency_key` (string, default `""`) - empty keys the group on `slug`
+- `submodules` (string, default `false`)
+- `slug` (string, required) - the WordPress.org plugin slug: lower-case letters, digits and `-`
+- `main_file` (string, default `""`) - the file with the plugin header, in the plugin's root; empty: `<slug>.php`
+- `php_version` (string, default `8.3`)
+- `node_version` (string, default `22`)
+- `composer_command` (string, default `composer install --no-dev --optimize-autoloader --prefer-dist --no-interaction`) - as in `wp-build.yml`; empty skips it
+- `asset_command` (string, default `npm ci && npm run build`) - as in `wp-build.yml`; runs only when the plugin has a `package.json`
+- `exclude_from` (string, default `""`) - as in `wp-build.yml`; empty uses the plugin's `.distignore`
+- `verify_dist` (boolean, default `true`) - check the zip before it is uploaded; `false` deploys the zip unchecked
+- `dist_level` (string, default `""`), `dist_rule_levels` (string, default `""`), `dist_max_size_kb` (string, default `""`), `dist_warn_size_kb` (string, default `""`), `dist_required_files` (string, default `""`), `dist_extra_forbidden` (string, default `""`), `dist_allow_entries` (string, default `""`), `dist_min_pot_strings` (string, default `""`), `dist_allow_trunk` (boolean, default `false`) - the `verify_dist` settings of `wp-build.yml`
+- `release_gate` (boolean, default `true`) - run `wp-release-gate.yml` on the tree; `false` when the caller runs it with its own inputs
+- `release_level` (string, default `""`) - `level` of `wp-release-gate.yml`
+- `release_rule_levels` (string, default `""`) - `rule_levels` of `wp-release-gate.yml`, e.g. `release.upgrade-notice=off`
+- `assets_dir` (string, default `.wordpress-org`) - banners, icons and screenshots for `/assets`, relative to `working_directory`; a plugin without the directory leaves `/assets` alone, and empty never touches it
+- `dry_run` (boolean, default `false`) - `true`: build, check and probe; upload nothing, on any ref
+- `deploy_prerelease` (boolean, default `false`) - `true`: also upload a version with a pre-release suffix; WordPress.org serves `/trunk`'s `Stable tag` to every site
+- `environment` (string, default `""`) - a GitHub Environment for the `deploy` job
+- `artifact_name` (string, default `wp-org-deploy-package`) - the artifact that holds the zip and its manifest; one name per plugin in a run
+- `retention_days` (number, default `7`)
+- `timeout_minutes` (number, default `20`) - applied to each job
+
+Secrets:
+- `SVN_USERNAME` (optional) - the WordPress.org account that commits; needed only by a run that deploys
+- `SVN_PASSWORD` (optional) - the SVN password of that account; needed only by a run that deploys
+
+Outputs:
+- `version` - the plugin's `Version:` as read from the zip
+- `svn_repository` - `exists`, or `missing` when the probe answered 404
+- `deployed` - `true` when this run committed to WordPress.org, else `false`
+- `revision` - the Subversion revision of the commit, empty when nothing was committed
+
+Deploys of one plugin share a concurrency group and are never cancelled: a
+second tag waits for the first commit. Runs that cannot deploy key on the ref.
+
 ## tauri-scan.yml
 
 Workflow: `.github/workflows/tauri-scan.yml`
