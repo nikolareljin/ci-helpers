@@ -1,0 +1,63 @@
+# Copyright (C) ci-helpers
+# This file is distributed under the MIT.
+msgid ""
+msgstr ""
+"Project-Id-Version: WP Pot Fixture\n"
+"Report-Msgid-Bugs-To: https://example.com/wp-pot/issues\n"
+"Last-Translator: FULL NAME\n"
+"Language-Team: LANGUAGE\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"X-Generator: WP-CLI\n"
+"X-Domain: wp-pot\n"
+
+#. Plugin Name of the plugin
+msgid "WP Pot Fixture"
+msgstr ""
+
+#. Description of the plugin
+msgid "Translatable strings for the wp-pot self-test."
+msgstr ""
+
+#. Author of the plugin
+msgid "ci-helpers"
+msgstr ""
+
+msgid "Settings"
+msgstr ""
+
+msgid "Save changes"
+msgstr ""
+
+msgid "Reset to defaults"
+msgstr ""
+
+msgid "Nothing found."
+msgstr ""
+
+msgid "Search items"
+msgstr ""
+
+msgctxt "noun"
+msgid "Post"
+msgstr ""
+
+msgctxt "verb"
+msgid "Post"
+msgstr ""
+
+#. translators: %d: number of items.
+#, php-format
+msgid "%d item"
+msgid_plural "%d items"
+msgstr[0] ""
+msgstr[1] ""
+
+#. translators: %s: site name.
+#, php-format
+msgid "Welcome to %s"
+msgstr ""
+
+msgid "Read the documentation"
+msgstr ""

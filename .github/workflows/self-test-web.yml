@@ -290,6 +290,123 @@ jobs:
         shell: bash
         run: bash tests/wp_version_bump_roundtrip_test.sh
 
+  # wp-pot end to end on a plugin whose committed POT is what the pinned
+  # WP-CLI writes: the script-helpers checkout, the image by digest, the
+  # exclude list. Nothing changed, so nothing is uploaded and the
+  # pull-request job does not run. `open_pr: false` as well: a POT that
+  # drifted must fail the leg below, not open a pull request here. The write
+  # scopes are what the called workflow's pull-request job declares; a caller
+  # that grants less is refused at startup, whether or not that job runs.
+  wp-pot-leaves-a-current-pot-alone:
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/wp-pot.yml
+    with:
+      working_directory: tests/fixtures/wp-pot
+      slug: wp-pot
+      product_name: WP Pot Fixture
+      bugs_url: https://example.com/wp-pot/issues
+      exclude: skipped
+      open_pr: false
+
+  # What the leg above reported. A run that generated nothing would be green
+  # too.
+  wp-pot-reports-no-change:
+    needs: wp-pot-leaves-a-current-pot-alone
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 13 strings, no change, no pull request
+        shell: bash
+        env:
+          CHANGED: ${{ needs.wp-pot-leaves-a-current-pot-alone.outputs.changed }}
+          STRINGS: ${{ needs.wp-pot-leaves-a-current-pot-alone.outputs.strings }}
+          PULL_REQUEST: ${{ needs.wp-pot-leaves-a-current-pot-alone.outputs.pull_request }}
+        run: |
+          set -euo pipefail
+          if [[ "$CHANGED" != "false" || "$STRINGS" != "13" || -n "$PULL_REQUEST" ]]; then
+            echo "::error::outputs: changed '${CHANGED}', strings '${STRINGS}', pull_request '${PULL_REQUEST}'; expected false, 13 and none"
+            exit 1
+          fi
+          echo "the committed POT is current: 13 strings, nothing to commit"
+
+  # The changed direction: `pot_path` names a file the fixture does not have,
+  # so the POT is new, passes the publication check and is uploaded. Its own
+  # concurrency key: the leg above runs the same working directory.
+  wp-pot-uploads-a-changed-pot:
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/wp-pot.yml
+    with:
+      working_directory: tests/fixtures/wp-pot
+      concurrency_key: wp-pot-changed
+      slug: wp-pot
+      product_name: WP Pot Fixture
+      bugs_url: https://example.com/wp-pot/issues
+      exclude: skipped
+      pot_path: languages/generated.pot
+      artifact_name: wp-pot-changed
+      open_pr: false
+
+  # What that leg uploaded: one file, byte for byte the POT the fixture
+  # commits under the other name. Fetched by id, as the pull-request job
+  # fetches it.
+  wp-pot-uploads-the-generated-pot:
+    needs: wp-pot-uploads-a-changed-pot
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2 @ 2026-10-16
+        with:
+          artifact-ids: ${{ needs.wp-pot-uploads-a-changed-pot.outputs.artifact_id }}
+          path: ${{ runner.temp }}/pot
+      - name: The artifact is the POT, and the run reported the change
+        shell: bash
+        env:
+          CHANGED: ${{ needs.wp-pot-uploads-a-changed-pot.outputs.changed }}
+          STRINGS: ${{ needs.wp-pot-uploads-a-changed-pot.outputs.strings }}
+          PULL_REQUEST: ${{ needs.wp-pot-uploads-a-changed-pot.outputs.pull_request }}
+        run: |
+          set -euo pipefail
+          if [[ "$CHANGED" != "true" || "$STRINGS" != "13" || -n "$PULL_REQUEST" ]]; then
+            echo "::error::outputs: changed '${CHANGED}', strings '${STRINGS}', pull_request '${PULL_REQUEST}'; expected true, 13 and none"
+            exit 1
+          fi
+          got="$(cd "${RUNNER_TEMP}/pot" && find . -type f | LC_ALL=C sort | tr '\n' ' ')"
+          if [[ "$got" != "./update.pot " ]]; then
+            echo "::error::the artifact holds '${got}', expected './update.pot '"
+            exit 1
+          fi
+          if ! cmp "${RUNNER_TEMP}/pot/update.pot" tests/fixtures/wp-pot/languages/wp-pot.pot; then
+            echo "::error::the uploaded POT is not the one the fixture commits"
+            exit 1
+          fi
+          echo "artifact verified: update.pot, 13 strings, as committed"
+
+  # The failing direction and the pull-request job, which `uses:` cannot
+  # express and a self-test must not run for real: the workflow's own steps
+  # with the vendored script and the pinned image, then the commit step
+  # against a local bare repository and a stand-in gh. A short POT, a failed
+  # generation and an input that is an option fail; the same POT twice gives
+  # one commit and one pull request.
+  wp-pot-real-verdicts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: An unchanged tree changes nothing, a changed POT is one commit and one pull request
+        shell: bash
+        env:
+          WP_POT_REQUIRE_DOCKER: "1"
+        run: bash tests/wp_pot_verdicts.sh
+
   # The Laravel preset, driven end to end. The fixture's artisan asserts that
   # .env was created, that APP_KEY was generated, and that the row `migrate`
   # wrote is visible from the separate process that runs the tests -- so a green
@@ -1189,6 +1306,11 @@ jobs:
       - wp-release-gate-passes-a-consistent-plugin
       - wp-release-gate-reports-what-it-checked
       - wp-release-gate-real-verdicts
+      - wp-pot-leaves-a-current-pot-alone
+      - wp-pot-reports-no-change
+      - wp-pot-uploads-a-changed-pot
+      - wp-pot-uploads-the-generated-pot
+      - wp-pot-real-verdicts
       - laravel-runs-against-a-real-database
       - laravel-works-with-no-database-service
       - django-runs-against-a-real-database

@@ -2753,6 +2753,118 @@ jobs:
       rule_levels: release.upgrade-notice=warn
 ```
 
+## wp-pot.yml
+
+Workflow: `.github/workflows/wp-pot.yml`
+
+Purpose: Regenerate a WordPress plugin's POT and open a pull request with it when it changed.
+
+The generation is script-helpers'
+[`ci_wp_make_pot.sh`](https://nikolareljin.github.io/script-helpers/commands/#scriptsci_wp_make_potsh):
+`wp i18n make-pot --no-location` in the WP-CLI image, then a header with no
+dates, no versions and no e-mail shaped placeholders. An unchanged tree gives
+an unchanged POT: a second run reports `changed: false`, uploads nothing and
+opens no pull request. The same script runs locally:
+`scripts/ci_wp_make_pot.sh --slug my-plugin --name "My Plugin" --bugs-url https://example.com/issues`.
+The runner needs Docker.
+
+| Job | Token | Does |
+|---|---|---|
+| `pot` | `contents: read` | generates the POT; when it changed, runs the publication check on it and uploads it as `update.pot` |
+| `pull-request` | `contents: write`, `pull-requests: write` | commits the uploaded file on `branch` and opens the pull request; runs no plugin code and no WP-CLI |
+
+`pull-request` runs only when `open_pr` is true, the POT changed, and the run
+is on a branch other than `branch`. A `pull_request` event opens nothing: the
+run reports `changed` and leaves a notice.
+
+Rules, each with a level (`error`, `warn`, `off`) set with `rule_levels` or in
+`.wp-guards.yml` in the working directory:
+
+| Rule | Fails on |
+|---|---|
+| `pot.min-strings` | the new POT has fewer than `min_strings` strings; at `error` it does not replace the committed POT |
+| `pot.headers` | the POT header still holds an e-mail address or a date |
+
+A generation failure (Docker missing, `wp i18n make-pot` failing or writing
+no POT) fails the run at every level. `slug`, `product_name`, `bugs_url`,
+`exclude`, `min_strings`, `pot_path`, `image` and `level` take a value: one
+that starts with `-` fails the run.
+
+The pull request branch belongs to the workflow. It holds one commit,
+`chore(i18n): update <path>`, on top of the commit the POT was generated
+from, and each later change replaces that commit. A run that finds the same
+POT already on the branch pushes nothing and opens no second pull request. A
+branch of that name whose last commit is not a POT update fails the run and
+is left as it is.
+
+The new POT passes the publication check before it is uploaded and the
+outbound guard before it is pushed. A translatable string that holds a
+credential, a phone number or an e-mail address outside the reserved example
+domains fails the run, with `open_pr: false` too; the message names the check,
+not the string.
+
+Token and permissions:
+
+- The calling job grants `contents: write` and `pull-requests: write`. GitHub
+  refuses the run at startup when it grants less, also with `open_pr: false`.
+- With `GITHUB_TOKEN`, the repository needs "Allow GitHub Actions to create
+  and approve pull requests" (Settings, Actions, General).
+- A pull request opened with `GITHUB_TOKEN` starts no workflow runs, so
+  required checks on it never report. Pass a token as the `GH_PAT` secret
+  (Contents and Pull requests: read and write) when the pull request must run
+  your checks, or close and reopen the pull request by hand.
+- Never `secrets: inherit`: pass `GH_PAT` by name.
+
+Inputs:
+- `runner` (string, default `ubuntu-latest`)
+- `working_directory` (string, default `.`) - the plugin directory; `.wp-guards.yml` is read from it
+- `concurrency_key` (string, default `""`) - empty keys the group on the working directory
+- `submodules` (string, default `false`)
+- `slug` (string, required) - the plugin slug and text domain: lower-case letters, digits, `-` and `_`
+- `product_name` (string, required) - written as `Project-Id-Version`, with no version
+- `bugs_url` (string, required) - an http(s) URL, written as `Report-Msgid-Bugs-To`
+- `exclude` (string, default `""`) - comma-separated paths for `wp i18n make-pot --exclude`, added to WP-CLI's defaults
+- `min_strings` (number, default `10`) - fewest strings the new POT needs; `0` turns the rule off
+- `pot_path` (string, default `""`) - relative to `working_directory`, ending in `.pot`; empty: `languages/<slug>.pot`
+- `image` (string, default `wordpress:cli-2.12-php8.3@sha256:fc50189ac8d3256891d0d964f8d80cf62189eb6262f53c7fd8bfc40debd71029`) - the WP-CLI image, tag and digest
+- `level` (string, default `""`) - `error`, `warn` or `off` for every rule not set in `rule_levels`; empty keeps `error`
+- `rule_levels` (string, default `""`) - `id=level,id=level`, e.g. `pot.min-strings=warn`
+- `branch` (string, default `chore/update-pot`) - the pull request branch
+- `open_pr` (boolean, default `true`) - `false`: generate, report `changed` and upload the POT; open nothing
+- `artifact_name` (string, default `wp-pot`) - the artifact that holds `update.pot` when the POT changed
+- `timeout_minutes` (number, default `10`)
+
+Secrets:
+- `GH_PAT` (optional) - the token for the push and the pull request; `GITHUB_TOKEN` when not set
+
+Outputs:
+- `changed` - `true` when the generated POT differs from the committed one
+- `strings` - the number of strings in the generated POT
+- `artifact_id` - the id of the artifact that holds the new POT as `update.pot`, empty when the POT did not change
+- `pull_request` - the URL of the open pull request with the new POT, empty when there is none
+
+Example:
+
+```yaml
+on:
+  push:
+    branches: [main]
+    paths: ["**.php", "src/**", "block.json"]
+jobs:
+  pot:
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: nikolareljin/ci-helpers/.github/workflows/wp-pot.yml@production
+    with:
+      slug: my-plugin
+      product_name: My Plugin
+      bugs_url: https://example.com/my-plugin/issues
+      exclude: "tests,build"
+    secrets:
+      GH_PAT: ${{ secrets.POT_PR_TOKEN }}
+```
+
 ## tauri-scan.yml
 
 Workflow: `.github/workflows/tauri-scan.yml`

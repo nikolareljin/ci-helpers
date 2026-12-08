@@ -1,0 +1,561 @@
+name: wp-pot
+# Regenerate a WordPress plugin's POT with script-helpers' ci_wp_make_pot.sh
+# and, when its bytes changed, open a pull request with the new file.
+#
+# The script runs `wp i18n make-pot --no-location` in the pinned WP-CLI image
+# and rewrites the header so nothing in it changes between runs: no dates, no
+# e-mail shaped placeholders, no versions. An unchanged tree gives an
+# unchanged POT, so a second run reports `changed: false`, uploads nothing
+# and opens no pull request. `scripts/ci_wp_make_pot.sh --slug ... --name ...
+# --bugs-url ...` runs the same generation locally.
+#
+# Two jobs. `pot` reads the plugin with `contents: read` and uploads the new
+# POT. `pull-request` holds `contents: write` and `pull-requests: write`,
+# runs no plugin code and no WP-CLI: it takes the uploaded file, commits it
+# on `branch` and opens the pull request. It runs only on a branch, never on
+# a pull_request event, and never on `branch` itself.
+#
+# The caller grants both write scopes to the job that calls this workflow;
+# with `open_pr: false` they are declared and never used. A pull request
+# opened with GITHUB_TOKEN starts no workflow runs: pass the GH_PAT secret
+# when the pull request must run the caller's checks. Callers keep their own
+# `paths:` filter.
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        default: ubuntu-latest
+      working_directory:
+        type: string
+        default: "."
+      # Empty keys the group on the working directory, so two plugins in one
+      # repository do not cancel each other.
+      concurrency_key:
+        type: string
+        default: ""
+      submodules:
+        type: string
+        default: "false"
+      # The plugin slug and text domain: lower-case letters, digits, - and _.
+      slug:
+        type: string
+        required: true
+      # Written as Project-Id-Version, with no version.
+      product_name:
+        type: string
+        required: true
+      # An http(s) URL, written as Report-Msgid-Bugs-To.
+      bugs_url:
+        type: string
+        required: true
+      # Comma-separated paths for `wp i18n make-pot --exclude`, added to
+      # WP-CLI's own defaults.
+      exclude:
+        type: string
+        default: ""
+      # Fewest strings the new POT needs before it replaces the old one
+      # (rule pot.min-strings). 0 turns the check off.
+      min_strings:
+        type: number
+        default: 10
+      # Relative to working_directory, ending in .pot. Empty:
+      # languages/<slug>.pot.
+      pot_path:
+        type: string
+        default: ""
+      # The WP-CLI image, tag and index digest. Resolved on 2026-12-07 with
+      # `docker buildx imagetools inspect wordpress:cli-2.12-php8.3`.
+      image:
+        type: string
+        default: "wordpress:cli-2.12-php8.3@sha256:fc50189ac8d3256891d0d964f8d80cf62189eb6262f53c7fd8bfc40debd71029"
+      # error, warn or off for every rule not set in rule_levels. Empty keeps
+      # the script's default (error).
+      level:
+        type: string
+        default: ""
+      # "id=level,id=level", e.g. "pot.min-strings=warn".
+      rule_levels:
+        type: string
+        default: ""
+      # The branch the pull request comes from. The workflow owns it: each
+      # update replaces its one commit.
+      branch:
+        type: string
+        default: chore/update-pot
+      # false: generate, report `changed` and upload the POT; open nothing.
+      open_pr:
+        type: boolean
+        default: true
+      artifact_name:
+        type: string
+        default: wp-pot
+      timeout_minutes:
+        type: number
+        default: 10
+    secrets:
+      GH_PAT:
+        description: >
+          Optional token for the push and the pull request, with Contents and
+          Pull requests read and write on the repository. A pull request
+          opened with GITHUB_TOKEN starts no workflow runs, so its required
+          checks never report; one opened with this token does. Falls back
+          to GITHUB_TOKEN when not set.
+        required: false
+    outputs:
+      changed:
+        description: "`true` when the generated POT differs from the committed one, else `false`."
+        value: ${{ jobs.pot.outputs.changed }}
+      strings:
+        description: The number of strings in the generated POT.
+        value: ${{ jobs.pot.outputs.strings }}
+      artifact_id:
+        description: The id of the artifact that holds the new POT as `update.pot`, empty when the POT did not change.
+        value: ${{ jobs.pot.outputs.artifact_id }}
+      pull_request:
+        description: The URL of the open pull request with the new POT, empty when none was opened or found.
+        value: ${{ jobs.pull-request.outputs.pull_request }}
+
+concurrency:
+  group: >-
+    ci-helpers-wp-pot-${{ github.workflow }}-${{ inputs.concurrency_key
+    || inputs.working_directory }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Node 24 for JavaScript actions: Node 20 is deprecated.
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  pot:
+    permissions:
+      contents: read
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    outputs:
+      changed: ${{ steps.pot.outputs.changed }}
+      strings: ${{ steps.pot.outputs.strings }}
+      path: ${{ steps.pot.outputs.path }}
+      sha256: ${{ steps.pot.outputs.sha256 }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: ${{ inputs.submodules }}
+
+      - name: Checkout script-helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+          repository: nikolareljin/script-helpers
+          ref: c6bd834fa1be30714268976eadc5cab704d2fb62 # 0.68.0
+          path: .script-helpers
+          fetch-depth: 1
+
+      # actions/checkout refuses a path outside the workspace, and the
+      # workspace holds the plugin. make-pot reads that tree, so nothing but
+      # the plugin stays in it.
+      - name: Move script-helpers out of the plugin source
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "${RUNNER_TEMP}/script-helpers"
+          mv .script-helpers "${RUNNER_TEMP}/script-helpers"
+
+      # Values as environment, not interpolated: an input holding a quote
+      # would otherwise break the quoting or run as code. The script sets
+      # the changed and strings outputs; this step adds where the POT lives
+      # in the repository and the copy the next job commits.
+      - name: Generate the POT
+        id: pot
+        shell: bash
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          POT_SLUG: ${{ inputs.slug }}
+          POT_NAME: ${{ inputs.product_name }}
+          POT_BUGS_URL: ${{ inputs.bugs_url }}
+          POT_EXCLUDE: ${{ inputs.exclude }}
+          POT_MIN_STRINGS: ${{ inputs.min_strings }}
+          POT_PATH: ${{ inputs.pot_path }}
+          POT_IMAGE: ${{ inputs.image }}
+          POT_LEVEL: ${{ inputs.level }}
+          WP_GUARDS_RULE_LEVELS: ${{ inputs.rule_levels }}
+          POT_BRANCH: ${{ inputs.branch }}
+          OPEN_PR: ${{ inputs.open_pr }}
+          HELPER: ${{ runner.temp }}/script-helpers/scripts/ci_wp_make_pot.sh
+        run: |
+          set -euo pipefail
+          # The script prints its help and exits 0 for -h or --help in any
+          # position, so an input that is an option would pass with no POT.
+          for value in "$POT_SLUG" "$POT_NAME" "$POT_BUGS_URL" "$POT_EXCLUDE" "$POT_MIN_STRINGS" "$POT_PATH" "$POT_IMAGE" "$POT_LEVEL"; do
+            if [[ "$value" == -* ]]; then
+              echo "::error::an input starts with '-': slug, product_name, bugs_url, exclude, min_strings, pot_path, image and level take a value, not an option"
+              exit 2
+            fi
+          done
+          # An empty image would fall back to the script's own tag, with no digest.
+          if [[ -z "$POT_IMAGE" ]]; then
+            echo "::error::image is empty: pass the WP-CLI image as name:tag@sha256:<digest>"
+            exit 2
+          fi
+          if [[ "$POT_PATH" == /* ]]; then
+            echo "::error::pot_path is relative to working_directory"
+            exit 2
+          fi
+          pot="${POT_PATH:-languages/${POT_SLUG}.pot}"
+
+          # Docker always: the image is the pinned WP-CLI, and a wp that
+          # happens to be on PATH is another version.
+          args=(--slug "$POT_SLUG" --name "$POT_NAME" --bugs-url "$POT_BUGS_URL" --dir . --pot "$pot"
+            --runner docker --image "$POT_IMAGE" --min-strings "$POT_MIN_STRINGS")
+          if [[ -n "$POT_EXCLUDE" ]]; then args+=(--exclude "$POT_EXCLUDE"); fi
+          if [[ -n "$POT_LEVEL" ]]; then args+=(--level "$POT_LEVEL"); fi
+          "$HELPER" "${args[@]}"
+
+          changed="$(awk -F= '$1 == "changed" { v = $2 } END { print v }' "$GITHUB_OUTPUT")"
+          if [[ "$changed" != true ]]; then
+            exit 0
+          fi
+          # The script wrote the POT inside the plugin and through no symlink.
+          # Its path from the repository root, for the commit.
+          if [[ ! -f "$pot" || -L "$pot" ]]; then
+            echo "::error::the script reported a new POT and ${pot} is not a regular file"
+            exit 1
+          fi
+          root="$(cd -P -- "$GITHUB_WORKSPACE" && pwd -P)"
+          at="$(cd -P -- "$(dirname -- "$pot")" && pwd -P)"
+          case "$at/" in
+            "$root"/) path="$(basename -- "$pot")" ;;
+            "$root"/*) path="${at#"$root"/}/$(basename -- "$pot")" ;;
+            *) echo "::error::the POT is outside the repository checkout"; exit 1 ;;
+          esac
+          out="${RUNNER_TEMP}/wp-pot-out"
+          rm -rf "$out"; mkdir -p "$out"
+          cat "$pot" > "$out/update.pot"
+          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
+          sum="$("${h[@]}" "$out/update.pot" | cut -d' ' -f1)"
+          { echo "path=${path}"; echo "sha256=${sum}"; echo "file=${out}/update.pot"; } >> "$GITHUB_OUTPUT"
+          if [[ "$OPEN_PR" == true ]]; then
+            case "${GITHUB_REF:-}" in
+              refs/heads/*)
+                if [[ "${GITHUB_REF#refs/heads/}" == "$POT_BRANCH" ]]; then
+                  echo "::notice::the POT changed on the pull request branch itself; no pull request is opened from it"
+                fi ;;
+              *) echo "::notice::the POT changed; a pull request is opened only from a run on a branch, not from this event" ;;
+            esac
+          fi
+
+      - name: Reserve trusted publication action directory
+        id: ci_publication_prepare
+        if: ${{ steps.pot.outputs.changed == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -e .ci-helpers-publication || -L .ci-helpers-publication ]]; then
+            echo "Security checks failed. Run repository checks locally first. https://nikolareljin.github.io/leak-lock/"
+            exit 1
+          fi
+
+      - name: Check out trusted publication action
+        id: ci_publication_checkout
+        if: ${{ steps.pot.outputs.changed == 'true' && steps.ci_publication_prepare.outcome == 'success' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-helpers-publication
+          sparse-checkout: |
+            .github/actions/publication-check
+            vendor/script-helpers
+          persist-credentials: false
+
+      - name: Verify publication action revision
+        id: ci_publication_verify
+        if: ${{ steps.pot.outputs.changed == 'true' && steps.ci_publication_checkout.outcome == 'success' }}
+        shell: bash
+        env:
+          TRUSTED_SHA: ${{ job.workflow_sha }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+        run: |
+          set -euo pipefail
+          git=; for g in /usr/bin/git /mingw64/bin/git.exe /clangarm64/bin/git.exe /cmd/git.exe; do if [[ -x "$g" ]]; then git="$g"; break; fi; done; [[ -n "$git" ]] || { echo "::error::no git at a fixed path"; exit 1; }
+          genv=(/usr/bin/env -i PATH=/usr/bin:/bin); [[ ! -x /usr/bin/cygpath ]] || genv=(/usr/bin/env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_COMMON_DIR -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_EXEC_PATH)
+          [[ "$TRUSTED_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$("${genv[@]}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$git" -c core.fsmonitor= -c core.hooksPath=/dev/null -C .ci-helpers-publication rev-parse HEAD)" == "$TRUSTED_SHA" ]] || exit 1
+          if [[ -L .git || ( -e .git && ! -d .git ) ]]; then
+            echo "::warning::.git is not a plain directory; not adding the publication checkout to its exclude file"
+          elif [[ -d .git ]]; then
+            gd="$(pwd -P)/.git"; exclude=$("${genv[@]}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$git" -c core.fsmonitor= -c core.hooksPath=/dev/null rev-parse --git-path info/exclude) || { echo "::error::git cannot read .git; refusing to edit its exclude file"; exit 1; }
+            [[ "$exclude" == ".git/info/exclude" && ! -L "$gd/info" && ! -L "$gd/info/exclude" ]] || { echo "::error::.git/info/exclude resolves outside .git or through a symlink; refusing to edit it"; exit 1; }
+            exclude="$gd/info/exclude"
+            [[ -d "$gd/info" ]] || /bin/mkdir "$gd/info" || { echo "::error::cannot create .git/info; refusing to edit its exclude file"; exit 1; }
+            [[ ! -e "$exclude" || ( -f "$exclude" && -z "$(/usr/bin/find "$exclude" -prune -links +1)" ) ]] || { echo "::error::.git/info/exclude is not a plain file with one link; refusing to edit it"; exit 1; }
+            printf '\n/.ci-helpers-publication/\n' >> "$exclude"
+          fi
+
+      - name: Check publication files
+        id: ci_publication_check_1
+        if: ${{ (steps.pot.outputs.changed == 'true') && steps.ci_publication_verify.outcome == 'success' }}
+        uses: ./.ci-helpers-publication/.github/actions/publication-check
+        env:
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+        with:
+          metadata: |
+            name: ${{ inputs.artifact_name }}
+          mode: artifact
+          paths: ${{ steps.pot.outputs.file }}
+
+      - name: Upload the POT
+        id: upload
+        if: ${{ (steps.pot.outputs.changed == 'true') && steps.ci_publication_check_1.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 @ 2026-10-07
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: ${{ steps.ci_publication_check_1.outputs.paths }}
+          retention-days: 1
+          if-no-files-found: error
+
+  # The only job with a write token. It runs on a branch (a pull_request
+  # event has refs/pull/N/merge and a read-only token from a fork), and not
+  # on `branch` itself, where a caller with no branch filter and a GH_PAT
+  # would otherwise answer its own push.
+  pull-request:
+    needs: pot
+    if: ${{ inputs.open_pr && needs.pot.outputs.changed == 'true' && startsWith(github.ref, 'refs/heads/') && github.ref_name != inputs.branch }}
+    permissions:
+      contents: write
+      pull-requests: write
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 10
+    outputs:
+      pull_request: ${{ steps.pr.outputs.pull_request }}
+    steps:
+      - name: Check out trusted outbound guard
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-helpers-security
+          sparse-checkout: |
+            .github/actions/publication-guard
+            vendor/script-helpers
+          persist-credentials: false
+
+      - name: Verify outbound guard revision
+        shell: bash
+        env:
+          TRUSTED_SHA: ${{ job.workflow_sha }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+        run: |
+          set -euo pipefail
+          git=; for g in /usr/bin/git /mingw64/bin/git.exe /clangarm64/bin/git.exe /cmd/git.exe; do if [[ -x "$g" ]]; then git="$g"; break; fi; done; [[ -n "$git" ]] || { echo "::error::no git at a fixed path"; exit 1; }
+          genv=(/usr/bin/env -i PATH=/usr/bin:/bin); [[ ! -x /usr/bin/cygpath ]] || genv=(/usr/bin/env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_COMMON_DIR -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_EXEC_PATH)
+          [[ "$TRUSTED_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$("${genv[@]}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$git" -c core.fsmonitor= -c core.hooksPath=/dev/null -C .ci-helpers-security rev-parse HEAD)" == "$TRUSTED_SHA" ]] || exit 1
+
+      - name: Guard outbound Git writes
+        uses: ./.ci-helpers-security/.github/actions/publication-guard
+        env:
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+
+      # By id: a same-named artifact from another call in this run replaces
+      # this one, and a name would fetch that call's file.
+      - name: Download the POT
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2 @ 2026-10-16
+        with:
+          artifact-ids: ${{ needs.pot.outputs.artifact_id }}
+          path: ${{ runner.temp }}/wp-pot-in
+
+      # Before the token is on disk: the file is the one the pot job hashed,
+      # and the path and branch are names, not options or ways out of the tree.
+      - name: Check the POT, its path and the branch
+        shell: bash
+        env:
+          POT_REPO_PATH: ${{ needs.pot.outputs.path }}
+          POT_SHA256: ${{ needs.pot.outputs.sha256 }}
+          POT_BRANCH: ${{ inputs.branch }}
+        run: |
+          set -euo pipefail
+          in="${RUNNER_TEMP}/wp-pot-in/update.pot"
+          if [[ ! -f "$in" || -L "$in" ]]; then
+            echo "::error::the artifact holds no update.pot"
+            exit 1
+          fi
+          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
+          sum="$("${h[@]}" "$in" | cut -d' ' -f1)"
+          if [[ ! "$POT_SHA256" =~ ^[0-9a-f]{64}$ || "$sum" != "$POT_SHA256" ]]; then
+            echo "::error::the downloaded POT is not the file the pot job generated"
+            exit 1
+          fi
+          # No part starts with a dot: not .git, not .github, no "..".
+          if [[ ! "$POT_REPO_PATH" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\.pot$ ]]; then
+            echo "::error::the POT path must be letters, digits, '.', '_' and '-' in each part, no part starting with '.', ending in .pot"
+            exit 1
+          fi
+          if [[ ! "$POT_BRANCH" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || ! git check-ref-format --branch "$POT_BRANCH" >/dev/null 2>&1; then
+            echo "::error::branch is not a valid branch name"
+            exit 1
+          fi
+
+      # The push below needs the token, and this job runs no plugin code.
+      - name: Checkout the repository # zizmor: ignore[artipacked]
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: true
+          ref: ${{ github.sha }}
+          path: pot-repo
+          fetch-depth: 1
+          token: ${{ secrets.GH_PAT || github.token }}
+
+      - name: Commit the POT and open the pull request
+        id: pr
+        shell: bash
+        working-directory: pot-repo
+        env:
+          POT_REPO_PATH: ${{ needs.pot.outputs.path }}
+          POT_BRANCH: ${{ inputs.branch }}
+          POT_STRINGS: ${{ needs.pot.outputs.strings }}
+          GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
+        run: |
+          set -euo pipefail
+          in="${RUNNER_TEMP}/wp-pot-in/update.pot"
+          base="${GITHUB_REF#refs/heads/}"
+          prefix="chore(i18n): update "
+          msg="${prefix}${POT_REPO_PATH}"
+          command -v gh >/dev/null 2>&1 || { echo "::error::gh is not installed on this runner"; exit 1; }
+
+          # The branch is this workflow's: one commit on top of the commit
+          # the POT was generated from. A branch whose last commit is not a
+          # POT update belongs to someone else and is never replaced.
+          tip="$(git ls-remote --heads origin "refs/heads/${POT_BRANCH}" | cut -f1)"
+          push=true
+          if [[ -n "$tip" ]]; then
+            git fetch -q --depth=1 origin "refs/heads/${POT_BRANCH}"
+            subject="$(git log -1 --format=%s FETCH_HEAD)"
+            if [[ "$subject" != "$prefix"* ]]; then
+              echo "::error::branch ${POT_BRANCH} exists and its last commit is not a POT update from this workflow; delete it or pass another branch"
+              exit 1
+            fi
+            theirs="$(git rev-parse -q --verify "FETCH_HEAD:${POT_REPO_PATH}" || true)"
+            if [[ "$theirs" == "$(git hash-object -- "$in")" ]]; then
+              push=false
+              echo "${POT_BRANCH} already holds this POT; nothing to push"
+            fi
+          fi
+
+          if [[ "$push" == true ]]; then
+            git checkout -q -B "$POT_BRANCH"
+            # The tree is the caller's: a symlink on the way would send the
+            # write somewhere else.
+            probe=""
+            IFS=/ read -r -a parts <<< "$POT_REPO_PATH"
+            for part in "${parts[@]}"; do
+              probe="${probe:+$probe/}$part"
+              if [[ -L "$probe" ]]; then
+                echo "::error::${probe} is a symlink; the POT is not written through it"
+                exit 1
+              fi
+            done
+            mkdir -p -- "$(dirname -- "$POT_REPO_PATH")"
+            cat "$in" > "$POT_REPO_PATH"
+            git add -- "$POT_REPO_PATH"
+            if git diff --cached --quiet; then
+              echo "${POT_REPO_PATH} is already current on ${base}; nothing to commit"
+              echo "pull_request=" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git commit -q -m "$msg"
+            if [[ -n "$tip" ]]; then
+              # Only over the tip read above: a push in between is not lost.
+              git push -q --force-with-lease="refs/heads/${POT_BRANCH}:${tip}" origin "HEAD:refs/heads/${POT_BRANCH}"
+            else
+              git push -q origin "HEAD:refs/heads/${POT_BRANCH}"
+            fi
+            echo "Pushed ${POT_REPO_PATH} to ${POT_BRANCH}."
+          fi
+
+          url="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$POT_BRANCH" --base "$base" --state open --json url --jq '.[0].url // empty')"
+          if [[ -n "$url" ]]; then
+            echo "Pull request already open: ${url}"
+          else
+            body="${RUNNER_TEMP}/wp-pot-pr-body.md"
+            {
+              echo "\`${POT_REPO_PATH}\` regenerated with \`wp i18n make-pot\` from ${GITHUB_SHA}: ${POT_STRINGS} strings."
+              echo
+              echo "Opened by the wp-pot workflow. Each later change replaces the one commit on \`${POT_BRANCH}\`."
+            } > "$body"
+            if ! url="$(gh pr create --repo "$GITHUB_REPOSITORY" --head "$POT_BRANCH" --base "$base" --title "$msg" --body-file "$body")"; then
+              echo "::error::${POT_BRANCH} was pushed and the pull request could not be opened. With GITHUB_TOKEN: enable 'Allow GitHub Actions to create and approve pull requests' under Settings, Actions, General, and grant the calling job pull-requests: write. Or pass the GH_PAT secret. The next run opens the pull request without pushing again."
+              exit 1
+            fi
+            echo "Opened ${url}"
+          fi
+          echo "pull_request=${url}" >> "$GITHUB_OUTPUT"
