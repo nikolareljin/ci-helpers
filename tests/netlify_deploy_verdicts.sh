@@ -57,6 +57,14 @@ sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasu
 for tool in python3 rsync tar; do
   command -v "$tool" >/dev/null 2>&1 || { echo "FAIL premise: $tool is not installed" >&2; exit 1; }
 done
+
+# The scripts' own variable names, and what tests/deploy_script_env.py
+# requires of a script: it unsets every function it inherited, then its own
+# names, before anything else.
+python3 "$root/tests/deploy_script_env.py" "$script" > "$work/own-names" || exit 1
+fn_env=()  # fn_setup fills it
+# shellcheck source=/dev/null
+. "$root/tests/deploy_env_cases.sh"
 python3 -I -c 'import tomllib' 2>/dev/null || { echo "FAIL premise: python3 is older than 3.11 (no tomllib)" >&2; exit 1; }
 [[ -x /usr/bin/python3 ]] || { echo "FAIL premise: there is no /usr/bin/python3" >&2; exit 1; }
 
@@ -139,11 +147,7 @@ if 'exec "$py" -I "$api_script" deploy "$api_origin" "$site_id" "$target" "$payl
     errs.append("netlify_deploy.sh must start netlify_api.py under python3 -I with nothing on stdin")
 if src_code.count("netlify_api.py") != 1:
     errs.append("netlify_api.py is started from one place")
-first = re.search(r"(?m)^unset (.+)$", src_code)
-for name in ("token", "api_origin", "api_script", "api_home", "py", "site_id", "target", "payload"):
-    if not first or name not in first.group(1).split():
-        errs.append(f"netlify_deploy.sh must unset its own name {name} before it reads anything")
-if not (src_code.index("\nunset token") < src_code.index('token="${NETLIFY_AUTH_TOKEN:-}"') < src_code.index("unset NETLIFY_AUTH_TOKEN")):
+if not (src_code.index("\nunset -v here nl cr token ") < src_code.index('token="${NETLIFY_AUTH_TOKEN:-}"') < src_code.index("unset NETLIFY_AUTH_TOKEN")):
     errs.append("the token leaves the environment at the top of the script")
 for name in ins:
     if re.search(r"(arg|flag|option|extra|token|api|url|origin)", name):
@@ -449,6 +453,25 @@ else
   fi
 fi
 payload="$work/payload"; rm -rf "$payload"; cp -RP "$work/in/payload" "$payload"
+# The script's own variable names, exported by the caller, and a python3
+# first on PATH that records its environment: stage asks it whether it
+# reads TOML, and none of the names may reach it.
+own_env=()
+while IFS= read -r own_name; do own_env+=("$own_name=caller-$own_name"); done < "$work/own-names"
+[[ ${#own_env[@]} -ge 20 ]] || { echo "FAIL premise: netlify_deploy.sh has ${#own_env[@]} variables of its own; expected 20 or more" >&2; exit 1; }
+mkdir "$work/pybin"
+# shellcheck disable=SC2016 # "$@" is the stand-in's
+printf '#!/bin/sh\n/usr/bin/env > "%s"\nexec "%s" "$@"\n' "$work/py.env" "$(command -v python3)" > "$work/pybin/python3"
+chmod +x "$work/pybin/python3"
+stage s1b "$work/prj" PATH="$work/pybin:$real_path" "${own_env[@]}"
+reached="$(own_reached < "$work/py.env" || echo '(no record) ')"
+if [[ "$rc" != 0 || "$(out s1b files)" != 7 ]]; then
+  bad "stage with the script's own names exported by the caller: exit $rc, files '$(out s1b files)'"; show s1b
+elif [[ -n "$reached" ]]; then
+  bad "stage: the caller's export of the script's own ${reached}reached python3"
+else
+  echo "ok   stage: no variable name of the script that the caller exported reaches python3"
+fi
 stage s2 "$work/prj" PAYLOAD_EXCLUDES=" drafts , .well-known ,, /current"
 unpack
 if [[ "$rc" != 0 || "$(out s2 files)" != 5 || -e "$work/in/payload/.well-known" || -e "$work/in/payload/current" ]]; then
@@ -845,6 +868,14 @@ else
 fi
 rc=0; /usr/bin/python3 -I "$lib/netlify_api.py" deploy > /dev/null 2>&1 || rc=$?
 if [[ "$rc" != 2 ]]; then bad "netlify_api.py with no arguments: exit $rc; expected 2"; else echo "ok   netlify_api.py: a usage error is exit 2"; fi
+
+# ------------------------------------------ functions the caller exported
+fn_setup "$script"
+fn_premise "$script" plan
+conf "{\"token\": \"$token\"}"
+stage f1 "$work/prj" "${fn_env[@]}"; fn_case f1 "stage"
+plan f2 "${fn_env[@]}"; fn_case f2 "plan"
+deploy f3 "${fn_env[@]}"; fn_case f3 "deploy"
 
 # ---------------------------------------------- the workflow's steps, as written
 if [[ ! -x /usr/bin/rsync && ! -x /bin/rsync ]]; then

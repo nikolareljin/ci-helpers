@@ -56,6 +56,16 @@
 #          FLYCTL_VERSION=X.Y.Z FLY_API_TOKEN=... bash scripts/fly_deploy.sh deploy
 # EXIT: 0 done, 1 refused or failed, 2 usage.
 # ----------------------------------------------------
+# Functions the caller exported, before the first command: one named rsync,
+# curl or set would run in place of it. The assignment turns posix mode on,
+# where `unset` is the builtin whatever functions exist. The loop runs with
+# it off again: bash 3.2 in posix mode does not unset a name with a hyphen
+# (ssh-keygen).
+POSIXLY_CORRECT=1
+unset -f unset set compgen
+unset -v POSIXLY_CORRECT fn
+set -f; for fn in $(compgen -A function); do unset -f -- "$fn"; done
+set +f; unset -v fn
 set -euo pipefail
 set +xv
 export LC_ALL=C

@@ -52,9 +52,25 @@
 #          bash scripts/netlify_deploy.sh deploy
 # EXIT: 0 done, 1 refused or failed, 2 usage.
 # ----------------------------------------------------
+# Functions the caller exported, before the first command: one named rsync,
+# curl or set would run in place of it. The assignment turns posix mode on,
+# where `unset` is the builtin whatever functions exist. The loop runs with
+# it off again: bash 3.2 in posix mode does not unset a name with a hyphen
+# (ssh-keygen).
+POSIXLY_CORRECT=1
+unset -f unset set compgen
+unset -v POSIXLY_CORRECT fn
+set -f; for fn in $(compgen -A function); do unset -f -- "$fn"; done
+set +f; unset -v fn
 set -euo pipefail
 set +xv
 export LC_ALL=C
+
+# This script's own variables first: one the caller exported under the same
+# name would stay exported and hand its value to rsync, tar and python3.
+# run_api starts netlify_api.py from an emptied environment.
+unset -v here nl cr token api_origin api_script api_home py site_id production target payload files bytes cleanup_dir here_v
+unset -v candidate src root project out tree found list item pypath tomlpy checked excludes tmp rc url deploy_id uploaded
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fail() { echo "::error::netlify_deploy: $*" >&2; exit 1; }
@@ -65,9 +81,6 @@ nl=$'\n'; cr=$'\r'
 # Out of the environment before anything starts: only the one process that
 # talks to the API gets it back. The names are the ones Netlify's own tools
 # read a login or an address from.
-# This script's own variables first: one the caller exported under the
-# same name would stay exported, and hand its value to every child.
-unset token api_origin api_script api_home py site_id production target payload files bytes cleanup_dir here_v
 token="${NETLIFY_AUTH_TOKEN:-}"
 unset NETLIFY_AUTH_TOKEN NETLIFY_API_URL NETLIFY_SITE_ID NETLIFY_ACCOUNT_ID
 # The Netlify API. No variable and no input changes it.

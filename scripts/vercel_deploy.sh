@@ -63,9 +63,25 @@
 #          VC_BIN=/tmp/vercel VC_VERSION=X.Y.Z VERCEL_TOKEN=... bash scripts/vercel_deploy.sh deploy
 # EXIT: 0 done, 1 refused or failed, 2 usage.
 # ----------------------------------------------------
+# Functions the caller exported, before the first command: one named rsync,
+# curl or set would run in place of it. The assignment turns posix mode on,
+# where `unset` is the builtin whatever functions exist. The loop runs with
+# it off again: bash 3.2 in posix mode does not unset a name with a hyphen
+# (ssh-keygen).
+POSIXLY_CORRECT=1
+unset -f unset set compgen
+unset -v POSIXLY_CORRECT fn
+set -f; for fn in $(compgen -A function); do unset -f -- "$fn"; done
+set +f; unset -v fn
 set -euo pipefail
 set +xv
 export LC_ALL=C
+
+# This script's own variables first: one the caller exported under the same
+# name would stay exported and hand its value to rsync, python3 and
+# `vercel build`. run_cli starts the CLI from an emptied environment.
+unset -v here nl cr token vc want cli_home project_id org_id production target payload files local_config cleanup_dir here_v
+unset -v tmp got rc args src root out tree found list item py excludes checked url config
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fail() { echo "::error::vercel_deploy: $*" >&2; exit 1; }
@@ -76,9 +92,6 @@ nl=$'\n'; cr=$'\r'
 # Out of the environment before anything starts: only the one
 # `vercel deploy` call gets it back. The names are the ones the CLI reads a
 # login from.
-# This script's own variables first: one the caller exported under the
-# same name would stay exported, and hand its value to every child.
-unset token vc want cli_home project_id org_id production target payload files local_config cleanup_dir here_v
 token="${VERCEL_TOKEN:-}"
 unset VERCEL_TOKEN VERCEL_AUTH_TOKEN VERCEL_OIDC_TOKEN
 project_id=""; org_id=""
