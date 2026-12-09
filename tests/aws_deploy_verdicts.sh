@@ -59,6 +59,14 @@ for tool in python3 rsync tar; do
 done
 [[ -x /usr/bin/python3 ]] || { echo "FAIL premise: there is no /usr/bin/python3" >&2; exit 1; }
 
+# The script's own variable names, and what tests/deploy_script_env.py
+# requires of a script: it unsets every function it inherited, then its own
+# names, before anything else.
+python3 "$root/tests/deploy_script_env.py" "$script" > "$work/own-names" || exit 1
+fn_env=()  # fn_setup fills it
+# shellcheck source=/dev/null
+. "$root/tests/deploy_env_cases.sh"
+
 # ---------------------------------------------------------------- the wiring
 # The run scripts and the env keys of the steps, once. An expression in a
 # run script would run unrendered here.
@@ -152,13 +160,7 @@ if 'exec "$py" -I "$api_script" deploy "${args[@]}" < /dev/null > "$1"' not in s
     errs.append("aws_deploy.sh must start aws_s3.py under python3 -I with nothing on stdin")
 if src_code.count("aws_s3.py") != 1:
     errs.append("aws_s3.py is named in one place")
-first = re.search(r"(?m)^unset ((?:.+\\\n)*.+)$", src_code)
-own = first.group(1).replace("\\\n", " ").split() if first else []
-for name in ("oidc_token", "oidc_url", "api_script", "api_home", "py", "payload", "bucket", "prefix", "region", "role",
-             "delete", "distribution", "paths", "target"):
-    if name not in own:
-        errs.append(f"aws_deploy.sh must unset its own name {name} before it reads anything")
-if not (src_code.index("\nunset oidc_token") < src_code.index('oidc_token="${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}"')
+if not (src_code.index("\nunset -v here nl cr oidc_token ") < src_code.index('oidc_token="${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}"')
         < src_code.index("unset ACTIONS_ID_TOKEN_REQUEST_TOKEN")):
     errs.append("the request token leaves the environment at the top of the script")
 for name in ins:
@@ -534,6 +536,26 @@ fi
 project; stage s1b "$work/prj"; unpack
 payload="$work/payload"; rm -rf "$payload"; cp -RP "$work/in/payload" "$payload"
 if [[ "$rc" != 0 || "$(out s1b files)" != 6 ]]; then bad "stage on the fixture as it is: exit $rc, files '$(out s1b files)'; expected 6"; show s1b; fi
+# The script's own variable names, exported by the caller, and a python3
+# first on PATH that records its environment: stage runs the payload check
+# with it where the system has no /usr/bin/python3, and with the system's
+# otherwise, so the record is taken from tar.
+own_env=()
+while IFS= read -r own_name; do own_env+=("$own_name=caller-$own_name"); done < "$work/own-names"
+[[ ${#own_env[@]} -ge 30 ]] || { echo "FAIL premise: aws_deploy.sh has ${#own_env[@]} variables of its own; expected 30 or more" >&2; exit 1; }
+mkdir "$work/tarbin"
+# shellcheck disable=SC2016 # "$@" is the stand-in's
+printf '#!/bin/sh\n/usr/bin/env > "%s"\nexec "%s" "$@"\n' "$work/tar.env" "$(command -v tar)" > "$work/tarbin/tar"
+chmod +x "$work/tarbin/tar"
+stage s1c "$work/prj" PATH="$work/tarbin:$real_path" "${own_env[@]}"
+reached="$(own_reached < "$work/tar.env" || echo '(no record) ')"
+if [[ "$rc" != 0 || "$(out s1c files)" != 6 ]]; then
+  bad "stage with the script's own names exported by the caller: exit $rc, files '$(out s1c files)'"; show s1c
+elif [[ -n "$reached" ]]; then
+  bad "stage: the caller's export of the script's own ${reached}reached tar"
+else
+  echo "ok   stage: no variable name of the script that the caller exported reaches tar"
+fi
 stage s2 "$work/prj" PAYLOAD_EXCLUDES=" drafts , .well-known ,, /latest.html"
 unpack
 if [[ "$rc" != 0 || "$(out s2 files)" != 4 || -e "$work/in/payload/.well-known" || -e "$work/in/payload/latest.html" ]]; then
@@ -1017,6 +1039,14 @@ usage_is check "${args[@]:0:7}" remove=true
 # A setting given twice, and one missing.
 usage_is check "${args[@]:0:7}" "bucket=$bucket"
 echo "ok   aws_s3.py: a usage error is exit 2"
+
+# ------------------------------------------ functions the caller exported
+fn_setup "$script"
+fn_premise "$script" plan
+conf
+stage f1 "$work/prj" "${fn_env[@]}"; fn_case f1 "stage"
+plan f2 "${fn_env[@]}"; fn_case f2 "plan"
+deploy f3 "${fn_env[@]}"; fn_case f3 "deploy"
 
 # ---------------------------------------------- the workflow's steps, as written
 if [[ ! -x /usr/bin/rsync && ! -x /bin/rsync ]]; then

@@ -57,9 +57,25 @@
 #          bash scripts/aws_deploy.sh deploy
 # EXIT: 0 done, 1 refused or failed, 2 usage.
 # ----------------------------------------------------
+# Functions the caller exported, before the first command: one named rsync,
+# tar or set would run in place of it. The assignment turns posix mode on,
+# where `unset` is the builtin whatever functions exist. The loop runs with
+# it off again: bash 3.2 in posix mode does not unset a name with a hyphen.
+POSIXLY_CORRECT=1
+unset -f unset set compgen
+unset -v POSIXLY_CORRECT fn
+set -f; for fn in $(compgen -A function); do unset -f -- "$fn"; done
+set +f; unset -v fn
 set -euo pipefail
 set +xv
 export LC_ALL=C
+
+# This script's own variables first: one the caller exported under the same
+# name would stay exported and hand its value to rsync, tar and python3.
+# run_api starts aws_s3.py from an emptied environment.
+unset -v here nl cr oidc_token oidc_url api_script api_home py payload bucket prefix region role delete distribution
+unset -v paths target files bytes cleanup_dir here_v src root out tree found list item pypath checked excludes args
+unset -v tmp rc uploaded deleted invalidation note
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fail() { echo "::error::aws_deploy: $*" >&2; exit 1; }
@@ -70,10 +86,6 @@ nl=$'\n'; cr=$'\r'
 # Out of the environment before anything starts: only the one process that
 # talks to AWS gets the request token back. The AWS_* names are the ones
 # AWS's own tools read a login, a role or an address from.
-# This script's own variables first: one the caller exported under the
-# same name would stay exported, and hand its value to every child.
-unset oidc_token oidc_url api_script api_home py payload bucket prefix region role delete distribution paths \
-  target files bytes cleanup_dir here_v
 oidc_token="${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}"
 oidc_url="${ACTIONS_ID_TOKEN_REQUEST_URL:-}"
 unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL \
