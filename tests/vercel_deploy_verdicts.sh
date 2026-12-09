@@ -67,6 +67,14 @@ for tool in python3 rsync tar; do
   command -v "$tool" >/dev/null 2>&1 || { echo "FAIL premise: $tool is not installed" >&2; exit 1; }
 done
 
+# The scripts' own variable names, and what tests/deploy_script_env.py
+# requires of a script: it unsets every function it inherited, then its own
+# names, before anything else.
+python3 "$root/tests/deploy_script_env.py" "$script" > "$work/own-names" || exit 1
+python3 "$root/tests/deploy_script_env.py" "$installer" > "$work/own-names-install" || exit 1
+# shellcheck source=tests/deploy_env_cases.sh
+. "$root/tests/deploy_env_cases.sh"
+
 # ---------------------------------------------------------------- the wiring
 # The run scripts and the env keys of the steps, once. An expression in a
 # run script would run unrendered here.
@@ -381,6 +389,7 @@ while [ \$# -gt 0 ]; do
   case "\$1" in -o) out="\$2"; shift 2 ;; --proto|--proto-redir|--retry|--retry-delay) shift 2 ;; -*) shift ;; *) url="\$1"; shift ;; esac
 done
 echo "\$url" >> "$work/curl.calls"
+/usr/bin/env > "$work/curl.env"
 cp "$work/fake.tgz" "\$out"
 EOF
 cat > "$work/bin/uname" <<EOF
@@ -398,13 +407,18 @@ platform() { printf 'FAKE_OS=%s\nFAKE_ARCH=%s\nFAKE_LDD="%s"\n' "$1" "$2" "${3:-
 write_pins() {  # write_pins <version> <linux x64 digest>
   printf '# a comment\nVERCEL_CLI_VERSION=%s\nVERCEL_CLI_SHA256_LINUX_X64=%s\nVERCEL_CLI_SHA256_DARWIN_ARM64=%s\n' "$1" "$2" "$fake_sha" > "$work/pins.env"
 }
-install() {  # install <case>
+# The installer's own variable names, exported by the caller: every install
+# gets them, and none may reach curl.
+own_install_env=()
+while IFS= read -r own_name; do own_install_env+=("$own_name=caller-$own_name"); done < "$work/own-names-install"
+[[ ${#own_install_env[@]} -ge 10 ]] || { echo "FAIL premise: install_vercel.sh has ${#own_install_env[@]} variables of its own; expected 10 or more" >&2; exit 1; }
+install() {  # install <case> [NAME=value ...]
   local c="$1"; shift
   : > "$work/$c.out"; : > "$work/curl.calls"
-  rm -rf "$work/irt"; mkdir "$work/irt"
+  rm -rf "$work/irt" "$work/curl.env"; mkdir "$work/irt"
   rc=0
   env -i PATH="$work/bin:$real_path" HOME="$work/home" RUNNER_TEMP="$work/irt" GITHUB_OUTPUT="$work/$c.out" \
-    TOOLCHAIN_PINS="$work/pins.env" "$@" /bin/bash "$installer" > "$work/$c.log" 2>&1 || rc=$?
+    TOOLCHAIN_PINS="$work/pins.env" "${own_install_env[@]}" "$@" /bin/bash "$installer" > "$work/$c.log" 2>&1 || rc=$?
 }
 install_refused() {  # <case> <label> <exit> <message> <curl may have run: yes|no>
   if [[ "$rc" != "$3" ]] || ! grep -q -F -- "$4" "$work/$1.log"; then
@@ -423,8 +437,11 @@ install_refused() {  # <case> <label> <exit> <message> <curl may have run: yes|n
 platform Linux x86_64; write_pins 9.8.7 "$fake_sha"
 install i1
 bin="$(out i1 vercel)"
+reached="$(own_reached < "$work/curl.env" || echo '(no record) ')"
 if [[ "$rc" != 0 || "$(out i1 version)" != 9.8.7 || ! -x "$bin" || "$bin" != "$work/irt/vercel-cli."*/bin/vercel ]]; then
   bad "install on Linux x86_64: exit $rc, CLI '$bin'"; show i1
+elif [[ -n "$reached" ]]; then
+  bad "install: the caller's export of the script's own ${reached}reached curl"
 elif [[ "$(cat "$work/curl.calls")" != "https://registry.npmjs.org/@vercel/vc-native-linux-x64/-/vc-native-linux-x64-9.8.7.tgz" ]]; then
   bad "install on Linux x86_64 fetched $(cat "$work/curl.calls")"
 elif [[ "$(find "$(dirname "$(dirname "$bin")")" -mindepth 1 | LC_ALL=C sort | tr '\n' ' ')" != "$(dirname "$bin") $bin " ]]; then
@@ -459,16 +476,25 @@ write_pins 9.8.7 "$(sha "$work/fake.tgz" | cut -d' ' -f1)"
 install i9; install_refused i9 "a tarball with no binary in it" 1 "cannot unpack package/bin/vercel" yes
 
 # --------------------------------------------------------------------- build
+# The script's own variable names, exported by the caller: every build gets
+# them. `vercel build` runs with the step's environment, and none of these
+# may be in it.
+own_env=()
+while IFS= read -r own_name; do own_env+=("$own_name=caller-$own_name"); done < "$work/own-names"
+[[ ${#own_env[@]} -ge 20 ]] || { echo "FAIL premise: vercel_deploy.sh has ${#own_env[@]} variables of its own; expected 20 or more" >&2; exit 1; }
 # build <case> <dir> [NAME=value ...]
 build() {
   local c="$1" dir="$2"; shift 2
   RUN_CWD="$dir" run "$c" build VC_BIN="$vc" VC_VERSION="$version" DEPLOY_PROJECT_ID=prj_fixture DEPLOY_ORG_ID=team_fixture \
-    DEPLOY_PRODUCTION=true VERCEL_TOKEN="$token" VERCEL_AUTH_TOKEN="$token" token="$token" "$@"
+    DEPLOY_PRODUCTION=true VERCEL_TOKEN="$token" VERCEL_AUTH_TOKEN="$token" "${own_env[@]}" token="$token" "$@"
 }
 mkdir -p "$work/b1"; cp -R "$fixture/." "$work/b1/"
 build b1 "$work/b1"
+reached="$(own_reached < "$work/calls.build-env" || echo '(no record) ')"
 if [[ "$rc" != 0 || "$(cat "$work/calls")" != "vercel [--version]"$'\n'"vercel [build] [--prod]" ]]; then
   bad "build: exit $rc, calls: $(tr '\n' ';' < "$work/calls")"; show b1
+elif [[ -n "$reached" ]]; then
+  bad "build: the caller's export of the script's own ${reached}reached vercel build"
 elif [[ "$(cat "$work/calls.project")" != '{"projectId":"prj_fixture","orgId":"team_fixture","settings":{}}' ]]; then
   bad "build ran beside the project.json '$(cat "$work/calls.project")'"
 elif grep -q -e '^VERCEL_TOKEN=' -e '^VERCEL_AUTH_TOKEN=' -e vcp_ "$work/calls.build-env" "$work/calls.version-env"; then
@@ -911,6 +937,20 @@ refs="$(python3 -I "$root/scripts/vercel_output_check.py" refs "$src" "$work/tre
 if [[ "$refs" != "node_modules/linked/data.txt " ]]; then bad "refs, with one file already in the tree, listed '$refs'"; else echo "ok   refs: a mapped file the tree already holds is not listed"; fi
 rc=0; python3 -I "$root/scripts/vercel_output_check.py" check "$payload" staging > /dev/null 2>&1 || rc=$?
 if [[ "$rc" != 2 ]]; then bad "check with an unknown target: exit $rc; expected 2"; else echo "ok   check: a target that is not production or preview is a usage error"; fi
+
+# ------------------------------------------ functions the caller exported
+fn_setup "$script" "$installer"
+fn_premise "$script" plan
+: > "$work/stub.conf"
+rm -rf "$work/fb"; mkdir "$work/fb"; cp -R "$fixture/." "$work/fb/"
+build f1 "$work/fb" "${fn_env[@]}"; fn_case f1 "build" "$work/calls.build-env"
+stage f2 "$src" "node_modules, drafts ," "${fn_env[@]}"; fn_case f2 "stage"
+plan f3 "${fn_env[@]}"; fn_case f3 "plan"
+deploy f4 "${fn_env[@]}"; fn_case f4 "deploy" "$work/calls.env"
+mv "$work/pkg/package/bin/other" "$work/pkg/package/bin/vercel"; tar -czf "$work/fake.tgz" -C "$work/pkg" package
+platform Linux x86_64; write_pins 9.8.7 "$(sha "$work/fake.tgz" | cut -d' ' -f1)"
+fn_premise "$installer" "" TOOLCHAIN_PINS="$work/pins.env"
+install f5 "${fn_env[@]}"; fn_case f5 "install" "$work/curl.env"
 
 # ---------------------------------------------- the workflow's steps, as written
 if [[ ! -x /usr/bin/python3 || ! -x /usr/bin/rsync && ! -x /bin/rsync ]]; then

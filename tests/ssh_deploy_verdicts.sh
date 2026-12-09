@@ -61,6 +61,13 @@ for tool in python3 rsync tar ssh-keygen; do
   command -v "$tool" >/dev/null 2>&1 || { echo "FAIL premise: $tool is not installed" >&2; exit 1; }
 done
 
+# The scripts' own variable names, and what tests/deploy_script_env.py
+# requires of a script: it unsets every function it inherited, then its own
+# names, before anything else.
+python3 "$root/tests/deploy_script_env.py" "$script" > "$work/own-names" || exit 1
+# shellcheck source=tests/deploy_env_cases.sh
+. "$root/tests/deploy_env_cases.sh"
+
 # ---------------------------------------------------------------- the wiring
 # The run scripts and the env keys of the steps, once. An expression in a
 # run script would run unrendered here.
@@ -129,25 +136,6 @@ for want in ("-o StrictHostKeyChecking=yes", "-o UserKnownHostsFile=./known_host
              "-o GlobalKnownHostsFile=/dev/null", "-F /dev/null", "-o BatchMode=yes"):
     if want not in src_code:
         errs.append(f"ssh_deploy.sh does not pass {want}")
-# The script's own variable names, from every assignment, `local`,
-# `declare`, `for`, `read`, `printf -v` and `mapfile` in it. One the caller
-# exported stays exported, with the value the script gives it, unless the
-# script unsets it first.
-plain = re.sub(r"'[^'\n]*'", "''", src_code)
-own = set(re.findall(r"(?m)(?:^|[;&|(]|\b(?:then|do|else)\b)\s*([a-z_][a-z0-9_]*)\+?=", plain))
-for rest in re.findall(r"\b(?:(?:local|declare|typeset|readonly)\s+|(?:read|mapfile|readarray)\s+(?=-))([^;<\n]*)", plain):
-    rest = re.sub(r'=(?:"[^"]*"|\S*)', "", rest)
-    own.update(n for n in re.findall(r"(?:^|\s)([a-z_][a-z0-9_]*)", rest) if n != "_")
-own.update(re.findall(r"\bfor\s+([a-z_][a-z0-9_]*)\s+in\b|\bprintf\s+-v\s+([a-z_][a-z0-9_]*)", plain))
-own = {n for group in own for n in ([group] if isinstance(group, str) else group) if n}
-first = re.search(r"(?m)^[a-z_][a-z0-9_]*=|^[a-z_][a-z0-9_]*\(\)", src_code).start()
-unset = set(" ".join(re.findall(r"(?m)^unset -v (.*)$", src_code[:first])).split())
-if own - unset:
-    errs.append(f"ssh_deploy.sh does not unset its own {sorted(own - unset)} before its first assignment: "
-                "a caller's export of that name would reach every child")
-if unset - own:
-    errs.append(f"ssh_deploy.sh unsets {sorted(unset - own)}, which it never assigns")
-open(f"{work}/own-names", "w").write("".join(f"{name}\n" for name in sorted(own)))
 for name in ins:
     if re.search(r"ssh_(opt|arg|flag|config)|strict|host_key_check", name):
         errs.append(f"input {name} looks like a way to change how ssh checks the host")
@@ -460,18 +448,6 @@ known_stub="deploy.example.org $(cut -d' ' -f1,2 "$work/host_key.pub")"
 own_env=()
 while IFS= read -r own_name; do own_env+=("$own_name=caller-$own_name"); done < "$work/own-names"
 [[ ${#own_env[@]} -ge 20 ]] || { echo "FAIL premise: ssh_deploy.sh has ${#own_env[@]} variables of its own; expected 20 or more" >&2; exit 1; }
-# own_reached < <env record>: the lower-case names in it. An empty record
-# is reported too, and the callers report a missing one: neither shows
-# that nothing reached the tool.
-own_reached() {
-  local line seen=0
-  while IFS= read -r line; do
-    seen=1
-    line="${line%%=*}"
-    if [[ "$line" != _ && "$line" =~ ^[a-z_][a-z0-9_]*$ ]]; then printf '%s ' "$line"; fi
-  done
-  [[ "$seen" == 1 ]] || printf '(an empty record) '
-}
 # deploy <case> [NAME=value ...]: every secret set, then the overrides.
 deploy() {
   local c="$1"; shift
@@ -602,6 +578,15 @@ if [[ "$rc" != 0 ]] || ! grep -q -F "[deploy@[2001:db8::10]:/srv/app/]" "$work/a
 else
   echo "ok   an IPv6 ssh_host is bracketed for rsync"
 fi
+# ------------------------------------------ functions the caller exported
+fn_setup "$script"
+fn_premise "$script" plan PAYLOAD_DIR="$payload" REMOTE_PATH=/srv/app
+rm -rf "$work/pack"; mkdir "$work/pack"; cp -R "$fixture/site" "$src/fn-site"
+PATH_FOR="$real_path" RUN_CWD="$src" run f1 stage SOURCE_DIR=fn-site SOURCE_ROOT="$src" OUT_DIR="$work/pack" SYNC_EXCLUDES= "${fn_env[@]}"; fn_case f1 "stage"
+plan f2 /srv/app "${fn_env[@]}"; fn_case f2 "plan"
+run f3 tools "${fn_env[@]}"; fn_case f3 "tools"
+deploy f4 "${fn_env[@]}"; fn_case f4 "deploy" "$work/f4.calls.env" "$work/f4.calls.rsync-env"
+
 # A failing ssh: exit 255 is the connection, anything else the command.
 # shellcheck disable=SC2016  # the stand-in expands it
 printf '#!/bin/sh\necho x >> "$CALLS"\nexit 255\n' > "$work/stub/ssh"

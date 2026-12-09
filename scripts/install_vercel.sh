@@ -19,8 +19,22 @@
 #      nothing is left executable.
 #   2  Usage error, unsupported platform, or no pin for this platform.
 # ----------------------------------------------------
+# Functions the caller exported, before the first command: one named rsync,
+# curl or set would run in place of it. The assignment turns posix mode on,
+# where `unset` is the builtin whatever functions exist. The loop runs with
+# it off again: bash 3.2 in posix mode does not unset a name with a hyphen
+# (ssh-keygen).
+POSIXLY_CORRECT=1
+unset -f unset set compgen
+unset -v POSIXLY_CORRECT fn
+set -f; for fn in $(compgen -A function); do unset -f -- "$fn"; done
+set +f; unset -v fn
 set -euo pipefail
 export LC_ALL=C
+
+# This script's own variables first: one the caller exported under the same
+# name would stay exported and hand its value to every child.
+unset -v version os arch pkg_os pkg_arch key_os key_arch package archive expected tool hash_cmd dest installed url actual vercel
 
 fail() { echo "::error::install_vercel: $*" >&2; exit 1; }
 refuse() { echo "::error::install_vercel: $*" >&2; exit 2; }
