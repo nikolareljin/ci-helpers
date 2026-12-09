@@ -11,7 +11,8 @@
 #        (github_release.sh, docker_login.sh, unity_test.sh,
 #        wp_org_deploy.sh, ssh_deploy.sh deploy, fly_deploy.sh deploy,
 #        vercel_deploy.sh deploy, netlify_deploy.sh deploy, aws_deploy.sh
-#        deploy, gcp_deploy.sh, azure_deploy.sh deploy).
+#        deploy, gcp_deploy.sh, azure_deploy.sh deploy, render_deploy.sh
+#        deploy).
 #        PATH is then
 #        the links, /usr/bin and /bin only; the step's PATH is dropped.
 # ENVIRONMENT:
