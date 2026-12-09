@@ -297,7 +297,15 @@ deploy() {
   run_api "$api_home/stdout" || rc=$?
   echo "::endgroup::"
   unset token
-  [[ "$rc" == 0 ]] || fail "the deploy failed (above). A deploy may have been created: the site's Deploys page on Netlify shows it."
+  if [[ "$rc" != 0 ]]; then
+    # The last created= line of the process: maybe from the moment the
+    # create is sent, false or true once an answer says which.
+    case "$(sed -n 's/^created=//p' "$api_home/stdout" | tail -n 1)" in
+      maybe) fail "the deploy failed (above): the request that creates it got no clear answer and is not sent again. A deploy may have been created, and nothing cancelled it: the site's Deploys page on Netlify shows it." ;;
+      true) fail "the deploy failed (above) after it was created. The lines above say whether it was cancelled: the site's Deploys page on Netlify shows the deploy." ;;
+      *) fail "the deploy failed (above). No deploy was created." ;;
+    esac
+  fi
 
   deploy_id="$(sed -n 's/^deploy_id=//p' "$api_home/stdout" | tail -n 1)"
   url="$(sed -n 's/^url=//p' "$api_home/stdout" | tail -n 1)"

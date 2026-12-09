@@ -58,7 +58,8 @@ of one container, and the name of the revision when the service fixes one,
 differs from what was read.
 
 Prints sent=true once Cloud Run took the change (sent=maybe when the write
-got no answer or a 5xx: it is not sent again), then url=<the service's
+got no answer, a 5xx, a redirect or an answer that is not the one of a
+change: it is not sent again), then url=<the service's
 URL>, revision=<the ready revision> and state=done on stdout; progress goes
 to stderr. Exit 0 done, 1 refused or failed, 2 usage.
 Runs on the macOS system Python (3.9).
@@ -303,9 +304,10 @@ class Origin:
 
         make_headers() is called for each try. body is bytes. Returns
         (status, data). A redirect raises Failed. A write is tried again on
-        a 429 only: after no answer or a 5xx it may have been taken, so it
-        raises Unsure.
+        a 429 only: after no answer, a 5xx, a redirect or an answer that is
+        too long it may have been taken, so it raises Unsure.
         """
+        maybe = " It is not sent again: Cloud Run may have taken it"
         if write:  # a fresh connection: a kept one the server dropped would make it Unsure unsent
             self.close()
         attempt = 0
@@ -320,12 +322,16 @@ class Origin:
                 if body is not None:
                     headers["Content-Type"] = "application/json"
                     headers["Content-Length"] = str(len(body))
-                status, data = self.once(method, target, headers, body)
+                try:
+                    status, data = self.once(method, target, headers, body)
+                except Failed as exc:  # an answer that is too long
+                    if write:
+                        raise Unsure(f"{what}: {exc}.{maybe}")
+                    raise
             except (OSError, http.client.HTTPException) as exc:
                 self.close()
                 if write:
-                    raise Unsure(f"{what}: no answer ({clean(type(exc).__name__)}: {clean(exc)}). It is not sent "
-                                 "again: Cloud Run may have taken it")
+                    raise Unsure(f"{what}: no answer ({clean(type(exc).__name__)}: {clean(exc)}).{maybe}")
                 if attempt >= TRIES:
                     raise Failed(f"{what}: no answer ({clean(type(exc).__name__)}: {clean(exc)})")
                 note(f"{what}: no answer, trying again")
@@ -334,8 +340,7 @@ class Origin:
             if status >= 500 or status == 429:
                 self.close()
                 if write and status != 429:
-                    raise Unsure(f"{what}: answered {status}{message(data)}. It is not sent again: Cloud Run may "
-                                 "have taken it")
+                    raise Unsure(f"{what}: answered {status}{message(data)}.{maybe}")
                 if attempt >= TRIES:
                     raise Failed(f"{what}: answered {status}{message(data)}")
                 note(f"{what}: answered {status}, trying again")
@@ -343,6 +348,8 @@ class Origin:
                 continue
             if 300 <= status < 400:
                 self.close()
+                if write:
+                    raise Unsure(f"{what}: answered a redirect ({status}). It is not followed.{maybe}")
                 raise Failed(f"{what}: answered a redirect ({status}). It is not followed.")
             return status, data
 
@@ -472,11 +479,16 @@ class Run:
 
         status, data = self.origin.call(what, method, target, make_headers,
                                         body=None if body is None else to_json(body), write=method != "GET")
+        write = method != "GET"
         if status == 200:
             value = parsed(data)
+            if value is None and write:
+                raise Unsure(f"{what}: the answer is not a JSON object. Cloud Run answered 200 and may have taken it")
             if value is None:
                 raise Failed(f"{what}: the answer is not a JSON object")
             return status, value
+        if status < 300 and write:
+            raise Unsure(f"{what}: Cloud Run answered {status}{message(data)}, not 200. It may have taken it")
         if status == 404:
             return status, None
         cfg = self.cfg

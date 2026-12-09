@@ -946,6 +946,132 @@ elif [[ "$(api rawputs)" != "50%25.txt %5Bid%5D/page~1.js a%20b.txt a%2Bb%26c%3D
 else
   echo "ok   deploy: a space, a percent sign, a plus and a non-ASCII letter in a key are escaped, signed, uploaded and deleted as that key"
 fi
+# A write that gets no clear answer. A PUT and a DELETE name their key and
+# every try of the invalidation carries one CallerReference, so a write is
+# tried again; when the last try gets no clear answer either, the step does
+# not say it did not happen. The counts are the writes AWS answered.
+invalidations() { python3 -c 'import json, sys, urllib.request; print(len(json.load(urllib.request.urlopen(f"http://127.0.0.1:{sys.argv[1]}/invalidations"))))' "$dump_port"; }
+conf '"objects": ["old.html"], "drop": {"put": 1, "delete": 1, "invalidate": 1}'
+deploy d19 DEPLOY_SYNC_DELETE=true DEPLOY_DISTRIBUTION="$dist"
+if [[ "$rc" != 0 || "$(out d19 deployed)" != true || "$(api count put)" != 7 || "$(api count delete)" != 2 || "$(api count invalidate)" != 2 \
+      || "$(objects)" != "$(expected "$payload")" || "$(out d19 uploaded)" != 6 || "$(out d19 deleted)" != 1 ]]; then
+  bad "a write whose first answer is lost: exit $rc, requests: $(api kinds)"; show d19
+elif [[ "$(invalidations)" != 1 ]] || ! python3 - "$work/stub.api" <<'PY'
+import json, re, sys
+bodies = [json.loads(l)["body"] for l in open(sys.argv[1]) if l.strip() and json.loads(l)["kind"] == "invalidate"]
+sys.exit(0 if len(bodies) == 2 and bodies[0] == bodies[1] and re.search(r"<CallerReference>[^<]+</CallerReference>", bodies[0]) else 1)
+PY
+then
+  bad "an invalidation whose first answer is lost: $(invalidations) invalidation(s) made; expected 1, both tries with one CallerReference"; show d19
+else
+  echo "ok   deploy: a write whose answer is lost is sent again as the same request: one object, one delete, one invalidation"
+fi
+for how in '"fail": {"invalidate": [503, 100000]}' '"drop": {"invalidate": 100000}'; do
+  conf "$how"
+  deploy d19b DEPLOY_DISTRIBUTION="$dist"
+  if [[ "$rc" != 1 || "$(api count invalidate)" != 4 || "$(out d19b deployed)" != false || "$(out d19b uploaded)" != 6 || -n "$(out d19b invalidation_id)" ]] \
+     || ! grep -q "AWS may have taken it" "$work/d19b.log" || ! grep -q "the invalidation got no clear answer and may have been created" "$work/d19b.log" \
+     || grep -q "did not finish" "$work/d19b.log"; then
+    bad "an invalidation with no clear answer ($how): exit $rc, $(api count invalidate) request(s)"; show d19b
+  elif [[ "$how" == *drop* && "$(invalidations)" != 1 ]]; then
+    bad "the stand-in made $(invalidations) invalidation(s) of the dropped requests; expected 1"
+  fi
+done
+conf '"fail": {"invalidate": [200, 1]}'
+deploy d19f DEPLOY_DISTRIBUTION="$dist"
+if [[ "$rc" != 1 || "$(api count invalidate)" != 1 || -n "$(out d19f invalidation_id)" ]] || ! grep -q "the answer names no invalidation. CloudFront may have made one" "$work/d19f.log" \
+   || ! grep -q "the invalidation got no clear answer and may have been created" "$work/d19f.log"; then
+  bad "an invalidation answered 200 with no ID: exit $rc, $(api count invalidate) request(s)"; show d19f
+fi
+echo "ok   deploy: an invalidation that gets no answer or a 5xx four times, or a 2xx with no ID, fails the step, which says it may have been created"
+conf '"objects": ["old.html"], "drop": {"delete": 100000}'
+deploy d19c DEPLOY_SYNC_DELETE=true
+if [[ "$rc" != 1 || "$(api count delete)" != 4 || "$(out d19c uploaded)" != 6 || "$(out d19c deleted)" != 0 || "$(objects)" != "$(expected "$payload")" ]] \
+   || ! grep -q "one more delete got no clear answer, so that key may be gone too" "$work/d19c.log"; then
+  bad "a delete with no answer: exit $rc, $(api count delete) delete(s), deleted '$(out d19c deleted)', bucket: $(keys)"; show d19c
+else
+  echo "ok   deploy: a delete that gets no answer four times fails the step, which says the key may be gone"
+fi
+# A deploy that fails part way reports the writes that were answered.
+conf '"fail": {"put": [403, 100000, 2]}'
+deploy d19d
+if [[ "$rc" != 1 || "$(api count put)" != 3 || "$(out d19d uploaded)" != 2 || "$(out d19d deployed)" != false ]] || ! grep -q "nothing was deleted" "$work/d19d.log"; then
+  bad "an upload refused after two files: exit $rc, uploaded '$(out d19d uploaded)'; expected 2"; show d19d
+fi
+conf '"objects": ["old/1.txt", "old/2.txt"], "fail": {"delete": [403, 100000, 1]}'
+deploy d19e DEPLOY_SYNC_DELETE=true
+if [[ "$rc" != 1 || "$(api count delete)" != 2 || "$(out d19e uploaded)" != 6 || "$(out d19e deleted)" != 1 || "$(keys)" != *"old/2.txt"* || "$(keys)" == *"old/1.txt"* ]] \
+   || ! grep -q "after every file was uploaded" "$work/d19e.log"; then
+  bad "a delete refused after one key: exit $rc, deleted '$(out d19e deleted)'; expected 1, bucket: $(keys)"; show d19e
+else
+  echo "ok   deploy: a deploy that fails part way reports the files and the keys AWS answered for, not 0"
+fi
+# An answer to a write that is too long to read is no clear answer either.
+if ! python3 -I -B - "$root/scripts" > "$work/long.log" 2>&1 <<'PY'
+import http.server, sys, threading
+sys.path.insert(0, sys.argv[1])
+import aws_s3 as a
+
+class Long(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def answer(self):
+        self.rfile.read(int(self.headers.get("content-length") or 0))
+        if self.path == "/lost":
+            self.close_connection = True
+            return
+        self.send_response(200)
+        self.send_header("content-length", "64")
+        self.end_headers()
+        self.wfile.write(b"x" * 64)
+    do_GET = do_PUT = answer
+
+server = http.server.HTTPServer(("127.0.0.1", 0), Long)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+a.LIMIT = 10
+origin = a.Origin(f"http://127.0.0.1:{server.server_address[1]}")
+errs = []
+try:
+    origin.call("w", "PUT", "/", dict, body=b"x", write=True)
+    errs.append("a long answer to a write was taken")
+except a.Unsure as exc:
+    if "AWS may have taken it" not in str(exc):
+        errs.append(f"the message of a long answer to a write: {exc}")
+except a.Failed as exc:
+    errs.append(f"a long answer to a write is not Unsure: {exc}")
+try:
+    origin.call("r", "GET", "/", dict)
+    errs.append("a long answer to a read was taken")
+except a.Unsure:
+    errs.append("a long answer to a read is Unsure")
+except a.Failed:
+    pass
+# Credentials that are too old: before the first try nothing was sent; for a
+# second try, the first may have been taken.
+a.time.sleep = lambda seconds: None
+for lost, label in ((0, "before the first try"), (1, "for the second try")):
+    calls = []
+
+    def old_after():
+        calls.append(1)
+        if len(calls) > lost:
+            raise a.Failed("the credentials are old.")
+        return {}
+    try:
+        origin.call("w", "PUT", "/lost", old_after, body=b"x", write=True)
+        errs.append(f"credentials too old {label}: the write was taken")
+    except a.Unsure as exc:
+        if not lost or str(exc) != "the credentials are old. AWS may have taken it":
+            errs.append(f"credentials too old {label}: Unsure: {exc}")
+    except a.Failed as exc:
+        if lost:
+            errs.append(f"credentials too old {label}: not Unsure: {exc}")
+print("\n".join(errs))
+sys.exit(1 if errs else 0)
+PY
+then bad "aws_s3.py on an answer that is too long, or on credentials that are too old to try again"; show long
+else echo "ok   aws_s3.py: a write answered too long an answer, or not tried again for old credentials, got no clear answer; a read failed"; fi
 run u1 "$script" publish
 if [[ "$rc" != 2 ]]; then bad "an unknown mode: exit $rc; expected 2"; else echo "ok   an unknown mode is a usage error"; fi
 

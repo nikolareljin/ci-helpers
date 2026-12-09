@@ -314,6 +314,11 @@ deploy() {
   if [[ "$rc" != 0 ]] || ! grep -qx 'state=done' "$api_home/stdout"; then
     output "deployed=false"
     if [[ "$uploaded" == "$files" ]]; then
+      # unsure=<step>: the last try of a write got no clear answer.
+      case "$(sed -n 's/^unsure=//p' "$api_home/stdout" | tail -n 1)" in
+        delete) fail "the deploy failed (above) after every file was uploaded: $deleted key(s) were deleted, and one more delete got no clear answer, so that key may be gone too" ;;
+        invalidation) fail "the deploy failed (above) after every file was uploaded and $deleted key(s) deleted: the invalidation got no clear answer and may have been created. The distribution's Invalidations page in CloudFront shows it." ;;
+      esac
       fail "the deploy failed (above) after every file was uploaded: the bucket holds the new files, and a delete or the invalidation did not finish"
     fi
     fail "the deploy failed (above). Files uploaded before it failed are in the bucket; nothing was deleted."
