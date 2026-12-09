@@ -300,8 +300,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             else:
                 shown = f"<Name>{escape(key)}</Name>"
             kind = "directory" if key in folders else "file"
-            out.append(f"<Blob>{shown}<Properties><Content-Length>1</Content-Length><BlobType>BlockBlob</BlobType>"
-                       f"<ResourceType>{kind}</ResourceType></Properties></Blob>")
+            # The properties Azure lists for a blob: about 1 KiB an entry.
+            out.append(f"<Blob>{shown}<Properties><Creation-Time>Thu, 01 Jan 2026 00:00:00 GMT</Creation-Time>"
+                       "<Last-Modified>Thu, 01 Jan 2026 00:00:00 GMT</Last-Modified><Etag>0x8DE0000000000000</Etag>"
+                       f"<ResourceType>{kind}</ResourceType><Content-Length>1</Content-Length>"
+                       "<Content-Type>application/octet-stream</Content-Type><Content-Encoding /><Content-Language />"
+                       "<Content-CRC64 /><Content-MD5>AAAAAAAAAAAAAAAAAAAAAA==</Content-MD5><Cache-Control />"
+                       "<Content-Disposition /><BlobType>BlockBlob</BlobType><AccessTier>Hot</AccessTier>"
+                       "<AccessTierInferred>true</AccessTierInferred><LeaseStatus>unlocked</LeaseStatus>"
+                       "<LeaseState>available</LeaseState><ServerEncrypted>true</ServerEncrypted></Properties>"
+                       "<OrMetadata /></Blob>")
         out.append("</Blobs>")
         if conf.get("list_loop"):
             out.append(f"<NextMarker>{escape(start or 'again')}</NextMarker>")

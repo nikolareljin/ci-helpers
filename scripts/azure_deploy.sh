@@ -228,6 +228,7 @@ describe() {
   echo "files: $files"
   echo "bytes: $bytes"
   echo "sync_delete: $delete"
+  echo "sync_delete_whole_container: $whole"
   echo "max_deletes: $max_deletes"
 }
 
@@ -239,7 +240,7 @@ plan() {
   output "uploaded=0"
   output "deleted=0"
   summary "### Azure deploy" "" "- Target: \`$target\`" "- Signs in as: \`$client\` in tenant \`$tenant\`" \
-    "- Files in the payload: $files" "- Delete blobs that are not in the payload: $delete (at most $max_deletes)" \
+    "- Files in the payload: $files" "- Delete blobs that are not in the payload: $delete (at most $max_deletes; the whole container: $whole)" \
     "" "Checked. This step sent nothing."
 }
 

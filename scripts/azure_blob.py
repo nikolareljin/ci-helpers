@@ -93,11 +93,11 @@ SLACK = 60              # seconds before its end the access token is no longer u
 MIN_LIFE, MAX_LIFE = 120, 86400  # seconds of an access token that is taken
 TIMEOUT = 60            # one read or write on a connection
 TRIES = 4               # one request, when it may be tried again
-LIMIT = 4 << 20         # of an answer that is read
+LIMIT = 16 << 20        # of an answer that is read; a page of a listing is about 1 MiB
 MAX_FILE = 5000 << 20   # one Put Blob
 MAX_NAME = 1024         # characters of a blob name
 MAX_PART = 254          # characters of one part of it, and parts of it
-PAGE = 5000             # blobs in one page of a listing, the most Azure gives
+PAGE = 1000             # blobs in one page of a listing; Azure gives up to 5000, about 1 KiB each
 MAX_PAGES = 10000       # of a listing
 NAMES = ("payload", "account", "prefix", "tenant", "client", "delete", "whole", "max")
 MAX_DELETES = 1000000   # the most max_deletes takes
@@ -303,6 +303,21 @@ def files_of(root, prefix=""):
 
 
 # ----------------------------------------------------------------- requests
+class Source:
+    """A file of the payload as the body of a request. It notes a read that failed."""
+
+    def __init__(self, handle):
+        self.handle = handle
+        self.failed = False
+
+    def read(self, size=-1):
+        try:
+            return self.handle.read(size)
+        except OSError:
+            self.failed = True
+            raise
+
+
 class Origin:
     """One host, one connection, no redirect."""
 
@@ -383,7 +398,8 @@ class Origin:
                     headers["Content-Length"] = str(len(body))
                 elif write:
                     headers["Content-Length"] = "0"
-                status, data = self.once(method, target, headers, handle if handle is not None else body)
+                sent = Source(handle) if handle is not None else None
+                status, data = self.once(method, target, headers, sent if sent is not None else body)
             except Unsent as exc:
                 self.close()
                 if attempt >= TRIES:
@@ -393,6 +409,9 @@ class Origin:
                 continue
             except (OSError, http.client.HTTPException) as exc:
                 self.close()
+                if handle is not None and sent.failed:
+                    raise Failed(f"{what}: the file could not be read to its end ({clean(type(exc).__name__)}). "
+                                 "The upload was cut off, so Azure did not take it.")
                 if write:
                     raise Unsure(f"{what}: no answer ({clean(type(exc).__name__)}: {clean(exc)}). It is not sent "
                                  "again: Azure may have taken it")

@@ -800,7 +800,7 @@ elif [[ "$(objects)" != "$want_container" ]]; then
   bad "the container after sync_delete: $(keys)"
 elif [[ "$(api kinds)" != "oidc login put put put put put put list delete delete" ]]; then
   bad "the requests were: $(api kinds); expected every upload before the listing and the deletes"
-elif [[ "$(api lists)" != "/\$web?restype=container&comp=list&maxresults=5000&prefix=site%2Fv1%2F" ]]; then
+elif [[ "$(api lists)" != "/\$web?restype=container&comp=list&maxresults=1000&prefix=site%2Fv1%2F" ]]; then
   bad "the listing asked for: $(api lists); expected the prefix with its slash"
 elif [[ -n "$(api leaks "$rtoken")" || -n "$(secrets_in "$work/d7.log" "$work/d7.out" "$work/d7.summary")" ]]; then
   bad "a secret went where it does not belong: $(api leaks "$rtoken") $(secrets_in "$work/d7.log" "$work/d7.out" "$work/d7.summary")"
@@ -844,6 +844,17 @@ if [[ "$rc" != 0 || "$(out d8 deleted)" != 8 || "$(api count list)" -lt 4 || "$(
   bad "a listing of several pages: exit $rc, deleted '$(out d8 deleted)', $(api count list) list request(s), container: $(keys)"; show d8
 else
   echo "ok   deploy: a listing of several pages is read to its end, and the container then holds the payload and nothing else"
+fi
+# A full page as Azure lists it: 1000 blobs with every property and names of
+# 900 characters, and a second page.
+long_names="$(python3 -c 'import json; print(json.dumps([f"stale/{i:04d}/" + "n" * 890 for i in range(1100)]))')"
+conf "\"objects\": $long_names"
+deploy d8b DEPLOY_SYNC_DELETE=true DEPLOY_MAX_DELETES=2000
+if [[ "$rc" != 0 || "$(out d8b deleted)" != 1100 || "$(api count list)" != 2 || "$(objects)" != "$(expected "$payload")" ]] \
+   || [[ "$(api lists)" != *"maxresults=1000 "*"maxresults=1000&marker="* ]]; then
+  bad "a listing of 1100 blobs with long names: exit $rc, deleted '$(out d8b deleted)', $(api count list) list request(s)"; show d8b | tail -n 5
+else
+  echo "ok   deploy: a page of 1000 blobs as Azure lists them, with long names, is read whole, and the next page after it"
 fi
 # A listing that is not whole deletes nothing.
 list_fails() {  # <case> <conf> <message> <label> [NAME=value ...]
