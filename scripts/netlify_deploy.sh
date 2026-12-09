@@ -302,7 +302,7 @@ deploy() {
     # create is sent, false or true once an answer says which.
     case "$(sed -n 's/^created=//p' "$api_home/stdout" | tail -n 1)" in
       maybe) fail "the deploy failed (above): the request that creates it got no clear answer and is not sent again. A deploy may have been created, and nothing cancelled it: the site's Deploys page on Netlify shows it." ;;
-      true) fail "the deploy failed (above) after it was created. It was asked to cancel, and the lines above say what Netlify answered: the site's Deploys page on Netlify shows the deploy." ;;
+      true) fail "the deploy failed (above) after it was created. The lines above say whether it was cancelled: the site's Deploys page on Netlify shows the deploy." ;;
       *) fail "the deploy failed (above). No deploy was created." ;;
     esac
   fi

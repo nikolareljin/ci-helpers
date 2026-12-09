@@ -944,10 +944,10 @@ name their key, and every try of the invalidation carries one
 made. When the fourth try of a delete or of the invalidation gets no clear
 answer either, the job fails and says the key may be gone or the
 invalidation may have been created. `uploaded` and `deleted` count the
-writes AWS answered, in a job that fails too. The credentials live for one hour and are not renewed: a
-deploy that is still uploading after 59 minutes fails with a message that
-says so, before any delete. Files are uploaded one at a time, each as one
-`PutObject` of at most 5 GiB.
+writes AWS answered, in a job that fails too. The credentials live for one
+hour and are not renewed: a deploy that is still uploading after 59 minutes
+fails with a message that says so, before any delete. Files are uploaded one
+at a time, each as one `PutObject` of at most 5 GiB.
 
 ### Signing in
 
