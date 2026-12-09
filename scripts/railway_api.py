@@ -112,6 +112,11 @@ def clean(text, limit=200):
     return re.sub(r"[^\x20-\x7e]", "?", text)[:limit]
 
 
+def secret(value):
+    hidden.append(value)
+    return value
+
+
 # ------------------------------------------------------------- the settings
 def check_id(name, value):
     if not value:
@@ -171,7 +176,7 @@ def settings(args):
 class Api:
     """One host, one connection, no redirect, one token."""
 
-    def __init__(self, token, kind):
+    def __init__(self, kind):
         try:
             parts = urllib.parse.urlsplit(API_ORIGIN)
             port = parts.port
@@ -185,7 +190,7 @@ class Api:
         self.host = parts.hostname
         self.port = port
         self.name = parts.hostname if port is None else f"{parts.hostname}:{port}"
-        self.token = token
+        self.token = ""
         self.kind = kind
         self.conn = None
 
@@ -383,13 +388,13 @@ def wait_for(api, cfg, deployment):
 
 
 def deploy(args):
-    token = os.environ.pop("RAILWAY_TOKEN", "")
-    hidden.append(token)
+    token = secret(os.environ.pop("RAILWAY_TOKEN", ""))
     cfg = settings(args)
     if not TOKEN_RE.fullmatch(token):
         raise Failed("there is no Railway token, or it holds white space or a character that is not ASCII. Pass "
                      "it as the railway_token secret.")
-    api = Api(token, cfg["kind"])
+    api = Api(cfg["kind"])
+    api.token = token
     try:
         current = read_instance(api, cfg)
         if current == cfg["image"]:

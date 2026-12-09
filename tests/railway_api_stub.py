@@ -27,7 +27,6 @@ op is read, update, deploy or status. GET /state answers the instance as
 held and the number of deployments started.
 """
 import json
-import os
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -144,13 +143,16 @@ class Handler(BaseHTTPRequestHandler):
         self.answer(200, value)
 
 
-def main():
+def main(argv):
+    if len(argv) != 4:
+        print("usage: railway_api_stub.py PORT_FILE LOG_FILE CONF_FILE", file=sys.stderr)
+        return 2
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    with open(sys.argv[1] + ".tmp", "w") as f:
-        f.write(str(server.server_address[1]))
-    os.replace(sys.argv[1] + ".tmp", sys.argv[1])
+    with open(argv[1], "w", encoding="utf-8") as handle:
+        handle.write(f"{server.server_address[1]}\n")
     server.serve_forever()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main(sys.argv))
