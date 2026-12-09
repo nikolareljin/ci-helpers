@@ -26,6 +26,9 @@ each request:
     fail              {"create"|"poll"|"upload": [status, times]}: answer
                       that status for the first `times` such requests
                       since CONF_FILE last changed
+    drop              {"create"|"upload"|"cancel": times}: take the first
+                      `times` such requests as usual, then close the
+                      connection with no answer
     redirect          {"create"|"poll"|"upload": url}: answer 307 there
     token             the token to accept; any other is answered 401
     ssl_url           the site URL to report (default the fixture's)
@@ -55,6 +58,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     failed = {}
     counter = [0]
     last_conf = [None]
+    dropping = False
 
     def log_message(self, *args):
         pass
@@ -74,6 +78,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return {}
 
     def send(self, status, out, headers=()):
+        if self.dropping:  # the request was taken; the connection ends with no answer
+            self.close_connection = True
+            return
         data = json.dumps(out).encode()
         self.send_response(status)
         self.send_header("content-type", "application/json")
@@ -142,6 +149,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif self.command == "POST" and re.fullmatch(r"/api/v1/deploys/[^/]+/cancel", path):
             kind = "cancel"
         entry["kind"] = kind
+        self.dropping = False
         with LOCK:
             with open(self.log_path, "a", encoding="utf-8") as log:
                 log.write(json.dumps(entry) + "\n")
@@ -155,6 +163,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.failed[kind] = self.failed.get(kind, 0) + 1
                 return self.send(status, {"code": status, "message": f"the stand-in answers {status}"},
                                  [("retry-after", "0")] if status == 429 else ())
+            if self.failed.get(f"drop {kind}", 0) < int((conf.get("drop") or {}).get(kind, 0)):
+                self.failed[f"drop {kind}"] = self.failed.get(f"drop {kind}", 0) + 1
+                self.dropping = True
             parts = path.split("/")
             if kind == "site":
                 return self.send(200, {"id": parts[4], "site_id": parts[4], "name": "ci-helpers-fixture",

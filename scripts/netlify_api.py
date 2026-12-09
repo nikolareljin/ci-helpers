@@ -27,8 +27,16 @@ blanked in it.
 A deploy that fails after it was created is cancelled, as far as the API
 allows.
 
-Prints deploy_id=<id>, url=<url>, uploaded=<n> and state=ready on stdout;
-progress goes to stderr. Exit 0 deployed, 1 refused or failed, 2 usage.
+A read and a file upload are tried again when they get no answer or a 5xx:
+the upload of a file to its path is the same request each time. The create
+and the cancel are not: after no answer, a 5xx or a redirect Netlify may
+have taken them, and a second create is a second deploy.
+
+Prints created=maybe before the create is sent, then created=false when
+Netlify refused it or created=true when it answered a deploy; the last one
+says whether a deploy exists. Then deploy_id=<id>, url=<url>, uploaded=<n>
+and state=ready on stdout; progress goes to stderr. Exit 0 deployed, 1
+refused or failed, 2 usage.
 Runs on the macOS system Python (3.9).
 """
 import collections
@@ -64,6 +72,10 @@ token = ""
 
 class Failed(Exception):
     pass
+
+
+class Unsure(Failed):
+    """A write got no clear answer: Netlify may have taken it."""
 
 
 def note(msg):
@@ -146,15 +158,23 @@ class Api:
             retry = str(max(1, int(reset) - int(time.time())))
         return answer.status, retry, data
 
-    def call(self, method, path, body=None, ctype="application/json", source=None, tries=1):
+    def call(self, method, path, body=None, ctype="application/json", source=None, tries=1, write=False):
         """One request. body is bytes; source is a file path to send instead.
 
         Returns (status, parsed JSON or None). A redirect, a 5xx after the
         last try and a 429 after RATE_WAITS waits raise Failed. A 429 says
         the request was not taken, so waiting it out is not one of the
         tries.
+
+        write is for a request that is not the same when it is sent twice:
+        it is tried again on a 429 only. No answer, a 5xx, a redirect and an
+        answer that is too long raise Unsure: Netlify may have taken it.
         """
         what = f"{method} {clean(path.split('?')[0])}"
+        maybe = " It is not sent again: Netlify may have taken it."
+        if write:  # a fresh connection: a kept one the server dropped would make it Unsure unsent
+            self.close()
+            tries = 1
         attempt = 0
         limited = 0
         while True:
@@ -173,18 +193,27 @@ class Api:
                     status, retry, data = self.once(method, path, body, ctype, len(body) if body is not None else 0)
             except (OSError, http.client.HTTPException) as exc:
                 self.close()
+                if write:
+                    raise Unsure(f"{what}: no answer ({clean(type(exc).__name__)}: {clean(exc)}).{maybe}")
                 if attempt >= tries:
                     raise Failed(f"{what}: no answer ({clean(type(exc).__name__)}: {clean(exc)})")
                 note(f"{what}: no answer, trying again")
                 time.sleep(wait)
                 continue
+            except Failed as exc:  # an answer that is too long
+                if write:
+                    raise Unsure(f"{exc}.{maybe}")
+                raise
             finally:
                 if handle is not None:
                     handle.close()
             if 300 <= status < 400:
                 self.close()
-                raise Failed(f"{what}: the API answered a redirect ({status}). It is not followed: "
-                             "the token goes to the Netlify API only.")
+                text = (f"{what}: the API answered a redirect ({status}). It is not followed: "
+                        "the token goes to the Netlify API only.")
+                if write:
+                    raise Unsure(text + maybe)
+                raise Failed(text)
             if status == 429:
                 self.close()
                 limited += 1
@@ -197,6 +226,8 @@ class Api:
                 continue
             if status >= 500:
                 self.close()
+                if write:
+                    raise Unsure(f"{what}: the API answered {status}{message(data)}.{maybe}")
                 if attempt >= tries:
                     raise Failed(f"{what}: the API answered {status}{message(data)}")
                 note(f"{what}: the API answered {status}, trying again")
@@ -310,12 +341,24 @@ def deploy(origin, site, target, root):
     # The digest names a file as the API documentation does: /index.html.
     listed = {f"/{rel}": digest for rel, digest in files.items()}
     body = json.dumps({"files": listed, "draft": target == "draft", "async": True}).encode("utf-8")
-    status, made = api.call("POST", site_path, body=body)
-    if status not in (200, 201) or not isinstance(made, dict):
+    # The last created= line says whether a deploy exists. It is maybe from
+    # here until an answer says no or names the deploy.
+    print("created=maybe", flush=True)
+    try:
+        status, made = api.call("POST", site_path, body=body, write=True)
+    except Unsure:
+        raise
+    except Failed:  # a 429 that did not end: not taken
+        print("created=false", flush=True)
+        raise
+    if status >= 400:
+        print("created=false", flush=True)
         raise refused(status, made, "creating the deploy")
-    deploy_id = made.get("id")
+    deploy_id = made.get("id") if isinstance(made, dict) else None
     if not isinstance(deploy_id, str) or not ID_RE.fullmatch(deploy_id):
-        raise Failed("the API answered a deploy with no usable id")
+        raise Failed(f"creating the deploy: the API answered {status} with no usable deploy id. Netlify may have "
+                     "created a deploy, and it cannot be cancelled from here.")
+    print("created=true", flush=True)
     note(f"Created deploy {deploy_id} of {len(files)} file(s).")
     try:
         poll = f"{site_path}/{deploy_id}"
@@ -359,9 +402,11 @@ def deploy(origin, site, target, root):
 def cancel(api, deploy_id):
     """A deploy that did not finish is not left waiting for files."""
     try:
-        api.close()
-        status, _ = api.call("POST", f"/api/v1/deploys/{deploy_id}/cancel", body=b"{}")
+        status, _ = api.call("POST", f"/api/v1/deploys/{deploy_id}/cancel", body=b"{}", write=True)
         note(f"Deploy {deploy_id} did not finish; cancelling it answered {status}.")
+    except Unsure:
+        note(f"Deploy {deploy_id} did not finish, and the cancel got no clear answer: it may or may not be "
+             "cancelled. The site's Deploys page shows it.")
     except (Failed, OSError, http.client.HTTPException):
         note(f"Deploy {deploy_id} did not finish and could not be cancelled; the site's Deploys page shows it.")
 
