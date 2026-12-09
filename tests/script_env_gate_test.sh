@@ -63,8 +63,10 @@ done
 # longer unsets a name it assigns, and one that unsets a name it never
 # assigns are each refused.
 sample="$root/scripts/install_trivy.sh"
-refused() {  # refused <label> <sed expression>
-  sed -e "$2" "$sample" > "$work/sample.sh"
+refused() {  # refused <label> <sed expression> [line to append]
+  # The line is appended by printf: BSD sed (macOS) takes `$a` text only
+  # after a backslash and a newline.
+  { sed -e "$2" "$sample"; [[ $# -lt 3 ]] || printf '%s\n' "$3"; } > "$work/sample.sh"
   if cmp -s "$sample" "$work/sample.sh"; then
     bad "premise: '$2' changed nothing in ${sample##*/}"
   elif python3 "$checker" "$work/sample.sh" > /dev/null 2>&1; then
@@ -78,10 +80,10 @@ refused "without the loop over inherited functions" '/^set -f; for fn in /d'
 refused "without the inherit_errexit line" '/^shopt -u inherit_errexit /d'
 refused "with one of its names not unset" 's/^unset -v actual /unset -v /'
 refused "with a name it never assigns unset" 's/^unset -v actual /unset -v actual never_assigned /'
-refused "with a name assigned only in a one-line function body" '$a f2() { zz=1; }'
-refused "with a name assigned only by getopts" '$a getopts ab zz'
-refused 'with a name assigned only by ${name:=}' '$a : "${zz:=1}"'
-refused "with a name assigned only in (( ))" '$a (( zz += 1 ))'
+refused "with a name assigned only in a one-line function body" '' 'f2() { zz=1; }'
+refused "with a name assigned only by getopts" '' 'getopts ab zz'
+refused 'with a name assigned only by ${name:=}' '' ': "${zz:=1}"'
+refused "with a name assigned only in (( ))" '' '(( zz += 1 ))'
 
 # The opening lines of each script, as written in it, then a probe.
 fn_env=()  # fn_setup fills it
