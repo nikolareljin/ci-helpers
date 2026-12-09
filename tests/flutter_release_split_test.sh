@@ -253,10 +253,11 @@ lockcopy() {  # lockcopy [BUNDLER_SHA256]
   sed -E "s/^(  bundler \\([^)]*\\) sha256=)[0-9a-f]{64}\$/\\1${1:-$fake_sha}/" "$work/lock/Gemfile.lock" > "$work/lock/l" && mv "$work/lock/l" "$work/lock/Gemfile.lock"
   grep -q "^  bundler ($bv) sha256=${1:-$fake_sha}\$" "$work/lock/Gemfile.lock" || { bad "the shipped lockfile has no CHECKSUMS line for bundler $bv"; return 1; }
 }
+fn_env=()  # fn_setup fills it, for the last cases
 inst() {  # inst GEMS_NAME: run with the test pins and lock copy
   : > "$work/gem.log"
   env -i PATH="$cb:/usr/bin:/bin" RUBY_BIN="$gb" GEMS="$work/$1" TOOLCHAIN_PINS="$work/pins.env" FASTLANE_LOCK_DIR="$work/lock" \
-    BUNDLE_GEMFILE=/x/Gemfile bash "$root/scripts/install_fastlane.sh" > "$work/inst.out" 2>&1
+    BUNDLE_GEMFILE=/x/Gemfile ${fn_env[@]+"${fn_env[@]}"} bash "$root/scripts/install_fastlane.sh" > "$work/inst.out" 2>&1
 }
 mkpins; lockcopy
 if inst fl && [[ "$(tail -1 "$work/inst.out")" == "gems=$work/fl" ]] \
@@ -357,5 +358,44 @@ if env "${inputs_ok[@]}" bash "$work/inputs.check.sh" >/dev/null 2>&1; then ok "
 for kv in BUILD_ANDROID=false 'PACKAGE_NAME=com.x;y' 'TRACK=$(id)' RELEASE_STATUS=x 'BUNDLE_ID=a b.c' TEAM_ID=x DESTINATION=x RUNNER_OS=Linux; do
   if env "${inputs_ok[@]}" "$kv" bash "$work/inputs.check.sh" >/dev/null 2>&1; then bad "build accepted $kv"; else ok "build refuses $kv"; fi
 done
+
+# ---------------------------------------------------------------- what the caller exported
+# Each script unsets every function and each of its own variable names first
+# (tests/deploy_script_env.py), and with a function exported for every
+# command the four call and for the builtins, a run of each passes, its tool
+# is called, and none of the functions runs in the script or in the tool.
+# shellcheck disable=SC2034 # read by tests/deploy_env_cases.sh
+real_path="$stubs:/usr/bin:/bin"
+show() { cat "$shown"; }  # the output of the run fn_case judges
+four=(flutter_android_sign.sh flutter_play_upload.sh flutter_app_store_upload.sh install_fastlane.sh)
+for s in "${four[@]}"; do python3 "$root/tests/deploy_script_env.py" "$root/scripts/$s" > /dev/null || fail=1; done
+# shellcheck source=/dev/null
+. "$root/tests/deploy_env_cases.sh"
+fn_setup "${four[@]/#/$root/scripts/}"
+android_in; mkaab "$work/ain/android/app-release.aab"
+fn_premise "$root/scripts/flutter_android_sign.sh" "" HOME="$work" IN="$work/ain" OUT="$work/aout" LIB_SCRIPTS="$root/scripts" JARSIGNER="$stubs/jarsigner" "${keys[@]}"
+rc=0; run_sign "${keys[@]}" "${fn_env[@]}" || rc=$?
+[[ "$rc" != 0 ]] || grep -q '^jarsigner' "$log" || bad "with the caller's functions exported, jarsigner never ran"
+shown="$work/sign.out"; fn_case sign "flutter_android_sign.sh"
+rm -rf "$work/play"; mkdir -p "$work/play"; mkaab "$work/play/app.aab"
+fn_premise "$root/scripts/flutter_play_upload.sh" "" HOME="$work" DIR="$work/play" LIB_SCRIPTS="$root/scripts" RUBY_BIN="$rb" GEMS="$gems" \
+  PACKAGE_NAME=com.example.app TRACK=internal RELEASE_STATUS=completed GOOGLE_PLAY_JSON='{"type":"service_account"}'
+rc=0; run_play "${fn_env[@]}" || rc=$?
+[[ "$rc" != 0 ]] || grep -q '^fastlane supply ' "$log" || bad "with the caller's functions exported, fastlane supply never ran"
+shown="$work/play.out"; fn_case play "flutter_play_upload.sh"
+ios_in com.example.app
+fn_premise "$root/scripts/flutter_app_store_upload.sh" "" HOME="$work" IN="$work/iin" LIB_SCRIPTS="$root/scripts" RUBY_BIN="$rb" GEMS="$gems" \
+  BUNDLE_ID=com.example.app TEAM_ID=ABCDE12345 DESTINATION=testflight MATCH_GIT_URL=https://git.example/certs MATCH_PASSWORD=mpw \
+  ASC_KEY_ID=KEY123 ASC_ISSUER_ID=issuer-1 ASC_KEY_BASE64="$(printf 'P8KEY' | base64)"
+ios_in com.example.app
+rc=0; run_asc "${fn_env[@]}" || rc=$?
+[[ "$rc" != 0 ]] || grep -q '^fastlane pilot upload ' "$log" || bad "with the caller's functions exported, fastlane pilot never ran"
+shown="$work/asc.out"; fn_case asc "flutter_app_store_upload.sh"
+mkpins; lockcopy
+fn_premise "$root/scripts/install_fastlane.sh" "" RUBY_BIN="$gb" GEMS="$work/fl-premise" TOOLCHAIN_PINS="$work/pins.env" FASTLANE_LOCK_DIR="$work/lock"
+rc=0; inst fl-fn || rc=$?
+[[ "$rc" != 0 ]] || grep -q ' install --jobs 4 ' "$work/gem.log" || bad "with the caller's functions exported, bundle install never ran"
+shown="$work/inst.out"; fn_case inst "install_fastlane.sh"
+fn_env=()
 
 exit "$fail"

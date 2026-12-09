@@ -49,7 +49,29 @@
 #   2  Usage error: no or malformed version, a refused extension, ini
 #      line, coverage or tool, a missing pin, not an apt-based Linux.
 # ----------------------------------------------------
+# Functions the caller exported, before the first command: one named as a
+# command this script starts, or as `set`, would run in place of it. The
+# assignment turns posix mode on, where `unset` is the builtin whatever
+# functions exist. The loop runs with it off again: bash 3.2 in posix mode
+# does not unset a name with a hyphen. Posix mode turns inherit_errexit on
+# and leaves it on (bash 4.4 and later; 3.2 has no such option), so it is
+# turned off again.
+POSIXLY_CORRECT=1
+unset -f unset set compgen
+unset -v POSIXLY_CORRECT fn
+set -f; for fn in $(compgen -A function); do unset -f -- "$fn"; done
+set +f; unset -v fn
+shopt -u inherit_errexit 2>/dev/null || :
 set -euo pipefail
+
+# This script's own variables first: one the caller exported under the same
+# name would stay exported and hand its value to every child.
+unset -v actual apt_etc bad bin_dir builtin_exts c cand check_exts composer_bin composer_reported
+unset -v composer_sha256 composer_version coverage ctmp default_packages driver_ini e existing extensions
+unset -v fprs have_composer ini_lines ini_values initmp k key keytmp kv line missing mods_dir modules name
+unset -v old_ifs on_path options os_codename os_id os_like os_release p packages php_bin php_etc pins
+unset -v pkg_list ppa_added ppa_fingerprint ppa_keyring ppa_sources ppa_suite reported script_dir search
+unset -v sudo_cmd t target tool tools url usr_bin version
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 pins="${TOOLCHAIN_PINS:-$script_dir/../toolchain-pins.env}"

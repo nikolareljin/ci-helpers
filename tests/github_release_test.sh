@@ -366,5 +366,23 @@ while IFS='|' read -r wf_file step_name keep; do
 done <<< "$steps_list"
 [ "$kept_steps" -ge 10 ] || { echo "FAIL premise: only $kept_steps release steps found in the keep form"; fail=1; }
 
+# What the caller exported. The script unsets every function and each of its
+# own variable names first (tests/deploy_script_env.py), and with a function
+# exported for every command it calls and for the builtins, a release with
+# files passes, gh is called, and none of them runs in the script or in gh.
+# shellcheck disable=SC2034 # read by tests/deploy_env_cases.sh
+real_path="$work/bin:/usr/bin:/bin"
+bad() { echo "FAIL $*"; fail=1; }
+show() { cat "$work/out"; }
+python3 "$root/tests/deploy_script_env.py" "$script" > /dev/null || fail=1
+fn_env=()  # fn_setup fills it
+# shellcheck source=/dev/null
+. "$root/tests/deploy_env_cases.sh"
+fn_setup "$script"
+fn_premise "$script" "" GH_TOKEN=stub GITHUB_REPOSITORY=owner/repo TAG_NAME=1.2.3 CALLS="$work/calls"
+rc=0; run "${fn_env[@]}" TAG_NAME=1.2.3 BODY_PATH="$work/notes.md" FILES="$work/dist/*.deb" || rc=$?
+ok "with the caller's functions exported, the release is still created" has_call "release create 1.2.3 -R owner/repo"
+fn_case out "github_release.sh"
+
 [ "$fail" = 0 ] && echo "ok: github_release.sh creates, updates and uploads through gh as the action did, and every release workflow runs it behind the publication check"
 exit "$fail"

@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# SCRIPT: script_env_gate_test.sh
+# DESCRIPTION: Every file in scripts/*.sh that is started as a program
+#              unsets the functions and the variable names it inherited
+#              (tests/deploy_script_env.py), so a new script cannot miss it.
+#              The only files left out are the ones a script sources:
+#              unsetting functions there would remove the caller's own.
+#              Then the opening lines of each script run with a function
+#              exported for every command the scripts call and for the
+#              builtins: none runs, none is left, and inherit_errexit is
+#              off, as it is on a bash that never entered posix mode.
+# USAGE: bash tests/script_env_gate_test.sh
+#        BASH32=/bin/bash bash tests/script_env_gate_test.sh   (macOS, bash 3.2)
+# ENVIRONMENT:
+#   BASH32  The bash that runs the opening lines (default: /bin/bash).
+# ----------------------------------------------------
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+sh="${BASH32:-/bin/bash}"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+fail=0
+rc=0
+bad() { echo "FAIL $*"; fail=1; }
+show() { sed 's/^/     | /' "$work/$1.log"; }
+checker="$root/tests/deploy_script_env.py"
+
+# Sourced, never started: no shebang, and a script names each after `.`.
+sourced=(fastlane_run.sh lib_path.sh)
+
+# Every line that sources a file, in the scripts and the workflows.
+grep -rhE '^[[:space:]]*(\.|source) ' "$root/scripts" "$root/.github" > "$work/source-lines" || true
+
+started=()
+for s in "$root"/scripts/*; do
+  name="${s##*/}"
+  [[ -f "$s" ]] || continue
+  if [[ "$name" != *.sh ]]; then
+    # A shell program under another name would not be read below.
+    case "$(head -n 1 "$s")" in
+      '#!'*sh|'#!'*'sh '*) bad "$name starts a shell but is not named *.sh: this gate reads scripts/*.sh" ;;
+    esac
+    continue
+  fi
+  if [[ " ${sourced[*]} " == *" $name "* ]]; then
+    if [[ "$(head -n 1 "$s")" == '#!'* ]]; then
+      bad "$name is listed as sourced but has a shebang: take it off the list"
+    elif ! grep -qF -- "/$name\"" "$work/source-lines"; then
+      bad "$name is listed as sourced but nothing sources it"
+    elif grep -qxF 'POSIXLY_CORRECT=1' "$s"; then
+      bad "$name is sourced and unsets functions: that removes the caller's own"
+    fi
+    continue
+  fi
+  started+=("$s")
+  python3 "$checker" "$s" > /dev/null 2> "$work/static.err" || { bad "$(sed 's/^FAIL //' "$work/static.err")"; }
+done
+[[ ${#started[@]} -ge 50 ]] || bad "premise: ${#started[@]} scripts found in scripts/; expected 50 or more"
+[[ "$fail" != 0 ]] || echo "ok   ${#started[@]} scripts unset the functions and the names they inherited (static)"
+
+# The static check can fail: a copy without one opening line, one that no
+# longer unsets a name it assigns, and one that unsets a name it never
+# assigns are each refused.
+sample="$root/scripts/install_trivy.sh"
+refused() {  # refused <label> <sed expression>
+  sed -e "$2" "$sample" > "$work/sample.sh"
+  if cmp -s "$sample" "$work/sample.sh"; then
+    bad "premise: '$2' changed nothing in ${sample##*/}"
+  elif python3 "$checker" "$work/sample.sh" > /dev/null 2>&1; then
+    bad "premise: the static check passes ${sample##*/} $1"
+  else
+    echo "ok   the static check refuses ${sample##*/} $1"
+  fi
+}
+refused "without the posix mode line" '/^POSIXLY_CORRECT=1$/d'
+refused "without the loop over inherited functions" '/^set -f; for fn in /d'
+refused "without the inherit_errexit line" '/^shopt -u inherit_errexit /d'
+refused "with one of its names not unset" 's/^unset -v actual /unset -v /'
+refused "with a name it never assigns unset" 's/^unset -v actual /unset -v actual never_assigned /'
+
+# The opening lines of each script, as written in it, then a probe.
+fn_env=()  # fn_setup fills it
+real_path="/usr/bin:/bin"
+# shellcheck source=/dev/null
+. "$root/tests/deploy_env_cases.sh"
+fn_setup "${started[@]}"
+
+head_of() {  # head_of <script> > its lines up to `set -euo pipefail`
+  awk '{ print } $0 == "set -euo pipefail" { found = 1; exit } END { exit !found }' "$1"
+}
+# Every exported function names $work/fn.calls, and nothing else in the
+# environment of the probe does.
+# shellcheck disable=SC2016 # the probe expands it
+printf 'case "$(/usr/bin/env)" in *"%s"*) echo "a function is still exported"; exit 7 ;; esac\n' "$work/fn.calls" > "$work/probe"
+cat >> "$work/probe" <<'PROBE'
+if [[ -n "$(compgen -A function)" ]]; then echo "a function is left: $(compgen -A function)"; exit 8; fi
+if shopt -q inherit_errexit 2>/dev/null; then echo "inherit_errexit is on"; exit 9; fi
+sub() { false | true; return 0; }
+out="$(sub; echo reached)"
+[[ "$out" == reached ]] || { echo "a command substitution stopped at a failed pipeline"; exit 6; }
+echo probe-end
+PROBE
+
+# Premise: the same lines without the posix mode line run the caller's
+# `unset`, and without the inherit_errexit line leave it on where bash has
+# the option (4.4 and later).
+head_of "$sample" > "$work/head.sh" || { echo "FAIL premise: no opening lines in ${sample##*/}" >&2; exit 1; }
+{ grep -v -x -F 'POSIXLY_CORRECT=1' "$work/head.sh"; cat "$work/probe"; } > "$work/run.sh"
+( env -i PATH="$real_path" "${fn_env[@]}" "$sh" "$work/run.sh" || true ) > /dev/null 2>&1
+[[ -s "$work/fn.calls" ]] || { echo "FAIL premise: the opening lines out of posix mode ran none of the caller's functions" >&2; exit 1; }
+: > "$work/fn.calls"
+# shellcheck disable=SC2016 # $BASH_VERSION is for the bash under test
+ver="$("$sh" -c 'echo "$BASH_VERSION"')"
+if "$sh" -c 'shopt -u inherit_errexit' > /dev/null 2>&1; then
+  { grep -v '^shopt -u inherit_errexit ' "$work/head.sh"; cat "$work/probe"; } > "$work/run.sh"
+  prc=0; env -i PATH="$real_path" "$sh" "$work/run.sh" > "$work/premise.log" 2>&1 || prc=$?
+  [[ "$prc" == 9 ]] || { echo "FAIL premise: without the inherit_errexit line the probe exits $prc, not 9" >&2; exit 1; }
+  echo "ok   premise: posix mode leaves inherit_errexit on in bash $ver"
+else
+  echo "ok   premise: bash $ver has no inherit_errexit"
+fi
+
+ran=0
+for s in "${started[@]}"; do
+  name="${s##*/}"
+  head_of "$s" > "$work/head.sh" || { bad "$name: no 'set -euo pipefail' line"; continue; }
+  cat "$work/head.sh" "$work/probe" > "$work/run.sh"
+  : > "$work/fn.calls"
+  rc=0; env -i PATH="$real_path" "${fn_env[@]}" "$sh" "$work/run.sh" > "$work/head.log" 2>&1 || rc=$?
+  if [[ -s "$work/fn.calls" ]]; then
+    bad "$name: the function the caller exported as $(tr '\n' ' ' < "$work/fn.calls")ran in its opening lines"
+  elif [[ "$rc" != 0 || "$(tail -n 1 "$work/head.log")" != probe-end ]]; then
+    bad "$name: after its opening lines, with ${#fn_env[@]} functions exported by the caller: exit $rc"; show head
+  else
+    ran=$((ran + 1))
+  fi
+done
+[[ "$ran" != "${#started[@]}" ]] \
+  || echo "ok   the opening lines of $ran scripts leave none of the ${#fn_env[@]} functions the caller exported, and inherit_errexit off"
+
+if [[ "$fail" != 0 ]]; then
+  echo "script_env_gate_test: FAILED"
+  exit 1
+fi
+echo "script_env_gate_test: all checks passed"

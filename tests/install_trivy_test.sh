@@ -49,9 +49,10 @@ run_install() {  # $@ = script arguments
   rm -rf "$work/dest"
   env PATH="$work/bin:$PATH" CALLS="$work/calls" FAKE="$work/fake.tar.gz" \
     TRIVY_CALLS="$work/trivy_calls" RUNNER_TEMP="$work" GITHUB_OUTPUT="$work/out" \
-    FAKE_OS="${FAKE_OS:-}" FAKE_ARCH="${FAKE_ARCH:-}" \
+    FAKE_OS="${FAKE_OS:-}" FAKE_ARCH="${FAKE_ARCH:-}" ${fn_env[@]+"${fn_env[@]}"} \
     bash "$SCRIPT" --dest "$work/dest" "$@" 2>&1
 }
+fn_env=()  # fn_setup fills it, for case 7
 
 fail=0
 
@@ -110,6 +111,24 @@ grep -q "Checksum mismatch" <<<"$out" || { echo "FAIL: arm64 pin not compared: $
 # 6. An unreadable pins file is a usage error, not a download.
 rc=0; out="$(run_install --pins "$work/missing.env")" || rc=$?
 if (( rc != 2 )); then echo "FAIL: a missing pins file gave exit $rc, expected 2: $out"; fail=1; fi
+
+# 7. What the caller exported. The script unsets every function and each of
+#    its own variable names first (tests/deploy_script_env.py), and with a
+#    function exported for every command it calls and for the builtins, an
+#    install with --download-db passes and none of them runs.
+# shellcheck disable=SC2034 # both read by tests/deploy_env_cases.sh
+{ root="$ROOT_DIR"; real_path="$work/bin:$PATH"; }
+bad() { echo "FAIL: $*"; fail=1; }
+show() { cat "$work/fn.log"; }
+python3 "$ROOT_DIR/tests/deploy_script_env.py" "$SCRIPT" > /dev/null || fail=1
+# shellcheck source=/dev/null
+. "$ROOT_DIR/tests/deploy_env_cases.sh"
+fn_setup "$SCRIPT"
+fn_premise "$SCRIPT" ""
+rc=0; run_install --pins "$work/pins.env" --download-db > "$work/fn.log" || rc=$?
+[[ "$rc" != 0 || -s "$work/trivy_calls" ]] || { bad "with the caller's functions exported, trivy never ran"; }
+fn_case fn "install_trivy.sh --download-db"
+fn_env=()
 
 (( fail == 0 )) && echo "install_trivy: pinned digest checked from scanner-pins.env, mismatch leaves nothing, database only on request"
 exit "$fail"
