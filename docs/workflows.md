@@ -1670,6 +1670,137 @@ A pull request can call the same job with `dry_run: true`: it builds, packs
 and checks, and sends nothing. The calling job still grants
 `id-token: write`.
 
+## render-deploy.yml
+
+Workflow: `.github/workflows/render-deploy.yml`
+
+Purpose: Deploy a [Render](https://render.com/docs) service through the
+Render REST API (`api.render.com/v1`): a service that runs an image, to an
+image named by digest, or a service built from a repository, to a given
+commit. The job watches the deploy until it is live or has failed.
+
+The service must exist. Its registry credential (for an image) or its
+linked repository (for a commit) is the one Render already has.
+
+One job:
+
+| Job | Holds | Does |
+|---|---|---|
+| `deploy` | `contents: read`; one step is handed `render_api_key` | Checks out nothing of the caller's and runs none of its code. Checks the settings, then runs `scripts/render_deploy.sh` |
+
+Inputs:
+
+- `service_id` (string, required) - the ID of the service, `srv-...`. Keep it in `vars`: it is not a secret
+- `image` (string, default `""`) - for a service that runs an image: the image, named by digest, `<registry host>/<path>@sha256:<digest>`. A tag is refused
+- `commit` (string, default `""`) - for a service built from a repository: the full 40-digit commit SHA. Give exactly one of `image` and `commit`
+- `clear_cache` (boolean, default `false`) - `true` clears the build cache first; a commit deploy only
+- `wait_seconds` (number, default `900`) - how long the deploy is watched, from 30 to 3600. After that the job fails and Render goes on
+- `dry_run` (boolean, default `false`) - check the settings; the step with the key is skipped and Render is not contacted
+- `environment` (string, default `""`) - a GitHub Environment for the job; not used by a dry run
+- `concurrency_key` (string, default `""`) - deploys to one service run one at a time and are never cancelled; a key replaces `service_id` in the group name
+- `runner` (string, default `ubuntu-latest`) - Linux or macOS with a `/usr/bin/python3` that is 3.8 or later
+- `timeout_minutes` (number, default `30`) - give it more than `wait_seconds`
+
+Secret, needed only by a run that deploys. Pass it by name, never with
+`secrets: inherit`:
+
+- `render_api_key` - a Render API key (Account Settings, API Keys) of a user in the workspace that owns the service. An empty value fails the job before any request
+
+Outputs: `deployed` (`true` when this run started a deploy and Render
+reported it live), `target` (the service ID), `deploy_id` (the deploy this
+run started, `dep-...`), `status` (its last status, such as `live` or
+`build_failed`), `url` (the service's `onrender.com` URL). `url` is empty
+when nothing was deployed.
+
+### The key
+
+A Render API key reaches every service of every workspace its user belongs
+to, and Render has no GitHub OIDC login. Store the key as a secret of a
+GitHub Environment limited to the branch that deploys, and name that
+Environment in `environment`. The key reaches one process,
+`scripts/render_api.py`, in its environment: it is never an argument, never
+printed and never written to a file, and that process talks to
+`api.render.com` only, checks its certificate and follows no redirect.
+
+A deploy hook is not used. Its URL is a second secret, it deploys whatever
+the service's settings name rather than a given digest or commit, and it
+answers nothing to watch.
+
+### What the deploy refuses
+
+| Refused | Why |
+|---|---|
+| A `service_id` that is not `srv-` and lowercase letters and digits: a name, a URL, a deploy hook | It is part of every request path |
+| Both or neither of `image` and `commit` | One deploy is one of the two |
+| An `image` by tag, a tag in front of a digest, a port or a scheme, a host that is not written out (`nginx`, not `docker.io/library/nginx`), a digest that is not sha256 | A tag can be moved to another image after the one that was reviewed |
+| A `commit` that is not 40 lowercase hex digits: a branch, a tag, a short SHA | Each names a moving or ambiguous target |
+| `clear_cache` with `image` | An image deploy builds nothing |
+| An `image` deploy to a service Render reports as built from a repository, a `commit` deploy to one that runs an image, a suspended service | Render would refuse it or deploy something else |
+| A redirect | It is not followed |
+
+### Starting a deploy is sent once
+
+`POST /v1/services/<id>/deploys` is not idempotent: a second one starts a
+second deploy. It is tried again only on a 429. After no answer, a 5xx, a
+redirect, or an answer with no deploy ID, Render may have started it, so
+the job stops and says to read the service's deploys in Render before
+running again. A read is tried again on no answer, a 429 or a 5xx.
+
+The job fails when the deploy ends `build_failed`, `update_failed`,
+`pre_deploy_failed`, `canceled` or `deactivated` (a newer deploy replaced
+it), when it names another commit or image than the one asked for, and when
+it is not live in `wait_seconds`.
+
+Example (an image the caller pushed):
+
+```yaml
+name: Deploy
+on:
+  push:
+    branches: [ main ]
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      # The caller's own build and push. It writes the digest the push
+      # printed (sha256:...) to the `digest` output.
+      - id: push
+        run: ./scripts/build_and_push.sh
+
+  deploy:
+    needs: image
+    uses: nikolareljin/ci-helpers/.github/workflows/render-deploy.yml@production
+    with:
+      service_id: ${{ vars.RENDER_SERVICE_ID }}
+      image: ghcr.io/${{ github.repository }}@${{ needs.image.outputs.digest }}
+      environment: production
+    secrets:
+      render_api_key: ${{ secrets.RENDER_API_KEY }}
+```
+
+Example (a service built from this repository, at the pushed commit):
+
+```yaml
+jobs:
+  deploy:
+    uses: nikolareljin/ci-helpers/.github/workflows/render-deploy.yml@production
+    with:
+      service_id: ${{ vars.RENDER_SERVICE_ID }}
+      commit: ${{ github.sha }}
+      wait_seconds: 1800
+      timeout_minutes: 40
+      environment: production
+    secrets:
+      render_api_key: ${{ secrets.RENDER_API_KEY }}
+```
+
+Turn the service's own auto-deploy off when this workflow deploys it, or
+each push deploys twice. A pull request can call the same job with
+`dry_run: true`: it checks the settings and needs no key.
+
 ## railway-deploy.yml
 
 Workflow: `.github/workflows/railway-deploy.yml`

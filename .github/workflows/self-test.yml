@@ -2918,6 +2918,57 @@ jobs:
           FROM_FORK: ${{ github.event.pull_request.head.repo.fork }}
         run: bash tests/azure_deploy_oidc_live.sh
 
+  # render-deploy as far as a run without a Render account goes: the
+  # library checked out and isolated, and the settings checked. dry_run
+  # skips the one step that is handed the key, so no key is passed.
+  render-deploy-dry-run-contacts-nothing:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/render-deploy.yml
+    with:
+      service_id: srv-cihelpersfixture0001
+      image: ghcr.io/owner/app@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      wait_seconds: 120
+      dry_run: true
+
+  # What the leg above reported. A run that checked nothing would be green
+  # too.
+  render-deploy-reports-the-dry-run:
+    needs: render-deploy-dry-run-contacts-nothing
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: The settings were checked, nothing deployed
+        shell: bash
+        env:
+          TARGET: ${{ needs.render-deploy-dry-run-contacts-nothing.outputs.target }}
+          DEPLOYED: ${{ needs.render-deploy-dry-run-contacts-nothing.outputs.deployed }}
+          DEPLOY_ID: ${{ needs.render-deploy-dry-run-contacts-nothing.outputs.deploy_id }}
+          STATUS: ${{ needs.render-deploy-dry-run-contacts-nothing.outputs.status }}
+          URL: ${{ needs.render-deploy-dry-run-contacts-nothing.outputs.url }}
+        run: |
+          set -euo pipefail
+          if [[ "$TARGET" != "srv-cihelpersfixture0001" || "$DEPLOYED" != "false" || -n "$DEPLOY_ID" || -n "$STATUS" || -n "$URL" ]]; then
+            echo "::error::outputs: target '${TARGET}', deployed '${DEPLOYED}', deploy_id '${DEPLOY_ID}', status '${STATUS}', url '${URL}'; expected the service ID, false, and nothing else"
+            exit 1
+          fi
+          echo "the settings were checked for ${TARGET}; nothing was sent"
+
+  # The failing direction and the step with the key, which `uses:` cannot
+  # express and a self-test cannot run against Render: the workflow's own
+  # steps, scripts/render_deploy.sh and scripts/render_api.py against a
+  # stand-in for the Render API on 127.0.0.1.
+  render-deploy-verdicts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: The wiring, the image and commit rules, the refusals and a deploy to a stand-in API
+        shell: bash
+        run: bash tests/render_deploy_verdicts.sh
+
   # docker-multiarch's build path, without a registry: the binfmt image
   # pinned in toolchain-pins.env, a docker-container builder on the pinned
   # BuildKit, and docker_build.sh for linux/amd64 and linux/arm64 with the
@@ -3314,6 +3365,9 @@ jobs:
       - azure-deploy-reports-the-dry-run
       - azure-deploy-verdicts
       - azure-deploy-oidc-token-from-github
+      - render-deploy-dry-run-contacts-nothing
+      - render-deploy-reports-the-dry-run
+      - render-deploy-verdicts
       - artifact-parts-hand-off-on-windows
       - windows-sign-pfx-signs-a-real-exe
     if: ${{ always() }}

@@ -385,6 +385,33 @@ notes:
     `runner` that is macOS or arm64, a payload large enough to leave as
     parts, and the `node_version`, `python_version`, `go_version` and
     `submodules` inputs in a workflow run.
+  render-deploy.yml: >-
+    Driven as a dry run: the library checked out and isolated, and the
+    settings checked, with the outputs asserted (the service ID, nothing
+    deployed, no deploy ID, no status, no url). The step with the key is
+    skipped there. `tests/render_deploy_verdicts.sh` runs that step as
+    written, and `scripts/render_deploy.sh` and `scripts/render_api.py`,
+    against `tests/render_api_stub.py` on 127.0.0.1, which stands in for
+    the Render API and takes one key: an image by tag or without its
+    registry host, a short or upper-case commit, both or neither of image
+    and commit, and clear_cache with an image refused before any request;
+    the deploy started with `imageUrl` or `commitId` and watched to live;
+    an image deploy to a repository service, a commit deploy to an image
+    service and a suspended service refused after the read; a failed,
+    canceled or replaced deploy, one that names another digest or commit,
+    and one not live in `wait_seconds`; the start sent once after no
+    answer, a 5xx, a redirect or an answer with no deploy ID, and again
+    after a 429; a read tried again; the key blanked in a message; the
+    emptied environment, the empty PATH, the private HOME and the caller's
+    proxies and functions. What no test here reaches is Render itself: the
+    API taking `imageUrl` with a digest for a real image service and
+    `commitId` for a real repository service, whether it answers 201 or
+    202 for a deploy queued behind another, the field names of a real
+    service (`imagePath`, `repo`, `suspended`, `serviceDetails.url`) and a
+    real deploy (`image.sha`, `commit.id`), the statuses a real deploy goes
+    through, a private registry credential, TLS to api.render.com from the
+    system Python of a macOS runner, the `environment` input with a real
+    GitHub Environment, and a `runner` that is macOS or arm64.
   release-rc-pr.yml: >-
     Needs `GH_PAT` because the default token cannot open a pull request that
     triggers further workflows. A 403 used to log a warning while the job
