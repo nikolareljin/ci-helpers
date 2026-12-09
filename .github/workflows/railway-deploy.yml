@@ -1,0 +1,323 @@
+name: railway-deploy
+# Point a Railway service at a container image that is already in a
+# registry, named by digest, and deploy it.
+#
+# One job:
+#   deploy  `contents: read`. It checks out nothing of the caller's and runs
+#           none of its code: there is no build here. The image is the
+#           caller's, pushed by another job or another workflow. The job
+#           checks the settings (scripts/railway_api.py check), and then one
+#           step, the only one that is handed the token, runs
+#           scripts/railway_deploy.sh. With `dry_run` that step is skipped:
+#           the settings are checked, no token is needed and Railway is not
+#           contacted.
+#
+# No Railway CLI: `railway up` uploads the repository and builds it on
+# Railway, and the CLI is a downloaded binary. The job runs
+# scripts/railway_api.py, the Python standard library, against Railway's
+# public GraphQL API at backboard.railway.com. It reads the service, sets
+# its source image, starts a deployment and reads it until it is done. It
+# talks to that one host, follows no redirect and reads no file of the
+# runner.
+#
+# `image` is [<registry>/]<repository>@sha256:<digest>. A tag is refused: it
+# can be moved to another image after the one that was reviewed. Nothing of
+# the service but its source image changes: its variables, its replicas and
+# its domains stay as they are. A service that builds from a GitHub
+# repository is refused.
+#
+# Railway has no GitHub OIDC login, so the deploy needs a token. Use a
+# project token of the one environment (project Settings, Tokens): it is
+# sent as Project-Access-Token. An account or workspace token
+# (`token_kind: account`) reaches every project it can see. Pass it by name,
+# never with `secrets: inherit`. Keeping it in a GitHub Environment, named
+# in `environment`, puts that Environment's protection rules in front of the
+# deploy job.
+on:
+  workflow_call:
+    inputs:
+      # It needs /usr/bin/python3 3.8 or later, on Linux or macOS.
+      runner:
+        type: string
+        default: ubuntu-latest
+      # The ID of the Railway project, a UUID. Not a secret; keep it in
+      # `vars`.
+      project_id:
+        type: string
+        required: true
+      # The ID of the environment in the project, a UUID.
+      environment_id:
+        type: string
+        required: true
+      # The ID of the service, a UUID.
+      service_id:
+        type: string
+        required: true
+      # The image, named by digest: [<registry>/]<repository>@sha256:<digest>.
+      # A tag is refused.
+      image:
+        type: string
+        required: true
+      # project: a project token, sent as Project-Access-Token. account: an
+      # account or workspace token, sent as Authorization: Bearer.
+      token_kind:
+        type: string
+        default: project
+      # How long the deployment is watched, from 30 to 3000. After that the
+      # job fails and Railway goes on.
+      wait_seconds:
+        type: number
+        default: 900
+      # true: check the settings; the step with the token is skipped and
+      # nothing is contacted.
+      dry_run:
+        type: boolean
+        default: false
+      # A GitHub Environment for the job: its protection rules apply. Not
+      # used by a dry run. Empty: none.
+      environment:
+        type: string
+        default: ""
+      # Empty keys the group on the environment and the service.
+      concurrency_key:
+        type: string
+        default: ""
+      # Of the job. Give it more than wait_seconds.
+      timeout_minutes:
+        type: number
+        default: 30
+    secrets:
+      railway_token:
+        description: >
+          A Railway project token of the environment (or an account or
+          workspace token with token_kind account). Needed only by a run
+          that deploys. Not marked required so a dry run needs none and a
+          missing value fails with a message, not a parse error.
+        required: false
+    outputs:
+      deployed:
+        description: "`true` when this run started a deployment of the image and Railway reported it SUCCESS, else `false`."
+        value: ${{ jobs.deploy.outputs.deployed || 'false' }}
+      target:
+        description: "`<project_id>/<environment_id>/<service_id>`."
+        value: ${{ jobs.deploy.outputs.target }}
+      deployment_id:
+        description: The ID of the deployment this run started. Empty when none was started.
+        value: ${{ jobs.deploy.outputs.deployment_id }}
+      url:
+        description: The service's Railway domain as a URL. Empty when nothing was deployed or the service has none.
+        value: ${{ jobs.deploy.outputs.url }}
+
+# One deploy per service at a time, never cancelled: a second run waits for
+# the first. A dry run keys on the ref and gives way to a newer one.
+concurrency:
+  group: >-
+    ci-helpers-railway-deploy-${{ inputs.concurrency_key || format('{0}/{1}', inputs.environment_id, inputs.service_id) }}-${{
+    inputs.dry_run && github.ref || 'deploy' }}
+  cancel-in-progress: ${{ inputs.dry_run }}
+
+# Node 24 for JavaScript actions: Node 20 is deprecated.
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  # No checkout of the caller's repository and no code of the caller's.
+  # dry_run is tested here, by GitHub, on the one step that is handed the
+  # token.
+  deploy:
+    permissions:
+      contents: read
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    environment: ${{ !inputs.dry_run && inputs.environment || '' }}
+    outputs:
+      deployed: ${{ steps.deploy.outputs.deployed }}
+      target: ${{ steps.plan.outputs.target }}
+      deployment_id: ${{ steps.deploy.outputs.deployment_id }}
+      url: ${{ steps.deploy.outputs.url }}
+    steps:
+      # The library's scripts, at this workflow's commit, before anything
+      # else is in the workspace.
+      - name: Check out ci-helpers scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-helpers-scripts
+          sparse-checkout: |
+            scripts
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Isolate ci-helpers scripts
+        id: ci_lib
+        shell: sh
+        env:
+          WF_SHA: ${{ job.workflow_sha }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 WF_SHA="$WF_SHA" RUNNER_TEMP="$RUNNER_TEMP" GITHUB_OUTPUT="$GITHUB_OUTPUT" /bin/bash --noprofile --norc .ci-helpers-scripts/scripts/lib_isolate.sh
+
+      # No token here: the step starts from an emptied
+      # environment. What the deploy refuses in a setting fails here, in a
+      # dry run too.
+      - name: Check the settings
+        id: plan
+        shell: sh
+        env:
+          LIB: ${{ steps.ci_lib.outputs.lib }}
+          LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
+          DEPLOY_PROJECT: ${{ inputs.project_id }}
+          DEPLOY_ENVIRONMENT: ${{ inputs.environment_id }}
+          DEPLOY_SERVICE: ${{ inputs.service_id }}
+          DEPLOY_IMAGE: ${{ inputs.image }}
+          DEPLOY_AUTH_KIND: ${{ inputs.token_kind }}
+          DEPLOY_WAIT_SECONDS: ${{ inputs.wait_seconds }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 STEP_PATH="$PATH" LIB="$LIB" LIB_HASH="$LIB_HASH" DEPLOY_PROJECT="$DEPLOY_PROJECT" DEPLOY_ENVIRONMENT="$DEPLOY_ENVIRONMENT" DEPLOY_SERVICE="$DEPLOY_SERVICE" DEPLOY_IMAGE="$DEPLOY_IMAGE" DEPLOY_AUTH_KIND="$DEPLOY_AUTH_KIND" DEPLOY_WAIT_SECONDS="$DEPLOY_WAIT_SECONDS" GITHUB_OUTPUT="$GITHUB_OUTPUT" GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_TOOL_CACHE="$RUNNER_TOOL_CACHE" CI="$CI" \
+            /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
+          [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
+          [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
+          run_lib="$(/usr/bin/mktemp -d "$LIB.run.XXXXXX")"
+          trap '/bin/chmod -R u+w "$run_lib"; /bin/rm -rf -- "$run_lib"' EXIT
+          /bin/cp -RP "$LIB/." "$run_lib/"
+          [[ -z "$(cd "$run_lib" && /usr/bin/find . ! -type f ! -type d -print)" ]] || { echo "::error::the library copy holds something other than files and directories."; exit 1; }
+          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
+          now="$(cd "$run_lib" && export LC_ALL=C && { /usr/bin/find . -type d -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 /usr/bin/printf 'd %s\n'; /usr/bin/find . -type f -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 "${h[@]}"; } | "${h[@]}" | /usr/bin/cut -d' ' -f1)"
+          [[ "$now" == "$LIB_HASH" ]] || { echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }
+          . "$run_lib/scripts/lib_path.sh" secret
+          /bin/bash "$run_lib/scripts/railway_deploy.sh" plan
+          CI_HELPERS_RUN
+          )"
+
+      # The one step that is handed the token; its keep list lets it
+      # through. The script hands it to one process, scripts/railway_api.py:
+      # it is never an argument and never printed, and that process runs
+      # with a private HOME the script removes on exit.
+      - name: Deploy to Railway
+        id: deploy
+        if: ${{ !inputs.dry_run }}
+        shell: sh
+        env:
+          LIB: ${{ steps.ci_lib.outputs.lib }}
+          LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
+          DEPLOY_PROJECT: ${{ inputs.project_id }}
+          DEPLOY_ENVIRONMENT: ${{ inputs.environment_id }}
+          DEPLOY_SERVICE: ${{ inputs.service_id }}
+          DEPLOY_IMAGE: ${{ inputs.image }}
+          DEPLOY_AUTH_KIND: ${{ inputs.token_kind }}
+          DEPLOY_WAIT_SECONDS: ${{ inputs.wait_seconds }}
+          RAILWAY_TOKEN: ${{ secrets.railway_token }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 -u LD_PRELOAD -u LD_LIBRARY_PATH -u LD_AUDIT -u DYLD_INSERT_LIBRARIES -u DYLD_LIBRARY_PATH /bin/bash --noprofile --norc -c 'set +xv -f +o posix; export STEP_PATH="$PATH"; keep=($1); shift; u=(); ok=0; seen=0; bad=0; m="CI_HELPERS_ENV_END.$$.$RANDOM.$RANDOM.$RANDOM"; while IFS= read -r -d "" e; do if [[ "$ok" == 1 ]]; then bad=1; elif [[ "$e" == "$m" ]]; then ok=1; elif [[ "$e" != *=* || "$e" == =* ]]; then bad=1; else n="${e%%=*}"; [[ "$n" != PATH ]] || seen=1; k=0; for a in "${keep[@]}"; do [[ "$n" != "$a" ]] || k=1; done; [[ "$k" == 1 ]] || u+=(-u "$n"); fi; done < <(/usr/bin/env -0 && printf "%s\0" "$m"); [[ "$ok" == 1 && "$seen" == 1 && "$bad" == 0 ]] || { echo "::error::could not list the environment, or it holds an entry env -u cannot remove; nothing runs."; exit 1; }; exec /usr/bin/env "${u[@]}" PATH=/usr/bin:/bin LANG=C.UTF-8 "$@"' ci-helpers-env 'HOME STEP_PATH LIB LIB_HASH DEPLOY_PROJECT DEPLOY_ENVIRONMENT DEPLOY_SERVICE DEPLOY_IMAGE DEPLOY_AUTH_KIND DEPLOY_WAIT_SECONDS RAILWAY_TOKEN GITHUB_OUTPUT GITHUB_STEP_SUMMARY GITHUB_ACTIONS RUNNER_TEMP CI' \
+            /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
+          [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
+          [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
+          run_lib="$(/usr/bin/mktemp -d "$LIB.run.XXXXXX")"
+          trap '/bin/chmod -R u+w "$run_lib"; /bin/rm -rf -- "$run_lib"' EXIT
+          /bin/cp -RP "$LIB/." "$run_lib/"
+          [[ -z "$(cd "$run_lib" && /usr/bin/find . ! -type f ! -type d -print)" ]] || { echo "::error::the library copy holds something other than files and directories."; exit 1; }
+          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
+          now="$(cd "$run_lib" && export LC_ALL=C && { /usr/bin/find . -type d -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 /usr/bin/printf 'd %s\n'; /usr/bin/find . -type f -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 "${h[@]}"; } | "${h[@]}" | /usr/bin/cut -d' ' -f1)"
+          [[ "$now" == "$LIB_HASH" ]] || { echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }
+          . "$run_lib/scripts/lib_path.sh" secret
+          /bin/bash "$run_lib/scripts/railway_deploy.sh" deploy
+          CI_HELPERS_RUN
+          )"
+
+      # The copies are read-only; a self-hosted runner clears its _temp
+      # between jobs and needs them writable again.
+      - name: Release ci-helpers library copy
+        if: ${{ always() }}
+        shell: sh
+        env:
+          LIB_0: ${{ steps.ci_lib.outputs.lib }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          for d in "$LIB_0" "$LIB_1"; do
+            if [ -n "$d" ] && [ -d "$d" ]; then /bin/chmod -R u+w "$d"; /bin/rm -rf -- "$d"; fi
+          done

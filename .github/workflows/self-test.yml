@@ -2691,6 +2691,58 @@ jobs:
           FROM_FORK: ${{ github.event.pull_request.head.repo.fork }}
         run: bash tests/aws_deploy_oidc_live.sh
 
+  # railway-deploy as far as a run without a Railway project goes: the
+  # library checked out and isolated, and the settings checked. dry_run
+  # skips the one step that gets the token, and no token is passed.
+  railway-deploy-dry-run-contacts-nothing:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/railway-deploy.yml
+    with:
+      project_id: 0123abcd-0123-4123-8123-0123456789ab
+      environment_id: 4567cdef-4567-4567-8567-456789abcdef
+      service_id: 89abcdef-89ab-489a-889a-89abcdef0123
+      image: ghcr.io/owner/fixture-web@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      wait_seconds: 120
+      dry_run: true
+
+  # What the leg above reported. A run that checked nothing would be green
+  # too.
+  railway-deploy-reports-the-dry-run:
+    needs: railway-deploy-dry-run-contacts-nothing
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: The settings were checked, nothing deployed
+        shell: bash
+        env:
+          TARGET: ${{ needs.railway-deploy-dry-run-contacts-nothing.outputs.target }}
+          DEPLOYED: ${{ needs.railway-deploy-dry-run-contacts-nothing.outputs.deployed }}
+          DEPLOYMENT_ID: ${{ needs.railway-deploy-dry-run-contacts-nothing.outputs.deployment_id }}
+          URL: ${{ needs.railway-deploy-dry-run-contacts-nothing.outputs.url }}
+        run: |
+          set -euo pipefail
+          if [[ "$TARGET" != "0123abcd-0123-4123-8123-0123456789ab/4567cdef-4567-4567-8567-456789abcdef/89abcdef-89ab-489a-889a-89abcdef0123" || "$DEPLOYED" != "false" || -n "$DEPLOYMENT_ID" || -n "$URL" ]]; then
+            echo "::error::outputs: target '${TARGET}', deployed '${DEPLOYED}', deployment_id '${DEPLOYMENT_ID}', url '${URL}'; expected the IDs, false, and no deployment or url"
+            exit 1
+          fi
+          echo "the settings were checked for ${TARGET}; nothing was sent"
+
+  # The failing direction and the step with the token, which `uses:` cannot
+  # express and a self-test cannot run against Railway: the workflow's own
+  # steps, scripts/railway_deploy.sh and scripts/railway_api.py against a
+  # stand-in for Railway's GraphQL API on 127.0.0.1.
+  railway-deploy-verdicts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: The wiring, the image rule, the refusals and a deploy to a stand-in API
+        shell: bash
+        run: bash tests/railway_deploy_verdicts.sh
+
   # gcp-deploy as far as a run without a Google Cloud project goes: the
   # library checked out and isolated, and the settings checked. dry_run
   # skips the one step that asks for the OIDC token. There is nothing to

@@ -37,6 +37,7 @@ strict = [
     ".github/workflows/aws-deploy.yml",
     ".github/workflows/gcp-deploy.yml",
     ".github/workflows/azure-deploy.yml",
+    ".github/workflows/railway-deploy.yml",
     ".github/workflows/render-deploy.yml",
     ".github/workflows/wp-release-zip.yml",
 ]

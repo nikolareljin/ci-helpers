@@ -315,6 +315,28 @@ notes:
     and its `sub` claim, a caller that does not grant `id-token: write`,
     this workflow called from a fork's pull request, and a `runner` that is
     macOS or arm64.
+  railway-deploy.yml: >-
+    Driven as a dry run: the library checked out and isolated, and the
+    settings checked, with the outputs asserted (the IDs as the target,
+    nothing deployed, no deployment, no url). The step with the token is
+    skipped there. `tests/railway_deploy_verdicts.sh` runs that step as
+    written, and `scripts/railway_deploy.sh` and `scripts/railway_api.py`,
+    against `tests/railway_api_stub.py` on 127.0.0.1, which stands in for
+    Railway's GraphQL API and takes the token in the one header its kind
+    takes: an image by tag or with a malformed digest and an ID that is not
+    a UUID refused before any request, a service in another project or one
+    that builds from a repository refused before any write, the image set,
+    read back and deployed, an update that is tried again and one whose last
+    try is taken without an answer, a deployment never started twice, a
+    deployment that fails, crashes or outlasts `wait_seconds`, a redirect
+    not followed, a 5xx and a 429 tried again, the emptied environment, the
+    empty PATH, the private HOME and the refusals. What no test here reaches
+    is Railway: the GraphQL schema as Railway serves it to a project token
+    (read from its introspection, not from a call with a token), whether
+    `serviceInstanceUpdate` with a source image alone starts a deployment
+    of its own, how a private registry image is pulled, the statuses a real
+    deployment passes through, the `environment` input with a real GitHub
+    Environment, and a `runner` that is macOS or arm64.
   azure-deploy.yml: >-
     Driven as a dry run on `tests/fixtures/azure-deploy`: a build command,
     `publish_dir` packed without its excludes and its dot names, the
