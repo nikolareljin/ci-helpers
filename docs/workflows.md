@@ -1502,7 +1502,7 @@ and says the blob may hold the new file or may be gone. `uploaded` and
 The access token lives as long as Entra says, usually an hour, and is not
 renewed: a deploy that is still uploading a minute before its end fails
 with a message that says so, before any delete. Files are uploaded one at
-a time, each on its own connection, as one `Put Blob` of at most 5000 MiB.
+a time, each as one `Put Blob` of at most 5000 MiB.
 
 ### Signing in
 
