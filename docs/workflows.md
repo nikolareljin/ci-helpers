@@ -1881,7 +1881,7 @@ version.
 | Refused | Why |
 |---|---|
 | A `bucket` that is not 3 to 63 lowercase letters, digits and hyphens: a URL, an endpoint, a `.`, a `/` | It is part of a host name |
-| A `region` that is not a region ID: an endpoint, `oss-` in front, a `.`, a `/`, capitals | It is part of a host name |
+| A `region` that is not a region ID: an endpoint, `oss-` in front, a `.`, a `/`, capitals, `-internal` at the end | It is part of a host name |
 | An `oidc_provider_arn` or `role_arn` that is not an `acs:ram::` ARN of its kind, or two ARNs of two accounts | A role trusts a provider of its own account |
 | A `prefix` that starts with `/`, holds an empty, `.` or `..` part, or a character other than letters, digits, `.`, `_`, `-` and `/` | It is the start of every object name |
 | A symlink that is absolute, holds `..`, points at something that is not packed or points at a directory it is in; a device, a fifo, a socket; a file name with a control character or a backslash, or that is not UTF-8 | Leave it out with `payload_excludes` |

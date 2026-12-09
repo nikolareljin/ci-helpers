@@ -686,7 +686,7 @@ each_refused DEPLOY_BUCKET "bucket is not an OSS bucket name" "MyBucket" "ab" "$
   "$bucket"$'\n'"other" "$(printf 'b%.0s' $(seq 1 64))" "--help" "127.0.0.1" "$bucket:8443" "$bucket#" "$bucket " \
   "evil.example.com/" "$bucket$(printf '\100')evil" "$bucket?x=1"
 plan p2b DEPLOY_REGION=; refused p2b "no region" "region is empty"
-each_refused DEPLOY_REGION "region is not a region ID" "oss-cn-hangzhou" "oss-cn-hangzhou.aliyuncs.com" "cn-hangzhou.evil.com" \
+each_refused DEPLOY_REGION "region is not a region ID" "oss-cn-hangzhou" "oss-cn-hangzhou.aliyuncs.com" "cn-hangzhou.evil.com" "cn-hangzhou-internal" \
   "CN-HANGZHOU" "cn_hangzhou" "cn-hangzhou/" "cn-hangzhou " "cn-hangzhou"$'\n'"x" "hangzhou" "https://oss-cn-hangzhou.aliyuncs.com" \
   "127.0.0.1" "cn-hangzhou#" "cn-hangzhou:443" "cn-hangzhou$(printf '\100')evil" "c-hangzhou" "cn-hangzhou-1-2" "cn--hangzhou"
 plan p2c DEPLOY_REGION=ap-southeast-1

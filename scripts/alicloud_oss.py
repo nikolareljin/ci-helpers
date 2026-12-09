@@ -189,9 +189,11 @@ def check_bucket(name):
 def check_region(region):
     if not region:
         raise Failed("region is empty; it is the region ID of the bucket, such as cn-hangzhou")
-    if len(region) > 40 or not REGION_RE.fullmatch(region):
+    # cn-hangzhou-internal would name the VPC endpoint, which a hosted runner cannot reach.
+    if len(region) > 40 or not REGION_RE.fullmatch(region) or region.endswith("-internal"):
         raise Failed("region is not a region ID such as cn-hangzhou or ap-southeast-1. An endpoint "
-                     "(oss-cn-hangzhou.aliyuncs.com), a URL or a name with 'oss-' in front is not taken.")
+                     "(oss-cn-hangzhou.aliyuncs.com), a URL, a name with 'oss-' in front or '-internal' at the "
+                     "end is not taken.")
     return region
 
 
