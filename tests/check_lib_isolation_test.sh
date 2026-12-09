@@ -708,9 +708,9 @@ fi
 # names first on the step's PATH.
 mkdir -p "$work/hostile" "$work/seclib/scripts"
 cp "$root/scripts/lib_path.sh" "$work/seclib/scripts/"
-for s in github_release docker_login unity_test wp_org_deploy ssh_deploy fly_deploy vercel_deploy; do
+for s in github_release docker_login unity_test wp_org_deploy ssh_deploy fly_deploy vercel_deploy netlify_deploy; do
   names="$(python3 "$root/tests/secret_script_tools.py" < "$root/scripts/$s.sh")"
-  for need in github_release:gh docker_login:docker unity_test:docker wp_org_deploy:svn ssh_deploy:ssh ssh_deploy:rsync fly_deploy:mktemp vercel_deploy:mktemp; do
+  for need in github_release:gh docker_login:docker unity_test:docker wp_org_deploy:svn ssh_deploy:ssh ssh_deploy:rsync fly_deploy:mktemp vercel_deploy:mktemp netlify_deploy:mktemp; do
     [[ "${need%%:*}" != "$s" ]] || grep -qx "${need#*:}" <<< "$names" \
       || { echo "FAIL premise: no ${need#*:} found in $s.sh by the tool lister"; fail=1; }
   done

@@ -210,6 +210,34 @@ notes:
     `production: false`, `vercel_build: false`, `node_version`,
     `python_version`, `go_version` and `submodules` inputs in a workflow
     run.
+  netlify-deploy.yml: >-
+    Driven as a dry run on `tests/fixtures/netlify-deploy`: a build command,
+    the project check, `publish_dir` packed without its excludes and its dot
+    names, the artifact handed to the `deploy` job, the manifest check, the
+    unpack and the payload and settings check, with the outputs asserted
+    (7 files, nothing deployed, no url, no deploy_id). The step that reads
+    the secret is skipped there. `tests/netlify_deploy_verdicts.sh` runs
+    that step as written, and `scripts/netlify_deploy.sh`,
+    `scripts/netlify_site_check.py` and `scripts/netlify_api.py`, against
+    `tests/netlify_api_stub.py` on 127.0.0.1: the digests sent, the files
+    uploaded, the token in the Authorization header only, a redirect not
+    followed, a 5xx and a 429 tried again, a failed deploy cancelled, the
+    emptied environment, the empty PATH, the private HOME and the refusals.
+    The stand-in answers as the Netlify API documentation describes the
+    file digest method; its shape was also checked against the requests of
+    netlify-cli 27.23.1. What no test here reaches is Netlify: a real
+    deploy (the token accepted, the upload of file contents, the deploy
+    becoming ready and published), the answers of the real API where they
+    differ from the stand-in's, Netlify applying a `_redirects` and a
+    `_headers` file that arrive as plain files of a digest deploy, a file
+    name with characters that need escaping in the upload path, the real
+    rate limit, a site with locked deploys, TLS to `api.netlify.com` from
+    the system Python of a macOS runner, the `environment` input with a
+    real GitHub Environment, GitHub's masking of the secret in a real run,
+    a `deploy_runner` or `runner` that is macOS or arm64, a payload large
+    enough to leave as parts, and the `production: false`, `node_version`,
+    `python_version`, `go_version` and `submodules` inputs in a workflow
+    run.
   release-rc-pr.yml: >-
     Needs `GH_PAT` because the default token cannot open a pull request that
     triggers further workflows. A 403 used to log a warning while the job

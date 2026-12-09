@@ -1,4 +1,4 @@
-![ci-helpers - shared GitHub Actions workflows for CI/CD. 90 reusable workflows, 28 stack presets, 14 actions.](docs/assets/hero.svg)
+![ci-helpers - shared GitHub Actions workflows for CI/CD. 91 reusable workflows, 28 stack presets, 14 actions.](docs/assets/hero.svg)
 
 [![Latest Release](https://img.shields.io/github/v/release/nikolareljin/ci-helpers?style=flat-square&logo=github&color=2ea44f&label=release)](https://github.com/nikolareljin/ci-helpers/releases/latest)
 [![License](https://img.shields.io/github/license/nikolareljin/ci-helpers?style=flat-square)](LICENSE)
@@ -87,6 +87,7 @@ jobs:
 - `.github/workflows/cloudflare-build.yml`: reusable Cloudflare build + `wrangler deploy --dry-run` validation, declaring no secrets
 - `.github/workflows/fly-deploy.yml`: pack an app directory, then `flyctl deploy --remote-only` to Fly.io with a pinned flyctl (`dry_run`, `image`, `strategy`)
 - `.github/workflows/vercel-deploy.yml`: `vercel build` with no token, then `vercel deploy --prebuilt` to Vercel with a pinned CLI (`dry_run`, `production`, `vercel_build`)
+- `.github/workflows/netlify-deploy.yml`: build with no token, then send `publish_dir` to Netlify through the file digest API, with no Netlify CLI (`dry_run`, `production`)
 - `.github/workflows/php-scan.yml`: reusable PHP scan workflow (unit, framework lint, WP-CLI scan)
 - `.github/workflows/python-scan.yml`: reusable Python scan workflow (lint + unit + Django)
 - `.github/workflows/go-scan.yml`: reusable Go scan workflow (lint + tests + gosec)
