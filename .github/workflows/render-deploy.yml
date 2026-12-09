@@ -1,0 +1,323 @@
+name: render-deploy
+# Deploy a Render service with Render's REST API: an image-backed service
+# to an image named by digest, or a service built from a repository to a
+# given commit.
+#
+# One job:
+#   deploy  `contents: read`. It checks out nothing of the caller's and runs
+#           none of its code: there is no build here. The image is the
+#           caller's, pushed by another job or another workflow, and named
+#           by digest; a commit is built by Render. The job checks the
+#           settings (scripts/render_api.py check), and then one step, the
+#           only one that is handed `render_api_key`, runs
+#           scripts/render_deploy.sh. With `dry_run` that step is skipped:
+#           the settings are checked, no key is needed and Render is not
+#           contacted.
+#
+# The service must exist. No Render CLI is installed and no deploy hook is
+# called: a deploy hook URL is a secret of its own that deploys whatever
+# the service's settings name, and it answers nothing to watch. The job
+# runs scripts/render_api.py, the Python standard library. It reads the
+# service from api.render.com/v1, starts a deploy with `imageUrl` or
+# `commitId`, and reads the deploy until it is live, has failed or
+# `wait_seconds` is over. It talks to api.render.com only, checks its
+# certificate and follows no redirect. Starting a deploy is not
+# idempotent: it is sent once, and an answer that is not clear stops the
+# job rather than send it again.
+#
+# `image` is <registry host>/<path>@sha256:<digest>. A tag is refused: it
+# can be moved to another image after the one that was reviewed. Render
+# deploys the image through the registry credential the service already
+# has. `commit` is a full 40-digit SHA of the service's repository.
+#
+# Pass `render_api_key` by name, never with `secrets: inherit`. A Render API
+# key reaches every service of every workspace its user belongs to; keep it
+# in a GitHub Environment and name that Environment in `environment`, so
+# its protection rules (branches, required reviewers) stand in front of
+# the job.
+on:
+  workflow_call:
+    inputs:
+      # It needs /usr/bin/python3 3.8 or later, on Linux or macOS.
+      runner:
+        type: string
+        default: ubuntu-latest
+      # The ID of the Render service, srv-... It is not a secret; a caller
+      # keeps it in `vars`.
+      service_id:
+        type: string
+        required: true
+      # For a service that runs an image: the image, named by digest,
+      # <registry host>/<path>@sha256:<digest>. A tag is refused. Give
+      # exactly one of image and commit.
+      image:
+        type: string
+        default: ""
+      # For a service built from a repository: the full commit SHA to
+      # build and deploy.
+      commit:
+        type: string
+        default: ""
+      # true: Render clears the build cache first. A commit deploy only.
+      clear_cache:
+        type: boolean
+        default: false
+      # How long the deploy is watched, from 30 to 3600. After that the job
+      # fails and Render goes on.
+      wait_seconds:
+        type: number
+        default: 900
+      # true: check the settings; the step with the key is skipped and
+      # nothing is contacted.
+      dry_run:
+        type: boolean
+        default: false
+      # A GitHub Environment for the job: its protection rules apply. Not
+      # used by a dry run. Empty: none.
+      environment:
+        type: string
+        default: ""
+      # Empty keys the group on service_id.
+      concurrency_key:
+        type: string
+        default: ""
+      # Of the job. Give it more than wait_seconds.
+      timeout_minutes:
+        type: number
+        default: 30
+    secrets:
+      render_api_key:
+        description: >
+          A Render API key (Account Settings, API Keys) of a user in the
+          workspace that owns the service. Needed only by a run that
+          deploys. Not marked required so a dry run needs none and a
+          missing value fails with a message, not a parse error.
+        required: false
+    outputs:
+      deployed:
+        description: "`true` when this run started a deploy and Render reported it live, else `false`."
+        value: ${{ jobs.deploy.outputs.deployed || 'false' }}
+      target:
+        description: The ID of the service.
+        value: ${{ jobs.deploy.outputs.target }}
+      deploy_id:
+        description: The ID of the deploy this run started, dep-... Empty when none was started.
+        value: ${{ jobs.deploy.outputs.deploy_id }}
+      status:
+        description: The last status of that deploy Render reported, such as `live` or `build_failed`. Empty when none was read.
+        value: ${{ jobs.deploy.outputs.status }}
+      url:
+        description: The onrender.com URL of the service. Empty when nothing was deployed.
+        value: ${{ jobs.deploy.outputs.url }}
+
+# One deploy per service at a time, never cancelled: a second run waits for
+# the first. A dry run keys on the ref and gives way to a newer one.
+concurrency:
+  group: >-
+    ci-helpers-render-deploy-${{ inputs.concurrency_key || inputs.service_id }}-${{
+    inputs.dry_run && github.ref || 'deploy' }}
+  cancel-in-progress: ${{ inputs.dry_run }}
+
+# Node 24 for JavaScript actions: Node 20 is deprecated.
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  # No checkout of the caller's repository and no code of the caller's.
+  # dry_run is tested here, by GitHub, on the one step that is handed the
+  # API key.
+  deploy:
+    permissions:
+      contents: read
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    environment: ${{ !inputs.dry_run && inputs.environment || '' }}
+    outputs:
+      deployed: ${{ steps.deploy.outputs.deployed }}
+      target: ${{ steps.plan.outputs.target }}
+      deploy_id: ${{ steps.deploy.outputs.deploy_id }}
+      status: ${{ steps.deploy.outputs.status }}
+      url: ${{ steps.deploy.outputs.url }}
+    steps:
+      # The library's scripts, at this workflow's commit, before anything
+      # else is in the workspace.
+      - name: Check out ci-helpers scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-helpers-scripts
+          sparse-checkout: |
+            scripts
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Isolate ci-helpers scripts
+        id: ci_lib
+        shell: sh
+        env:
+          WF_SHA: ${{ job.workflow_sha }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 WF_SHA="$WF_SHA" RUNNER_TEMP="$RUNNER_TEMP" GITHUB_OUTPUT="$GITHUB_OUTPUT" /bin/bash --noprofile --norc .ci-helpers-scripts/scripts/lib_isolate.sh
+
+      # No key here: the step starts from an emptied environment. What the
+      # deploy refuses in a setting fails here, in a dry run too.
+      - name: Check the settings
+        id: plan
+        shell: sh
+        env:
+          LIB: ${{ steps.ci_lib.outputs.lib }}
+          LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
+          DEPLOY_SERVICE_ID: ${{ inputs.service_id }}
+          DEPLOY_IMAGE: ${{ inputs.image }}
+          DEPLOY_COMMIT: ${{ inputs.commit }}
+          DEPLOY_CLEAR_CACHE: ${{ inputs.clear_cache }}
+          DEPLOY_WAIT_SECONDS: ${{ inputs.wait_seconds }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 STEP_PATH="$PATH" LIB="$LIB" LIB_HASH="$LIB_HASH" DEPLOY_SERVICE_ID="$DEPLOY_SERVICE_ID" DEPLOY_IMAGE="$DEPLOY_IMAGE" DEPLOY_COMMIT="$DEPLOY_COMMIT" DEPLOY_CLEAR_CACHE="$DEPLOY_CLEAR_CACHE" DEPLOY_WAIT_SECONDS="$DEPLOY_WAIT_SECONDS" GITHUB_OUTPUT="$GITHUB_OUTPUT" GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_TOOL_CACHE="$RUNNER_TOOL_CACHE" CI="$CI" \
+            /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
+          [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
+          [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
+          run_lib="$(/usr/bin/mktemp -d "$LIB.run.XXXXXX")"
+          trap '/bin/chmod -R u+w "$run_lib"; /bin/rm -rf -- "$run_lib"' EXIT
+          /bin/cp -RP "$LIB/." "$run_lib/"
+          [[ -z "$(cd "$run_lib" && /usr/bin/find . ! -type f ! -type d -print)" ]] || { echo "::error::the library copy holds something other than files and directories."; exit 1; }
+          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
+          now="$(cd "$run_lib" && export LC_ALL=C && { /usr/bin/find . -type d -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 /usr/bin/printf 'd %s\n'; /usr/bin/find . -type f -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 "${h[@]}"; } | "${h[@]}" | /usr/bin/cut -d' ' -f1)"
+          [[ "$now" == "$LIB_HASH" ]] || { echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }
+          . "$run_lib/scripts/lib_path.sh" secret
+          /bin/bash "$run_lib/scripts/render_deploy.sh" plan
+          CI_HELPERS_RUN
+          )"
+
+      # The one step that is handed render_api_key. The script hands it to
+      # one process, scripts/render_api.py: the key is never an argument and
+      # never printed, and that process runs with a private HOME the script
+      # removes on exit.
+      - name: Deploy to Render
+        id: deploy
+        if: ${{ !inputs.dry_run }}
+        shell: sh
+        env:
+          LIB: ${{ steps.ci_lib.outputs.lib }}
+          LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
+          DEPLOY_SERVICE_ID: ${{ inputs.service_id }}
+          DEPLOY_IMAGE: ${{ inputs.image }}
+          DEPLOY_COMMIT: ${{ inputs.commit }}
+          DEPLOY_CLEAR_CACHE: ${{ inputs.clear_cache }}
+          DEPLOY_WAIT_SECONDS: ${{ inputs.wait_seconds }}
+          RENDER_API_KEY: ${{ secrets.render_api_key }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 -u LD_PRELOAD -u LD_LIBRARY_PATH -u LD_AUDIT -u DYLD_INSERT_LIBRARIES -u DYLD_LIBRARY_PATH /bin/bash --noprofile --norc -c 'set +xv -f +o posix; export STEP_PATH="$PATH"; keep=($1); shift; u=(); ok=0; seen=0; bad=0; m="CI_HELPERS_ENV_END.$$.$RANDOM.$RANDOM.$RANDOM"; while IFS= read -r -d "" e; do if [[ "$ok" == 1 ]]; then bad=1; elif [[ "$e" == "$m" ]]; then ok=1; elif [[ "$e" != *=* || "$e" == =* ]]; then bad=1; else n="${e%%=*}"; [[ "$n" != PATH ]] || seen=1; k=0; for a in "${keep[@]}"; do [[ "$n" != "$a" ]] || k=1; done; [[ "$k" == 1 ]] || u+=(-u "$n"); fi; done < <(/usr/bin/env -0 && printf "%s\0" "$m"); [[ "$ok" == 1 && "$seen" == 1 && "$bad" == 0 ]] || { echo "::error::could not list the environment, or it holds an entry env -u cannot remove; nothing runs."; exit 1; }; exec /usr/bin/env "${u[@]}" PATH=/usr/bin:/bin LANG=C.UTF-8 "$@"' ci-helpers-env 'HOME STEP_PATH LIB LIB_HASH DEPLOY_SERVICE_ID DEPLOY_IMAGE DEPLOY_COMMIT DEPLOY_CLEAR_CACHE DEPLOY_WAIT_SECONDS RENDER_API_KEY GITHUB_OUTPUT GITHUB_STEP_SUMMARY GITHUB_ACTIONS RUNNER_TEMP CI' \
+            /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
+          [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
+          [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
+          run_lib="$(/usr/bin/mktemp -d "$LIB.run.XXXXXX")"
+          trap '/bin/chmod -R u+w "$run_lib"; /bin/rm -rf -- "$run_lib"' EXIT
+          /bin/cp -RP "$LIB/." "$run_lib/"
+          [[ -z "$(cd "$run_lib" && /usr/bin/find . ! -type f ! -type d -print)" ]] || { echo "::error::the library copy holds something other than files and directories."; exit 1; }
+          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
+          now="$(cd "$run_lib" && export LC_ALL=C && { /usr/bin/find . -type d -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 /usr/bin/printf 'd %s\n'; /usr/bin/find . -type f -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 "${h[@]}"; } | "${h[@]}" | /usr/bin/cut -d' ' -f1)"
+          [[ "$now" == "$LIB_HASH" ]] || { echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }
+          . "$run_lib/scripts/lib_path.sh" secret
+          /bin/bash "$run_lib/scripts/render_deploy.sh" deploy
+          CI_HELPERS_RUN
+          )"
+
+      # The copies are read-only; a self-hosted runner clears its _temp
+      # between jobs and needs them writable again.
+      - name: Release ci-helpers library copy
+        if: ${{ always() }}
+        shell: sh
+        env:
+          LIB_0: ${{ steps.ci_lib.outputs.lib }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          for d in "$LIB_0" "$LIB_1"; do
+            if [ -n "$d" ] && [ -d "$d" ]; then /bin/chmod -R u+w "$d"; /bin/rm -rf -- "$d"; fi
+          done
