@@ -1384,6 +1384,292 @@ jobs:
 A pull request can call the same job with `dry_run: true`: it checks the
 settings and sends nothing. The calling job still grants `id-token: write`.
 
+## azure-deploy.yml
+
+Workflow: `.github/workflows/azure-deploy.yml`
+
+Purpose: Deploy a directory of built files to the
+[static website](https://learn.microsoft.com/azure/storage/blobs/storage-blob-static-website)
+of an Azure Storage account, which is served from its `$web` container. The
+runner builds the site with no credentials, and the deploy signs in to
+Microsoft Entra with the job's GitHub OIDC token. There is no client secret
+and no storage key.
+
+The storage account, its static website and the federated credential must
+exist.
+
+Azure Storage is the target, not Azure Static Web Apps. Static Web Apps
+takes content through `StaticSitesClient`, a closed-source binary: its
+action runs it from a container image with a floating tag, its CLI
+downloads it when it runs, and both authenticate a deploy with a
+deployment token, which is a stored secret. The binary cannot be reviewed,
+and a GitHub OIDC token alone does not deploy to it. The
+Blob service has a documented REST API and takes an Entra access token.
+
+Two jobs:
+
+| Job | Holds | Does |
+|---|---|---|
+| `build` | `contents: read`, no credentials | Checks out the caller, sets up the named toolchains, runs `build_command`, packs `publish_dir` without `payload_excludes` as one tarball with a sha256 manifest |
+| `deploy` | `contents: read` and `id-token: write`; one step passes the OIDC request token on | Checks out nothing of the caller's. Checks the tarball against the manifest, unpacks it with `scripts/safe_untar.py`, checks the settings and the payload, then runs `scripts/azure_deploy.sh` |
+
+Inputs:
+
+- `runner` (string, default `ubuntu-latest`) - the `build` job. It needs `rsync`, `tar` and `python3`; a missing one fails with its name
+- `deploy_runner` (string, default `ubuntu-latest`) - the `deploy` job, which holds `id-token: write`. Linux or macOS with a `/usr/bin/python3` that is 3.8 or later
+- `working_directory` (string, default `"."`) - the project directory: `build_command` runs here
+- `publish_dir` (string, required) - the directory that is deployed, relative to `working_directory`: the built site (`dist`, `build`, `public`, `_site`)
+- `fetch_depth` (number, default `1`), `submodules` (string, default `"false"`)
+- `node_version`, `python_version`, `go_version` (string, default `""`) - toolchains for the build; empty sets none up. `go_version: go.mod` reads `<working_directory>/go.mod`
+- `build_command` (string, default `""`) - runs in `working_directory` and leaves the site in `publish_dir`. Empty deploys `publish_dir` as it is in the checkout
+- `tenant_id` (string, required) - the ID of the Microsoft Entra tenant, a GUID. A domain name, `common` and `organizations` are not taken
+- `client_id` (string, required) - the application (client) ID of the app registration or user-assigned managed identity the `deploy` job signs in as, a GUID. It carries the federated credential
+- `storage_account` (string, required) - the name of the storage account: 3 to 24 lowercase letters and digits. A URL, a host name or a resource ID is not taken. The files go to its `$web` container
+- `prefix` (string, default `""`) - a name prefix: a file goes to `<prefix>/<path>`. Empty is the top of the container
+- `sync_delete` (boolean, default `false`) - `true` deletes the blobs under `prefix` that are not files of the payload, after every upload succeeded
+- `sync_delete_whole_container` (boolean, default `false`) - `sync_delete` with an empty `prefix` is refused unless this is `true`
+- `max_deletes` (number, default `1000`) - the most blobs one run deletes, from 0 to 1000000. A run that would delete more fails before any delete
+- `payload_excludes` (string, default `""`) - comma-separated rsync exclude patterns, relative to `publish_dir`; a match is not packed
+- `dry_run` (boolean, default `false`) - build, pack and check; the step that asks for the OIDC token is skipped and neither GitHub's OIDC provider nor Azure is contacted
+- `environment` (string, default `""`) - a GitHub Environment for the `deploy` job; not used by a dry run
+- `concurrency_key` (string, default `""`) - deploys to one `storage_account` run one at a time, whatever the `prefix`, and are never cancelled; a key replaces the account in the group name
+- `timeout_minutes` (number, default `30`) - applied to each job
+
+The workflow takes no secret. The job that calls it grants the permission
+the `deploy` job declares, in a dry run too:
+
+```yaml
+permissions:
+  contents: read
+  id-token: write
+```
+
+Outputs: `deployed` (`true` when this run uploaded every file and deleted
+what `sync_delete` names), `files` (the number of files in the payload),
+`uploaded` (the number of files this run uploaded), `deleted` (the number
+of blobs this run deleted). `uploaded` and `deleted` count the writes Azure
+answered, in a run that fails too.
+
+`tenant_id`, `client_id` and `storage_account` are identifiers, not
+credentials. Keep them in repository or Environment variables (`vars`).
+There is no subscription ID: no request of this deploy names a
+subscription.
+
+### No Azure CLI and no sign-in action
+
+The Azure CLI, AzCopy and a standard-library client were weighed against
+each other for what the step with credentials has to trust:
+
+| | Azure CLI or AzCopy | `scripts/azure_blob.py` |
+|---|---|---|
+| Size | The CLI is a Python distribution of several hundred MB with every Azure service; AzCopy is a binary per platform | One file, the Python standard library |
+| Pin | A version and a sha256 per platform, refreshed for each release | The file is part of the library copy the step checks by hash |
+| Reads on the runner | `~/.azure`, a token cache, every `AZURE_*` and `AZCOPY_*` variable, proxy variables | The files of the payload |
+| Credentials | A sign-in that is kept in a file for the steps that follow | An access token in the memory of one process |
+| Endpoints | Any, from the environment or the configuration | Two hosts: one fixed, one made of the storage account name |
+| API surface | Every Azure service | Five calls |
+
+The CLI preinstalled on GitHub's runners is not pinned at all: it is the
+version of the runner image. A sign-in action is a third-party action that
+runs that CLI.
+
+The `deploy` job runs `scripts/azure_blob.py`, which makes these requests
+and no other:
+
+1. `GET` on the address the runner gives the job, with `audience=api://AzureADTokenExchange`: the job's OIDC token.
+2. `POST https://login.microsoftonline.com/<tenant_id>/oauth2/v2.0/token` with `grant_type=client_credentials`, `client_id`, the scope `https://storage.azure.com/.default` and the OIDC token as `client_assertion`: an access token for Azure Storage. No client secret is sent.
+3. `PUT https://<storage_account>.blob.core.windows.net/$web/<name>` for each file ([Put Blob](https://learn.microsoft.com/rest/api/storageservices/put-blob)), as one block blob. Pages (`.html`) go last, so a page that is live names files that are there.
+4. With `sync_delete`: `GET .../$web?restype=container&comp=list&prefix=<prefix>/` until the listing ends, then `DELETE .../$web/<name>` for each blob that is not a file of the payload.
+
+The process reads the files of the payload and nothing else on the runner,
+starts no other program, checks TLS certificates and follows no redirect.
+No variable or answer changes a host, and the one part of a host an input
+gives is `storage_account`, which is 3 to 24 lowercase letters and digits:
+the request token goes to the runner's address only, the OIDC token to
+`login.microsoftonline.com` only, and the access token to the account's
+Blob service only.
+
+A request that gets no answer, a 429 or a 5xx is tried four times; Azure
+Storage answers `503 ServerBusy` when it throttles. An upload and a delete
+are tried again too: a `Put Blob` and a `Delete Blob` name their blob, so
+the second try leaves what the first would, and a delete that finds the
+blob gone after a try with no answer counts as that delete. When the fourth
+try of an upload or a delete gets no clear answer either (no answer, a 5xx,
+a redirect, or a 2xx that is not the answer of that request), the job fails
+and says the blob may hold the new file or may be gone. `uploaded` and
+`deleted` count the writes Azure answered, in a job that fails too.
+
+The access token lives as long as Entra says, usually an hour, and is not
+renewed: a deploy that is still uploading a minute before its end fails
+with a message that says so, before any delete. Files are uploaded one at
+a time, each as one `Put Blob` of at most 5000 MiB.
+
+### Signing in
+
+The `deploy` job holds `id-token: write`. The runner then offers every step
+of that job an address and a request token
+(`ACTIONS_ID_TOKEN_REQUEST_URL`, `ACTIONS_ID_TOKEN_REQUEST_TOKEN`). The
+library steps before the deploy step start from an emptied environment, so
+neither reaches them; the deploy step is the one step that passes them on,
+to one process. The two actions in the job are GitHub's own
+(`actions/checkout` of this library and `actions/download-artifact`),
+pinned by commit. That process starts from an emptied environment with a
+`PATH` that holds no program and a private `HOME` that is removed when the
+step ends. The request token is never a command-line argument, and the
+OIDC token and the access token never leave the process: they are not
+written to a file, an output or the log.
+
+Microsoft Entra decides who signs in. Give the app registration, or the
+user-assigned managed identity, a
+[federated credential](https://learn.microsoft.com/entra/workload-id/workload-identity-federation-create-trust)
+that names the repository and, better, the Environment:
+
+| Field | Value |
+|---|---|
+| Issuer | `https://token.actions.githubusercontent.com` |
+| Subject | `repo:octo-org/octo-site:environment:production` |
+| Audience | `api://AzureADTokenExchange` |
+
+The subject is compared whole. With `environment: production` the token's
+`sub` is `repo:<owner>/<repo>:environment:production`, and that
+Environment's protection rules (branches, required reviewers) stand in
+front of the job. Without an Environment it names the branch:
+`repo:<owner>/<repo>:ref:refs/heads/main`.
+
+The identity needs one role assignment, and no client secret:
+
+| Role | Scope | Needed |
+|---|---|---|
+| Storage Blob Data Contributor | The `$web` container, or the storage account | Always: it writes, lists and deletes blobs |
+
+A new role assignment takes a few minutes to apply. The static website is
+enabled on the account once, by its owner; this workflow does not enable
+it and holds no permission that could.
+
+### What is deployed
+
+The files of `publish_dir`, each as one block blob in `$web`. A symlink is
+deployed as the file or directory it points at. The content type comes
+from the last extension of the name, from a table in
+`scripts/azure_blob.py` (`.html`, `.css`, `.js`, `.mjs`, `.json`, `.map`,
+`.webmanifest`, `.xml`, `.txt`, `.svg`, `.png`, `.jpg`, `.gif`, `.webp`,
+`.avif`, `.ico`, `.woff`, `.woff2`, `.ttf`, `.pdf`, `.wasm`, `.mp4`,
+`.webm`, `.mp3` and others); any other name is `application/octet-stream`.
+No charset is added and no `Cache-Control` is set. A blob that is replaced
+loses the metadata it had.
+
+Never packed: a name that starts with a dot, at any depth, except
+`.well-known` (so `.git`, `.env` and `.azure` are not published), and
+`__MACOSX`.
+
+### sync_delete
+
+Without `sync_delete` the deploy adds and replaces blobs and deletes none.
+With it, the blobs under `<prefix>/` that are not files of the payload are
+deleted. Keep the `$web` container, or a prefix, for the site alone.
+
+With an empty `prefix` that is every other blob of the container. The
+check step refuses it, in a dry run too, unless
+`sync_delete_whole_container: true` says the container holds this site and
+nothing else.
+
+`max_deletes` bounds one run. A `publish_dir` that points at the wrong
+directory, or a build that wrote half a site, would otherwise delete
+everything the new payload lacks. When the listing holds more blobs to
+delete than `max_deletes`, the job fails with their number and the first
+name, and deletes none; the uploaded files stay. Raise `max_deletes` for a
+run that is meant to remove that many.
+
+| Guard | Effect |
+|---|---|
+| An empty payload is refused in `build`, in the check step and by the process that deploys, before any request | It cannot empty the container |
+| An empty `prefix` needs `sync_delete_whole_container`, checked before the step with the OIDC token | A container shared with other data is not emptied by a missing `prefix` |
+| More blobs to delete than `max_deletes` (default 1000) deletes none | A wrong or half-built `publish_dir` does not remove a site |
+| Deletes start after every upload succeeded | A failed deploy leaves the old files |
+| A listing that has no `NextMarker`, repeats a page or names a blob outside the prefix fails the job | Nothing is deleted from a listing that is not whole |
+| A listing that lacks a file this run uploaded fails the job | Nothing is deleted when the names of the listing do not compare with the names of the payload |
+| An entry the listing calls a directory, or whose name is a directory of the payload, is left | On an account with a hierarchical namespace a directory is not deleted with what is in it |
+| The listing asks for `<prefix>/` with the slash | With `prefix: site/v1`, `site/v10/index.html` and `site/v1.txt` are not listed |
+
+Snapshots are not deleted: a blob that has one fails the job with Azure's
+message. With soft delete or versioning on the account, a deleted blob is
+kept as the account's policy says.
+
+### What the deploy refuses
+
+| Refused | Why |
+|---|---|
+| A `storage_account` that is not 3 to 24 lowercase letters and digits: a URL, a host name, a `.`, a `/`, a resource ID | It is part of a host name |
+| A `tenant_id` or `client_id` that is not a GUID | One is in the path of the token address, the other is sent to Entra |
+| A `prefix` that starts with `/`, holds an empty, `.` or `..` part, a part that ends with a dot, or a character other than letters, digits, `.`, `_`, `-` and `/` | It is the start of every blob name |
+| A symlink that is absolute, holds `..`, points at something that is not packed or points at a directory it is in; a device, a fifo, a socket; a file name with a control character or a backslash, or that is not UTF-8 | Leave it out with `payload_excludes` |
+| A file or directory name that ends with a dot | Azure Storage does not keep such a name as it is |
+| A file over 5000 MiB; a blob name over 1024 characters; a file or directory name over 254 characters | The limits of one upload and of a blob name |
+| An empty `publish_dir` | Nothing is deployed from it |
+| A symlink or a dot name in the payload the `deploy` job unpacks | The pack step leaves none, so the tarball was not made by it |
+| A payload over 8 GiB or 500000 entries | The limits of `scripts/safe_untar.py` |
+| A redirect from any service | It is not followed |
+| A token answer that is not a bearer token, or does not say it lives 2 minutes to 24 hours | The process could not tell when to stop using it |
+
+A refused payload fails the `build` job where it was made, and the `deploy`
+job in a dry run too, in the step before the one that asks for the OIDC
+token.
+
+An account with a DNS zone endpoint
+(`<account>.z<nn>.blob.storage.azure.net`) and the sovereign clouds are not
+reached: the Blob host is `<storage_account>.blob.core.windows.net`.
+
+Example (build and deploy on a push to `main`):
+
+```yaml
+name: Deploy
+on:
+  push:
+    branches: [ main ]
+
+jobs:
+  deploy:
+    permissions:
+      contents: read
+      id-token: write
+    uses: nikolareljin/ci-helpers/.github/workflows/azure-deploy.yml@production
+    with:
+      node_version: "22"
+      build_command: npm ci && npm run build
+      publish_dir: dist
+      tenant_id: ${{ vars.AZURE_TENANT_ID }}
+      client_id: ${{ vars.AZURE_CLIENT_ID }}
+      storage_account: ${{ vars.SITE_STORAGE_ACCOUNT }}
+      sync_delete: true
+      sync_delete_whole_container: true
+      max_deletes: 200
+      environment: production
+```
+
+Example (a site under a prefix, with no deletes):
+
+```yaml
+jobs:
+  docs:
+    permissions:
+      contents: read
+      id-token: write
+    uses: nikolareljin/ci-helpers/.github/workflows/azure-deploy.yml@production
+    with:
+      working_directory: apps/docs
+      python_version: "3.12"
+      build_command: pip install -r requirements.txt && mkdocs build
+      publish_dir: site
+      tenant_id: ${{ vars.AZURE_TENANT_ID }}
+      client_id: ${{ vars.AZURE_CLIENT_ID }}
+      storage_account: ${{ vars.DOCS_STORAGE_ACCOUNT }}
+      prefix: docs/latest
+```
+
+A pull request can call the same job with `dry_run: true`: it builds, packs
+and checks, and sends nothing. The calling job still grants
+`id-token: write`.
+
 ## Release Build Overview
 
 Workflow: `.github/workflows/release-build.yml`
