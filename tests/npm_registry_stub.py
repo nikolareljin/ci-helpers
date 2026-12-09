@@ -18,7 +18,9 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote
 
-port_file, log_file = sys.argv[1], sys.argv[2]
+# Both files are opened once, here: the handlers write to the open log.
+port_out = open(sys.argv[1], "w")
+log_out = open(sys.argv[2], "a", buffering=1)
 token = sys.argv[3] if len(sys.argv) > 3 else ""
 private = len(sys.argv) > 4 and sys.argv[4] == "private"
 packages: dict = {}
@@ -39,8 +41,7 @@ class Handler(BaseHTTPRequestHandler):
     def _log(self):
         auth = self.headers.get("Authorization", "")
         mark = "token" if token and auth == f"Bearer {token}" else ("other-auth" if auth else "no-auth")
-        with open(log_file, "a") as f:
-            f.write(f"{self.command} {self.path} {mark}\n")
+        log_out.write(f"{self.command} {self.path} {mark}\n")
         return mark
 
     def _name(self):
@@ -72,7 +73,6 @@ class Handler(BaseHTTPRequestHandler):
             data = base64.b64decode(att["data"])
             manifest["dist"] = {
                 "tarball": f"http://127.0.0.1:{self.server.server_port}/{name}/-/{version}.tgz",
-                "shasum": hashlib.sha1(data).hexdigest(),
                 "integrity": "sha512-" + base64.b64encode(hashlib.sha512(data).digest()).decode(),
             }
             doc["versions"][version] = manifest
@@ -81,6 +81,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-with open(port_file, "w") as f:
-    f.write(str(server.server_port))
+port_out.write(str(server.server_port))
+port_out.close()
 server.serve_forever()

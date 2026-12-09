@@ -305,7 +305,7 @@ if (a[0] === "--version") { console.log(process.env.FAKE_NPM_VERSION || "11.6.0"
 fs.appendFileSync(process.env.CALLS, JSON.stringify({argv: a, env: process.env,
   npmrc: fs.readFileSync(process.env.NPM_CONFIG_USERCONFIG, "utf8")}) + "\n");
 // After a publish, the registry serves the tarball's integrity.
-if (a[0] === "view" && a.includes("dist.integrity") && fs.existsSync(process.env.CALLS + ".tgz")) {
+if (a[0] === "view" && a.includes("dist.integrity") && fs.statSync(process.env.CALLS + ".tgz").size > 0) {
   const data = fs.readFileSync(fs.readFileSync(process.env.CALLS + ".tgz", "utf8"));
   if (process.env.FAKE_INTEGRITY) { console.log(process.env.FAKE_INTEGRITY); process.exit(0); }
   console.log("sha512-" + require("crypto").createHash("sha512").update(data).digest("base64"));
@@ -318,7 +318,7 @@ EOF
 oidc=(ACTIONS_ID_TOKEN_REQUEST_URL=https://oidc.example.test/token ACTIONS_ID_TOKEN_REQUEST_TOKEN=oidc-request-token)
 fake_run() {  # fake_run <case> [NAME=value ...]
   local c="$1"; shift
-  : > "$work/$c.calls"; rm -f "$work/$c.calls.tgz"
+  : > "$work/$c.calls"; : > "$work/$c.calls.tgz"
   run "$c" publish "${good[@]}" NODE_BIN="$fake/bin/node" CALLS="$work/$c.calls" "$@"
 }
 fake_run f1 NPM_TOKEN="$token" DIST_TAG=next ACCESS=public PROVENANCE=true REGISTRY_URL=https://registry.npmjs.org/
