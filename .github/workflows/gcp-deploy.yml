@@ -107,12 +107,13 @@ on:
       concurrency_key:
         type: string
         default: ""
+      # Of the job. Give it more than wait_seconds.
       timeout_minutes:
         type: number
         default: 30
     outputs:
       deployed:
-        description: "`true` when this run wrote the image to the service and Cloud Run reported the new revision ready, else `false`."
+        description: "`true` when this run wrote the image to the service and Cloud Run reported its newest revision ready, else `false`."
         value: ${{ jobs.deploy.outputs.deployed || 'false' }}
       target:
         description: The resource name of the service, `projects/<project>/locations/<region>/services/<service>`.

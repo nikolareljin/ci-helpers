@@ -47,6 +47,7 @@ it changes:
     op_error       the message an operation ends with, in place of a rollout
     not_ready      true: a change makes a revision that never gets ready
     race           true: the service gets another etag after it is read
+    gone           true: the service is deleted after it is read
     fail           {kind: [status, times]}: answer that status for the first
                    `times` requests of that kind since CONF_FILE last changed
     redirect       {kind: url}: answer 307 there
@@ -286,6 +287,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         text = json.dumps(service)
         if conf.get("race"):
             service["etag"] = '"stand-in-raced"'
+        if conf.get("gone"):
+            del STATE["services"][got[2]]
         return self.send(200, text)
 
     def on_patch(self, conf, path, query, value):

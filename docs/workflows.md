@@ -1156,7 +1156,7 @@ permissions:
 ```
 
 Outputs: `deployed` (`true` when this run wrote the image to the service
-and Cloud Run reported the new revision ready), `target` (the resource name
+and Cloud Run reported its newest revision ready), `target` (the resource name
 of the service, `projects/<project>/locations/<region>/services/<service>`),
 `url` (the URL of the service), `revision` (the name of the revision that
 is ready after this run). `url` and `revision` are empty when nothing was
@@ -1238,6 +1238,7 @@ not read or write.
 | The operation ends with an error, or the newest revision is not ready | The job fails with Cloud Run's message. The service keeps serving the revision it served before |
 | The rollout takes longer than `wait_seconds` | The job fails and says so. Cloud Run goes on with the change |
 | There is no such service and `create` is `false` | The job fails before any write |
+| The service already runs the image | The write is sent all the same. Cloud Run makes no new revision, and the job reports the one that is ready |
 
 With `create: true` a missing service is created with the image in one
 container (named `container` when that is set) and nothing else. Cloud

@@ -598,6 +598,9 @@ def deploy(args):
         else:
             index, what = container_of(service, cfg), "changing the service"
             status, started = run.call(what, "PATCH", target, body=changed(service, cfg))
+        if status == 404 and service is not None:
+            raise Failed(f"{what}: Cloud Run answered 404. The service was there a moment ago: something "
+                         "deleted it. Nothing was written.")
         if status == 404:
             raise Failed(f"{what}: Cloud Run answered 404. The project '{cfg['project']}' or the region "
                          f"'{cfg['region']}' is not one {cfg['account']} reaches.")

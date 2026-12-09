@@ -279,7 +279,6 @@ import copy, json, sys
 sys.path.insert(0, sys.argv[1])
 import gcp_run as g
 digest = sys.argv[2]
-AT = chr(64)  # so no line of this file reads as an email address
 errs = []
 good = [f"us-central1-docker.pkg.dev/fixture-project/apps/web@sha256:{digest}",
         f"europe-docker.pkg.dev/fixture-project/apps/team/web_api.v2@sha256:{digest}",
@@ -320,14 +319,14 @@ for msg, images in refused.items():
 # A service is sent back as it was read, but for one image, the fields
 # Cloud Run sets and a fixed revision name.
 cfg = g.settings({"provider": "projects/123456789012/locations/global/workloadIdentityPools/github/providers/ci-helpers",
-                  "account": "deployer" + AT + "fixture-project.iam.gserviceaccount.com", "project": "fixture-project",
+                  "account": "noreply-deployer@fixture-project.iam.gserviceaccount.com", "project": "fixture-project",
                   "region": "us-central1", "service": "web", "image": good[0], "container": "", "audience": "",
                   "create": "false", "wait": "30"})
 if cfg["audience"] != "https://iam.googleapis.com/" + cfg["provider"]:
     errs.append(f"the default audience is {cfg['audience']}")
 service = {"name": "projects/1234/locations/us-central1/services/web", "etag": '"e1"', "labels": {"team": "x"},
            "ingress": "INGRESS_TRAFFIC_ALL", "traffic": [{"type": g.LATEST, "percent": 100}],
-           "template": {"revision": "web-fixed", "serviceAccount": "run" + AT + "fixture-project.iam.gserviceaccount.com",
+           "template": {"revision": "web-fixed", "serviceAccount": "noreply-runtime@fixture-project.iam.gserviceaccount.com",
                         "scaling": {"maxInstanceCount": 3},
                         "containers": [{"image": "old", "env": [{"name": "A", "value": "1"}], "ports": [{"containerPort": 8080}]}]},
            "futureField": {"kept": True}}
@@ -417,12 +416,12 @@ else echo "ok   gcp_run.py: an image is taken by digest from Artifact Registry o
 
 # ------------------------------------------------------------------ the tools
 rt="$work/rt"; mkdir -p "$rt" "$work/home"
-# A service account is named like an email address. The sign is made here
-# so no line of this file reads as one.
-at="$(printf '\100')"
 real_path="$PATH"
 provider="projects/123456789012/locations/global/workloadIdentityPools/github/providers/ci-helpers"
-account="deployer${at}fixture-project.iam.gserviceaccount.com"
+# No such project and no such accounts. The names start with noreply: a
+# service account is named like an email address, and none of these is a
+# mailbox.
+account="noreply-deployer@fixture-project.iam.gserviceaccount.com"
 project=fixture-project
 region=us-central1
 image="us-central1-docker.pkg.dev/fixture-project/apps/web@sha256:$digest"
@@ -452,7 +451,7 @@ latest='{"type": "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST", "percent": 100}'
 # web_json <traffic entry> [<a field and a comma>]
 web_json() {
   printf '{%s"labels": {"team": "x"}, "ingress": "INGRESS_TRAFFIC_INTERNAL_ONLY", "traffic": [%s], ' "${2:-}" "$1"
-  printf '"template": {"revision": "web-fixed", "serviceAccount": "run%sfixture-project.iam.gserviceaccount.com", ' "$at"
+  printf '"template": {"revision": "web-fixed", "serviceAccount": "noreply-runtime@fixture-project.iam.gserviceaccount.com", '
   printf '"scaling": {"maxInstanceCount": 3}, "containers": [{"image": "%s", "env": [{"name": "MODE", "value": "live"}], ' "$old_image"
   printf '"ports": [{"containerPort": 8080}]}]}}'
 }
@@ -664,10 +663,9 @@ each_refused DEPLOY_WORKLOAD_IDENTITY_PROVIDER "workload_identity_provider is no
   "${provider/github/git hub}" "${provider/github/../x}" "$provider?x=1" "--help"
 plan p3 DEPLOY_SERVICE_ACCOUNT=; refused p3 "no service_account" "service_account is empty"
 each_refused DEPLOY_SERVICE_ACCOUNT "service_account is not the email of a service account" "deployer" "deployer@example.com" \
-  "deployer${at}fixture-project.iam.gserviceaccount.com.evil.example" "123456789012-compute${at}developer.gserviceaccount.com" \
-  "Deployer${at}fixture-project.iam.gserviceaccount.com" "deployer${at}fixture-project.iam.gserviceaccount.com:generateIdToken" \
-  "deployer${at}fixture-project.iam.gserviceaccount.com/x" "../deployer${at}fixture-project.iam.gserviceaccount.com" \
-  "$account"$'\n'"$account" "de ployer${at}fixture-project.iam.gserviceaccount.com" "112233445566778899001"
+  "$account.evil.example" "${account/@fixture-project.iam/-compute@developer}" "${account/noreply/Noreply}" \
+  "$account:generateIdToken" "$account/x" "../$account" "$account"$'\n'"$account" "${account/-/ }" "${account/@/@@}" \
+  "112233445566778899001"
 each_refused DEPLOY_PROJECT "project is not a project ID" "" "123456789012" "Fixture-Project" "short" "fixture_project" \
   "fixture-project/locations/x" "fixture-project-" "example.com:fixture" "fixture-project"$'\n'"x" "-"
 each_refused DEPLOY_REGION "region is not a Cloud Run region" "" "us-central1-a" "US-CENTRAL1" "us_central1" "global" "us" \
@@ -766,6 +764,12 @@ else
   echo "ok   deploy: the service keeps every field but the image, written with the etag that was read; each token to its one service; the operation is read until done"
 fi
 
+# The same image again: the write is sent, Cloud Run makes no revision.
+deploy d6b
+if [[ "$rc" != 0 || "$(out d6b deployed)" != true || "$(out d6b revision)" != "$(out d6 revision)" || "$(api kinds)" != "oidc sts iam get patch operation operation get" ]]; then
+  bad "a deploy of the image the service runs: exit $rc, revision '$(out d6b revision)' after '$(out d6 revision)', requests: $(api kinds)"; show d6b
+else echo "ok   deploy: the image the service already runs is written again, and the revision that is ready is reported"; fi
+
 # A provider that lists its own audience.
 conf "$services, \"allowed_audience\": \"https://example.com/custom\""
 deploy d7 DEPLOY_AUDIENCE="https://example.com/custom"
@@ -778,9 +782,9 @@ failed d7b "an OIDC token the provider does not take fails at the token exchange
 conf "$services"
 deploy d7c DEPLOY_WORKLOAD_IDENTITY_PROVIDER="${provider/ci-helpers/another}"
 failed d7c "a provider that is not there fails at the token exchange" "oidc sts" "exchanging the OIDC token: Google answered 404: invalid_target"
-deploy d7d DEPLOY_SERVICE_ACCOUNT="another${at}fixture-project.iam.gserviceaccount.com"
+deploy d7d DEPLOY_SERVICE_ACCOUNT="${account/deployer/another}"
 failed d7d "a service account the repository may not act as" "oidc sts iam" "Google answered 403: PERMISSION_DENIED" \
-  "roles/iam.workloadIdentityUser on another${at}fixture-project.iam.gserviceaccount.com"
+  "roles/iam.workloadIdentityUser on ${account/deployer/another}"
 deploy d7e DEPLOY_PROJECT=another-project
 failed d7e "a project the service account does not reach" "oidc sts iam get" "Cloud Run answered 403: PERMISSION_DENIED" "roles/run.developer"
 conf "$services, \"fail\": {\"oidc\": [401, 9]}"
@@ -827,6 +831,10 @@ deploy d10
 failed d10 "a service that changed between the read and the write is not overwritten" "oidc sts iam get patch" \
   "Cloud Run answered 409: ABORTED" "The service was not changed"
 if [[ "$(held web template.containers.0.image)" != "$old_image" ]]; then bad "a write with an old etag changed the service"; fi
+conf "$services, \"gone\": true"
+deploy d10b
+failed d10b "a service deleted between the read and the write is not made again" "oidc sts iam get patch" \
+  "The service was there a moment ago" "The service was not changed"
 conf "$services, \"op_error\": \"Revision is not ready: the container failed to start\""
 deploy d11
 failed d11 "an operation that ends with an error fails the step" "oidc sts iam get patch operation" \

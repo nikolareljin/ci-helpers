@@ -2704,10 +2704,8 @@ jobs:
     uses: ./.github/workflows/gcp-deploy.yml
     with:
       workload_identity_provider: projects/123456789012/locations/global/workloadIdentityPools/github/providers/ci-helpers
-      # A service account is named like an email address. format() puts the
-      # sign in, so no line of this file reads as one: there is no such
-      # account and no mailbox.
-      service_account: ${{ format('deployer{0}ci-helpers-fixture.iam.gserviceaccount.com', '@') }}
+      # No such account: the name says it is no mailbox.
+      service_account: noreply-deployer@ci-helpers-fixture.iam.gserviceaccount.com
       project: ci-helpers-fixture
       region: europe-west4
       service: fixture-web
