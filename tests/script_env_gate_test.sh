@@ -78,6 +78,10 @@ refused "without the loop over inherited functions" '/^set -f; for fn in /d'
 refused "without the inherit_errexit line" '/^shopt -u inherit_errexit /d'
 refused "with one of its names not unset" 's/^unset -v actual /unset -v /'
 refused "with a name it never assigns unset" 's/^unset -v actual /unset -v actual never_assigned /'
+refused "with a name assigned only in a one-line function body" '$a f2() { zz=1; }'
+refused "with a name assigned only by getopts" '$a getopts ab zz'
+refused 'with a name assigned only by ${name:=}' '$a : "${zz:=1}"'
+refused "with a name assigned only in (( ))" '$a (( zz += 1 ))'
 
 # The opening lines of each script, as written in it, then a probe.
 fn_env=()  # fn_setup fills it
@@ -104,7 +108,7 @@ PROBE
 
 # Premise: the same lines without the posix mode line run the caller's
 # `unset`, and without the inherit_errexit line leave it on where this bash
-# does that after posix mode (5.2 and later; not 5.1 or earlier, and 3.2
+# does that after posix mode (4.4 and later; 3.2
 # has no such option).
 head_of "$sample" > "$work/head.sh" || { echo "FAIL premise: no opening lines in ${sample##*/}" >&2; exit 1; }
 { grep -v -x -F 'POSIXLY_CORRECT=1' "$work/head.sh"; cat "$work/probe"; } > "$work/run.sh"
