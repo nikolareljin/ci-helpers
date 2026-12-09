@@ -1,4 +1,4 @@
-![ci-helpers - shared GitHub Actions workflows for CI/CD. 93 reusable workflows, 28 stack presets, 14 actions.](docs/assets/hero.svg)
+![ci-helpers - shared GitHub Actions workflows for CI/CD. 94 reusable workflows, 28 stack presets, 14 actions.](docs/assets/hero.svg)
 
 [![Latest Release](https://img.shields.io/github/v/release/nikolareljin/ci-helpers?style=flat-square&logo=github&color=2ea44f&label=release)](https://github.com/nikolareljin/ci-helpers/releases/latest)
 [![License](https://img.shields.io/github/license/nikolareljin/ci-helpers?style=flat-square)](LICENSE)
@@ -90,6 +90,7 @@ jobs:
 - `.github/workflows/netlify-deploy.yml`: build with no token, then send `publish_dir` to Netlify through the file digest API, with no Netlify CLI (`dry_run`, `production`)
 - `.github/workflows/aws-deploy.yml`: build with no credentials, then send `publish_dir` to an S3 bucket with a GitHub OIDC role and no stored key, with no AWS CLI (`dry_run`, `sync_delete`, `max_deletes`, `cloudfront_distribution_id`)
 - `.github/workflows/gcp-deploy.yml`: point a Cloud Run service at an image in Artifact Registry, named by digest, with a service account acted as through GitHub OIDC and no stored key, with no gcloud (`dry_run`, `create`, `container`, `wait_seconds`)
+- `.github/workflows/azure-deploy.yml`: build with no credentials, then send `publish_dir` to the static website of an Azure Storage account with a GitHub OIDC federated credential and no client secret, with no Azure CLI (`dry_run`, `sync_delete`, `max_deletes`)
 - `.github/workflows/php-scan.yml`: reusable PHP scan workflow (unit, framework lint, WP-CLI scan)
 - `.github/workflows/python-scan.yml`: reusable Python scan workflow (lint + unit + Django)
 - `.github/workflows/go-scan.yml`: reusable Go scan workflow (lint + tests + gosec)

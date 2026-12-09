@@ -315,6 +315,52 @@ notes:
     and its `sub` claim, a caller that does not grant `id-token: write`,
     this workflow called from a fork's pull request, and a `runner` that is
     macOS or arm64.
+  azure-deploy.yml: >-
+    Driven as a dry run on `tests/fixtures/azure-deploy`: a build command,
+    `publish_dir` packed without its excludes and its dot names, the
+    artifact handed to the `deploy` job, the manifest check, the unpack and
+    the payload and settings check, with the outputs asserted (7 files,
+    nothing deployed, 0 uploaded, 0 deleted). The step that asks for the
+    OIDC token is skipped there. `tests/azure_deploy_verdicts.sh` runs that
+    step as written, and `scripts/azure_deploy.sh` and
+    `scripts/azure_blob.py`, against `tests/azure_api_stub.py` on
+    127.0.0.1, which stands in for GitHub's OIDC provider, Microsoft Entra
+    and the Blob service on a port each and takes at each the one token
+    that belongs there: the OIDC token as the client assertion with no
+    secret, the blobs and their content type in `$web`, the blobs
+    `sync_delete` removes and the ones beside the prefix it leaves, an
+    empty prefix refused without `sync_delete_whole_container`, no delete
+    past `max_deletes`, a listing of several pages, nothing deleted after a
+    failed upload, a listing with no `NextMarker`, one that names its own
+    page as the next or one that lacks a file of the run, directory entries
+    left alone, names the listing percent-encodes, a redirect not followed,
+    a read tried again after a 5xx, an upload and a delete tried again
+    after a 429 or when no connection is made and stopped as unsure after a
+    5xx or a lost answer, a token past its life, the emptied environment,
+    the empty PATH, the private HOME and the refusals. The host a storage
+    account makes is checked on the function that builds it, since the
+    stand-in listens on 127.0.0.1. `tests/azure_deploy_oidc_live.sh`, in a
+    leg with `id-token: write`, asks GitHub's real OIDC provider for a
+    token with `scripts/azure_blob.py` and checks its audience; on a pull
+    request from a fork that leg makes no request and passes. What no test
+    here reaches is Azure: Microsoft Entra trading the token under a real
+    federated credential and the lifetime it grants, the Blob service
+    taking the bearer token, `Put Blob`, `List Blobs` and `Delete Blob` as
+    this client sends them and the status each answers, the role
+    Storage Blob Data Contributor being enough, a real `$web` container and
+    its static website serving the content types, a listing of a real
+    account (its `NextMarker`, its `Encoded` names, the directory entries
+    of an account with a hierarchical namespace), a blob with snapshots,
+    versions, soft delete or a lease, Azure Storage answering 503
+    ServerBusy under load (an upload then stops as unsure), a deploy longer
+    than the token lives, an account behind a firewall or with a DNS zone
+    endpoint, TLS to the Azure hosts from the system Python of a macOS
+    runner, the `environment` input with a real GitHub Environment and its
+    `sub` claim, a caller that does not grant `id-token: write`, this
+    workflow called from a fork's pull request, a `deploy_runner` or
+    `runner` that is macOS or arm64, a payload large enough to leave as
+    parts, and the `node_version`, `python_version`, `go_version` and
+    `submodules` inputs in a workflow run.
   release-rc-pr.yml: >-
     Needs `GH_PAT` because the default token cannot open a pull request that
     triggers further workflows. A 403 used to log a warning while the job
