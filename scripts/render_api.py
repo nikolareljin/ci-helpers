@@ -105,6 +105,11 @@ def secret(value):
     return value
 
 
+def authorization():
+    """The header with the API key, which is the first value hidden."""
+    return {"Authorization": f"Bearer {hidden[0]}"}
+
+
 # ------------------------------------------------------------- the settings
 def check_service(service):
     if not service:
@@ -290,15 +295,14 @@ def to_json(value):
 class Api:
     """Requests to the Render API with the API key."""
 
-    def __init__(self, cfg, key):
+    def __init__(self, cfg):
         self.origin = Origin(API_ORIGIN)
         self.cfg = cfg
-        self.key = key
 
     def call(self, what, method, target, body=None):
         """Returns (status, the JSON object of the answer or None)."""
         write = method != "GET"
-        status, data = self.origin.call(what, method, "/v1" + target, lambda: {"Authorization": f"Bearer {self.key}"},
+        status, data = self.origin.call(what, method, "/v1" + target, authorization,
                                         body=None if body is None else to_json(body), write=write)
         if 200 <= status < 300:
             value = parsed(data)
@@ -388,20 +392,19 @@ def wait_for(api, cfg, deploy_id):
 
 
 def deploy(args):
-    key = secret(os.environ.pop("RENDER_API_KEY", ""))
+    secret(os.environ.pop("RENDER_API_KEY", ""))
     cfg = settings(args)
-    if not KEY_RE.fullmatch(key):
+    if not KEY_RE.fullmatch(hidden[0]):
         raise Failed("there is no Render API key, or it holds a character an API key does not. Pass "
                      "`render_api_key` to the workflow under `secrets:`.")
-    api = Api(cfg, key)
+    api = Api(cfg)
     try:
         _, service = api.call("reading the service", "GET", f"/services/{cfg['service']}")
         url = check_service_kind(service, cfg)
-        body = {"clearCache": "clear" if cfg["clear_cache"] else "do_not_clear"}
         if cfg["image"]:
-            body["imageUrl"] = cfg["image"]
+            body = {"imageUrl": cfg["image"]}
         else:
-            body["commitId"] = cfg["commit"]
+            body = {"commitId": cfg["commit"], "clearCache": "clear" if cfg["clear_cache"] else "do_not_clear"}
         try:
             _, value = api.call("starting the deploy", "POST", f"/services/{cfg['service']}/deploys", body=body)
             deploy_id = started(value, cfg)

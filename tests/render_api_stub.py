@@ -34,19 +34,18 @@ it changes:
 """
 import http.server
 import json
-import os
 import re
 import socketserver
 import sys
 import threading
 
-port_file, log_file, conf_file = sys.argv[1:4]
 lock = threading.Lock()
-state = {"conf_text": None, "counts": {}, "reads": 0, "deploys": {}}
+state = {"conf_text": None, "counts": {}, "reads": 0, "deploys": {}, "conf": "", "log": ""}
 
 
 def conf():
-    text = open(conf_file).read()
+    with open(state["conf"], encoding="utf-8") as handle:
+        text = handle.read()
     if text != state["conf_text"]:
         state.update(conf_text=text, counts={}, reads=0, deploys={})
     return json.loads(text)
@@ -83,7 +82,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 kind = "read"
             else:
                 kind = "unknown"
-            with open(log_file, "a") as f:
+            with open(state["log"], "a", encoding="utf-8") as f:
                 f.write(json.dumps({"kind": kind, "method": self.command, "path": path,
                                     "headers": dict(self.headers), "body": body}) + "\n")
             n = state["counts"][kind] = state["counts"].get(kind, 0) + 1
@@ -134,8 +133,13 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
 
 
-server = Server(("127.0.0.1", 0), Handler)
-with open(port_file + ".tmp", "w") as f:
-    f.write(str(server.server_address[1]))
-os.replace(port_file + ".tmp", port_file)
-server.serve_forever()
+def main(argv):
+    state["log"], state["conf"] = argv[2], argv[3]
+    server = Server(("127.0.0.1", 0), Handler)
+    with open(argv[1], "w", encoding="utf-8") as handle:
+        handle.write(str(server.server_address[1]))
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main(sys.argv)

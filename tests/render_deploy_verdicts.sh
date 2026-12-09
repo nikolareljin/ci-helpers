@@ -488,7 +488,7 @@ if [[ "$rc" != 0 || "$(out d6 deployed)" != true || "$(out d6 target)" != "$serv
   bad "deploy of an image: exit $rc, deployed '$(out d6 deployed)', status '$(out d6 status)', url '$(out d6 url)'"; show d6
 elif [[ "$(api kinds)" != "service start read read" ]]; then
   bad "the requests were: $(api kinds)"
-elif [[ "$(api body start)" != "{\"clearCache\": \"do_not_clear\", \"imageUrl\": \"$image\"}" ]]; then
+elif [[ "$(api body start)" != "{\"imageUrl\": \"$image\"}" ]]; then
   bad "the deploy was started with $(api body start)"
 elif [[ -n "$(api leaks)" || "$(api agents)" != "ci-helpers-render-deploy" ]]; then
   bad "the key went where it does not belong ($(api leaks)), or the client is named $(api agents)"
