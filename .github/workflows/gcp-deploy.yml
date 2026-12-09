@@ -1,0 +1,353 @@
+name: gcp-deploy
+# Point a Cloud Run service at a container image that is already in
+# Artifact Registry, with a service account the job acts as through GitHub
+# OIDC and Workload Identity Federation. There is no service account key.
+#
+# One job:
+#   deploy  `contents: read` and `id-token: write`. It checks out nothing of
+#           the caller's and runs none of its code: there is no build here.
+#           The image is the caller's, pushed by another job or another
+#           workflow, and it is named by digest. The job checks the
+#           settings (scripts/gcp_run.py check), and then one step, the
+#           only one that is handed the OIDC request token, runs
+#           scripts/gcp_deploy.sh. With `dry_run` that step is skipped:
+#           the settings are checked and neither GitHub's OIDC provider nor
+#           Google is contacted.
+#
+# The provider, the service account and (without `create`) the service must
+# exist. No gcloud is installed and no action signs in: the job runs
+# scripts/gcp_run.py, the Python standard library. It asks GitHub for the
+# job's OIDC token, sts.googleapis.com for a federated token,
+# iamcredentials.googleapis.com for an access token of `service_account`,
+# and keeps all three in memory. It reads the service from
+# run.googleapis.com (Cloud Run Admin API v2), writes it back with the image
+# of one container replaced and the etag it was read with, reads the
+# operation until it is done, and reads the service again. It reads no file
+# of the runner, talks to those three hosts only, and follows no redirect.
+#
+# `image` is <location>-docker.pkg.dev/<project>/<repository>/<image>@sha256:<digest>.
+# A tag is refused: it can be moved to another image after the one that was
+# reviewed. Nothing of the service but that image changes: its environment,
+# its scaling, its traffic and who may call it stay as they are.
+#
+# The caller's job grants `id-token: write`; a called workflow cannot hold
+# a permission its caller does not. The provider's attribute condition and
+# the service account's IAM policy decide which repository, branch or
+# Environment may act as it. Naming a GitHub Environment in `environment`
+# puts that Environment's protection rules (branches, required reviewers)
+# in front of the job and its name in the token's `sub`.
+on:
+  workflow_call:
+    inputs:
+      # The job holds `id-token: write`. It needs /usr/bin/python3 3.8 or
+      # later, on Linux or macOS.
+      runner:
+        type: string
+        default: ubuntu-latest
+      # The workload identity pool provider, with the project's number:
+      # projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>.
+      # It is not a secret; a caller keeps it in `vars`.
+      workload_identity_provider:
+        type: string
+        required: true
+      # The email of the service account the job acts as:
+      # <name>@<project>.iam.gserviceaccount.com.
+      service_account:
+        type: string
+        required: true
+      # The ID of the project the service is in.
+      project:
+        type: string
+        required: true
+      # The region the service is in, such as us-central1.
+      region:
+        type: string
+        required: true
+      # The name of the Cloud Run service.
+      service:
+        type: string
+        required: true
+      # The image, in Artifact Registry, named by digest:
+      # <location>-docker.pkg.dev/<project>/<repository>/<image>@sha256:<digest>.
+      # A tag is refused.
+      image:
+        type: string
+        required: true
+      # The container that gets the image. Empty: the service has one
+      # container. A service with sidecars names one here.
+      container:
+        type: string
+        default: ""
+      # The audience of the OIDC token. Empty: the one a provider takes
+      # when it lists none, https://iam.googleapis.com/<workload_identity_provider>.
+      audience:
+        type: string
+        default: ""
+      # true: when there is no such service, one is created with this image
+      # in one container and Cloud Run's defaults. false: that is an error.
+      create:
+        type: boolean
+        default: false
+      # How long the rollout is watched, from 30 to 3000. After that the
+      # job fails and Cloud Run goes on.
+      wait_seconds:
+        type: number
+        default: 900
+      # true: check the settings; the step with the OIDC request token is
+      # skipped and nothing is contacted.
+      dry_run:
+        type: boolean
+        default: false
+      # A GitHub Environment for the job: its protection rules apply, and
+      # the token's `sub` names it. Not used by a dry run. Empty: none.
+      environment:
+        type: string
+        default: ""
+      # Empty keys the group on project, region and service.
+      concurrency_key:
+        type: string
+        default: ""
+      # Of the job. Give it more than wait_seconds.
+      timeout_minutes:
+        type: number
+        default: 30
+    outputs:
+      deployed:
+        description: "`true` when this run wrote the image to the service and Cloud Run reported its newest revision ready, else `false`."
+        value: ${{ jobs.deploy.outputs.deployed || 'false' }}
+      target:
+        description: The resource name of the service, `projects/<project>/locations/<region>/services/<service>`.
+        value: ${{ jobs.deploy.outputs.target }}
+      url:
+        description: The URL of the service. Empty when nothing was deployed.
+        value: ${{ jobs.deploy.outputs.url }}
+      revision:
+        description: The name of the revision that is ready after this run. Empty when nothing was deployed.
+        value: ${{ jobs.deploy.outputs.revision }}
+
+# One deploy per service at a time, never cancelled: a second run waits for
+# the first. A dry run keys on the ref and gives way to a newer one.
+concurrency:
+  group: >-
+    ci-helpers-gcp-deploy-${{ inputs.concurrency_key || format('{0}/{1}/{2}', inputs.project, inputs.region, inputs.service) }}-${{
+    inputs.dry_run && github.ref || 'deploy' }}
+  cancel-in-progress: ${{ inputs.dry_run }}
+
+# Node 24 for JavaScript actions: Node 20 is deprecated.
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  # Holds `id-token: write`: the job may ask GitHub for an OIDC token that
+  # names this repository, and Google trades it for the service account. No
+  # checkout of the caller's repository and no code of the caller's.
+  # dry_run is tested here, by GitHub, on the one step that is handed the
+  # request token.
+  deploy:
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    environment: ${{ !inputs.dry_run && inputs.environment || '' }}
+    outputs:
+      deployed: ${{ steps.deploy.outputs.deployed }}
+      target: ${{ steps.plan.outputs.target }}
+      url: ${{ steps.deploy.outputs.url }}
+      revision: ${{ steps.deploy.outputs.revision }}
+    steps:
+      # The library's scripts, at this workflow's commit, before anything
+      # else is in the workspace.
+      - name: Check out ci-helpers scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-helpers-scripts
+          sparse-checkout: |
+            scripts
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Isolate ci-helpers scripts
+        id: ci_lib
+        shell: sh
+        env:
+          WF_SHA: ${{ job.workflow_sha }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 WF_SHA="$WF_SHA" RUNNER_TEMP="$RUNNER_TEMP" GITHUB_OUTPUT="$GITHUB_OUTPUT" /bin/bash --noprofile --norc .ci-helpers-scripts/scripts/lib_isolate.sh
+
+      # No request token here: the step starts from an emptied
+      # environment. What the deploy refuses in a setting fails here, in a
+      # dry run too.
+      - name: Check the settings
+        id: plan
+        shell: sh
+        env:
+          LIB: ${{ steps.ci_lib.outputs.lib }}
+          LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
+          DEPLOY_WORKLOAD_IDENTITY_PROVIDER: ${{ inputs.workload_identity_provider }}
+          DEPLOY_SERVICE_ACCOUNT: ${{ inputs.service_account }}
+          DEPLOY_PROJECT: ${{ inputs.project }}
+          DEPLOY_REGION: ${{ inputs.region }}
+          DEPLOY_SERVICE: ${{ inputs.service }}
+          DEPLOY_IMAGE: ${{ inputs.image }}
+          DEPLOY_CONTAINER: ${{ inputs.container }}
+          DEPLOY_AUDIENCE: ${{ inputs.audience }}
+          DEPLOY_CREATE: ${{ inputs.create }}
+          DEPLOY_WAIT_SECONDS: ${{ inputs.wait_seconds }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 STEP_PATH="$PATH" LIB="$LIB" LIB_HASH="$LIB_HASH" DEPLOY_WORKLOAD_IDENTITY_PROVIDER="$DEPLOY_WORKLOAD_IDENTITY_PROVIDER" DEPLOY_SERVICE_ACCOUNT="$DEPLOY_SERVICE_ACCOUNT" DEPLOY_PROJECT="$DEPLOY_PROJECT" DEPLOY_REGION="$DEPLOY_REGION" DEPLOY_SERVICE="$DEPLOY_SERVICE" DEPLOY_IMAGE="$DEPLOY_IMAGE" DEPLOY_CONTAINER="$DEPLOY_CONTAINER" DEPLOY_AUDIENCE="$DEPLOY_AUDIENCE" DEPLOY_CREATE="$DEPLOY_CREATE" DEPLOY_WAIT_SECONDS="$DEPLOY_WAIT_SECONDS" GITHUB_OUTPUT="$GITHUB_OUTPUT" GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_TOOL_CACHE="$RUNNER_TOOL_CACHE" CI="$CI" \
+            /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
+          [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
+          [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
+          run_lib="$(/usr/bin/mktemp -d "$LIB.run.XXXXXX")"
+          trap '/bin/chmod -R u+w "$run_lib"; /bin/rm -rf -- "$run_lib"' EXIT
+          /bin/cp -RP "$LIB/." "$run_lib/"
+          [[ -z "$(cd "$run_lib" && /usr/bin/find . ! -type f ! -type d -print)" ]] || { echo "::error::the library copy holds something other than files and directories."; exit 1; }
+          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
+          now="$(cd "$run_lib" && export LC_ALL=C && { /usr/bin/find . -type d -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 /usr/bin/printf 'd %s\n'; /usr/bin/find . -type f -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 "${h[@]}"; } | "${h[@]}" | /usr/bin/cut -d' ' -f1)"
+          [[ "$now" == "$LIB_HASH" ]] || { echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }
+          . "$run_lib/scripts/lib_path.sh" secret
+          /bin/bash "$run_lib/scripts/gcp_deploy.sh" plan
+          CI_HELPERS_RUN
+          )"
+
+      # No secret is passed. The runner gives a job with `id-token: write`
+      # ACTIONS_ID_TOKEN_REQUEST_URL and ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+      # this is the one step whose keep list lets them through. The script
+      # hands them to one process, scripts/gcp_run.py: the request token is
+      # never an argument and never printed, the tokens Google answers
+      # never leave that process, and it runs with a private HOME the
+      # script removes on exit.
+      - name: Deploy to Cloud Run
+        id: deploy
+        if: ${{ !inputs.dry_run }}
+        shell: sh
+        env:
+          LIB: ${{ steps.ci_lib.outputs.lib }}
+          LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
+          DEPLOY_WORKLOAD_IDENTITY_PROVIDER: ${{ inputs.workload_identity_provider }}
+          DEPLOY_SERVICE_ACCOUNT: ${{ inputs.service_account }}
+          DEPLOY_PROJECT: ${{ inputs.project }}
+          DEPLOY_REGION: ${{ inputs.region }}
+          DEPLOY_SERVICE: ${{ inputs.service }}
+          DEPLOY_IMAGE: ${{ inputs.image }}
+          DEPLOY_CONTAINER: ${{ inputs.container }}
+          DEPLOY_AUDIENCE: ${{ inputs.audience }}
+          DEPLOY_CREATE: ${{ inputs.create }}
+          DEPLOY_WAIT_SECONDS: ${{ inputs.wait_seconds }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 -u LD_PRELOAD -u LD_LIBRARY_PATH -u LD_AUDIT -u DYLD_INSERT_LIBRARIES -u DYLD_LIBRARY_PATH /bin/bash --noprofile --norc -c 'set +xv -f +o posix; export STEP_PATH="$PATH"; keep=($1); shift; u=(); ok=0; seen=0; bad=0; m="CI_HELPERS_ENV_END.$$.$RANDOM.$RANDOM.$RANDOM"; while IFS= read -r -d "" e; do if [[ "$ok" == 1 ]]; then bad=1; elif [[ "$e" == "$m" ]]; then ok=1; elif [[ "$e" != *=* || "$e" == =* ]]; then bad=1; else n="${e%%=*}"; [[ "$n" != PATH ]] || seen=1; k=0; for a in "${keep[@]}"; do [[ "$n" != "$a" ]] || k=1; done; [[ "$k" == 1 ]] || u+=(-u "$n"); fi; done < <(/usr/bin/env -0 && printf "%s\0" "$m"); [[ "$ok" == 1 && "$seen" == 1 && "$bad" == 0 ]] || { echo "::error::could not list the environment, or it holds an entry env -u cannot remove; nothing runs."; exit 1; }; exec /usr/bin/env "${u[@]}" PATH=/usr/bin:/bin LANG=C.UTF-8 "$@"' ci-helpers-env 'HOME STEP_PATH LIB LIB_HASH DEPLOY_WORKLOAD_IDENTITY_PROVIDER DEPLOY_SERVICE_ACCOUNT DEPLOY_PROJECT DEPLOY_REGION DEPLOY_SERVICE DEPLOY_IMAGE DEPLOY_CONTAINER DEPLOY_AUDIENCE DEPLOY_CREATE DEPLOY_WAIT_SECONDS ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN GITHUB_OUTPUT GITHUB_STEP_SUMMARY GITHUB_ACTIONS RUNNER_TEMP CI' \
+            /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
+          [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
+          [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
+          run_lib="$(/usr/bin/mktemp -d "$LIB.run.XXXXXX")"
+          trap '/bin/chmod -R u+w "$run_lib"; /bin/rm -rf -- "$run_lib"' EXIT
+          /bin/cp -RP "$LIB/." "$run_lib/"
+          [[ -z "$(cd "$run_lib" && /usr/bin/find . ! -type f ! -type d -print)" ]] || { echo "::error::the library copy holds something other than files and directories."; exit 1; }
+          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
+          now="$(cd "$run_lib" && export LC_ALL=C && { /usr/bin/find . -type d -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 /usr/bin/printf 'd %s\n'; /usr/bin/find . -type f -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 "${h[@]}"; } | "${h[@]}" | /usr/bin/cut -d' ' -f1)"
+          [[ "$now" == "$LIB_HASH" ]] || { echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }
+          . "$run_lib/scripts/lib_path.sh" secret
+          /bin/bash "$run_lib/scripts/gcp_deploy.sh" deploy
+          CI_HELPERS_RUN
+          )"
+
+      # The copies are read-only; a self-hosted runner clears its _temp
+      # between jobs and needs them writable again.
+      - name: Release ci-helpers library copy
+        if: ${{ always() }}
+        shell: sh
+        env:
+          LIB_0: ${{ steps.ci_lib.outputs.lib }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          for d in "$LIB_0" "$LIB_1"; do
+            if [ -n "$d" ] && [ -d "$d" ]; then /bin/chmod -R u+w "$d"; /bin/rm -rf -- "$d"; fi
+          done

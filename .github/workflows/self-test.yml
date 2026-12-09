@@ -2691,6 +2691,90 @@ jobs:
           FROM_FORK: ${{ github.event.pull_request.head.repo.fork }}
         run: bash tests/aws_deploy_oidc_live.sh
 
+  # gcp-deploy as far as a run without a Google Cloud project goes: the
+  # library checked out and isolated, and the settings checked. dry_run
+  # skips the one step that asks for the OIDC token. There is nothing to
+  # build: the image is named by digest. The called job declares
+  # `id-token: write`, and a called workflow cannot hold a permission its
+  # caller does not, so this job grants it.
+  gcp-deploy-dry-run-contacts-nothing:
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/gcp-deploy.yml
+    with:
+      workload_identity_provider: projects/123456789012/locations/global/workloadIdentityPools/github/providers/ci-helpers
+      # No such account: the name says it is no mailbox.
+      service_account: noreply-deployer@ci-helpers-fixture.iam.gserviceaccount.com
+      project: ci-helpers-fixture
+      region: europe-west4
+      service: fixture-web
+      image: europe-west4-docker.pkg.dev/ci-helpers-fixture/apps/web@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      container: app
+      create: true
+      wait_seconds: 120
+      dry_run: true
+
+  # What the leg above reported. A run that checked nothing would be green
+  # too.
+  gcp-deploy-reports-the-dry-run:
+    needs: gcp-deploy-dry-run-contacts-nothing
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: The settings were checked, nothing deployed
+        shell: bash
+        env:
+          TARGET: ${{ needs.gcp-deploy-dry-run-contacts-nothing.outputs.target }}
+          DEPLOYED: ${{ needs.gcp-deploy-dry-run-contacts-nothing.outputs.deployed }}
+          URL: ${{ needs.gcp-deploy-dry-run-contacts-nothing.outputs.url }}
+          REVISION: ${{ needs.gcp-deploy-dry-run-contacts-nothing.outputs.revision }}
+        run: |
+          set -euo pipefail
+          if [[ "$TARGET" != "projects/ci-helpers-fixture/locations/europe-west4/services/fixture-web" || "$DEPLOYED" != "false" || -n "$URL" || -n "$REVISION" ]]; then
+            echo "::error::outputs: target '${TARGET}', deployed '${DEPLOYED}', url '${URL}', revision '${REVISION}'; expected the service's resource name, false, and no url or revision"
+            exit 1
+          fi
+          echo "the settings were checked for ${TARGET}; nothing was sent"
+
+  # The failing direction and the step with the request token, which
+  # `uses:` cannot express and a self-test cannot run against Google: the
+  # workflow's own steps, scripts/gcp_deploy.sh and scripts/gcp_run.py
+  # against stand-ins for GitHub's OIDC provider, the Security Token
+  # Service, the IAM Credentials API and the Cloud Run Admin API on
+  # 127.0.0.1.
+  gcp-deploy-verdicts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: The wiring, the image rule, the refusals and a deploy to stand-in services
+        shell: bash
+        run: bash tests/gcp_deploy_verdicts.sh
+
+  # The first request of a real deploy, against GitHub itself: the runner
+  # gives a `run` step of a job with `id-token: write` the address and the
+  # request token, and scripts/gcp_run.py gets a token for the audience a
+  # workload identity pool provider takes by default. The token is sent
+  # nowhere: no Google Cloud project trusts this repository.
+  gcp-deploy-oidc-token-from-github:
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: GitHub's OIDC provider answers gcp_run.py a token for Google Cloud
+        shell: bash
+        env:
+          FROM_FORK: ${{ github.event.pull_request.head.repo.fork }}
+        run: bash tests/gcp_deploy_oidc_live.sh
+
   # docker-multiarch's build path, without a registry: the binfmt image
   # pinned in toolchain-pins.env, a docker-container builder on the pinned
   # BuildKit, and docker_build.sh for linux/amd64 and linux/arm64 with the
@@ -3079,6 +3163,10 @@ jobs:
       - aws-deploy-reports-the-dry-run
       - aws-deploy-verdicts
       - aws-deploy-oidc-token-from-github
+      - gcp-deploy-dry-run-contacts-nothing
+      - gcp-deploy-reports-the-dry-run
+      - gcp-deploy-verdicts
+      - gcp-deploy-oidc-token-from-github
       - artifact-parts-hand-off-on-windows
       - windows-sign-pfx-signs-a-real-exe
     if: ${{ always() }}
