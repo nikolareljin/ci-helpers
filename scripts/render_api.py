@@ -16,7 +16,9 @@ deploy   The checks, then:
                                       reaches it
     POST  api.render.com/v1/services/<service>/deploys
                                       a deploy of the image (imageUrl) or of
-                                      the commit (commitId)
+                                      the commit (commitId); a 202 with no
+                                      body means Render queued it, and the
+                                      job fails without watching it
     GET   api.render.com/v1/services/<service>/deploys/<deploy>
                                       until the deploy is live or has failed
 
@@ -306,6 +308,8 @@ class Api:
                                         body=None if body is None else to_json(body), write=write)
         if 200 <= status < 300:
             value = parsed(data)
+            if value is None and write and status == 202 and not data.strip():
+                return status, {}  # Render's "queued" answer has no body
             if value is None and write:
                 raise Unsure(f"{what}: Render answered {status} with no deploy in it. It may have started one")
             if value is None:
@@ -406,7 +410,11 @@ def deploy(args):
         else:
             body = {"commitId": cfg["commit"], "clearCache": "clear" if cfg["clear_cache"] else "do_not_clear"}
         try:
-            _, value = api.call("starting the deploy", "POST", f"/services/{cfg['service']}/deploys", body=body)
+            status, value = api.call("starting the deploy", "POST", f"/services/{cfg['service']}/deploys", body=body)
+            if status == 202 and not value:
+                print("sent=true", flush=True)
+                raise Failed("starting the deploy: Render answered 202, queued behind a deploy in progress, with no "
+                             "deploy ID. Render runs it later; this job cannot watch it.")
             deploy_id = started(value, cfg)
         except Unsure:
             print("sent=maybe", flush=True)

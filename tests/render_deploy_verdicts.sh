@@ -553,6 +553,13 @@ for kind_case in "drop:no answer" "fail500:a 500" "fail502:a 502" "redirect:a re
     echo "ok   deploy: starting it with $label is not sent again and is reported as unsure"
   fi
 done
+# A 202 is Render's "queued" answer, with no body: the deploy was taken.
+conf '"queued": true'
+deploy dq
+if [[ "$rc" != 1 || "$(api kinds)" != "service start" ]] || ! grep -q "queued" "$work/dq.log" \
+    || ! grep -q "failed or was not watched to its end" "$work/dq.log" || [[ "$(out dq deployed)" != false ]]; then
+  bad "a 202 on the start: exit $rc, $(api kinds); expected one start, reported as queued and sent"; show dq
+else echo "ok   deploy: a 202 on the start is reported as queued by Render, not as unsure"; fi
 conf '"fail": {"start": [429, 1]}'
 deploy d17
 if [[ "$rc" != 0 || "$(api kinds)" != "service start start read read" ]]; then bad "a 429 on the start is tried again: exit $rc, $(api kinds)"; show d17

@@ -106,6 +106,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if kind == "service":
                 return self.answer(200, c["service"])
             if kind == "start":
+                if c.get("queued"):
+                    return self.answer(202)
                 if "start_body" in c:
                     return self.answer(201, c["start_body"])
                 req = json.loads(body)
