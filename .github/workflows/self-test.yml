@@ -2702,7 +2702,7 @@ jobs:
       project_id: 0123abcd-0123-4123-8123-0123456789ab
       environment_id: 4567cdef-4567-4567-8567-456789abcdef
       service_id: 89abcdef-89ab-489a-889a-89abcdef0123
-      image: ghcr.io/nikolareljin/ci-helpers-fixture@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      image: ghcr.io/owner/fixture-web@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
       wait_seconds: 120
       dry_run: true
 
