@@ -2623,6 +2623,7 @@ jobs:
       bucket: ci-helpers-fixture-site
       prefix: site/v1
       sync_delete: true
+      max_deletes: 50
       cloudfront_distribution_id: E1A2B3C4D5E6F7
       dry_run: true
 

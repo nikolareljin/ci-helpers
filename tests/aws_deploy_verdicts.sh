@@ -101,7 +101,9 @@ if "secrets" in call:
 for name in ("role_arn", "aws_region", "bucket", "publish_dir"):
     if ins[name] != {"type": "string", "required": True}:
         errs.append(f"{name} must be a required string")
-for name, default in (("dry_run", False), ("sync_delete", False)):
+if ins["max_deletes"] != {"type": "number", "default": 1000}:
+    errs.append("max_deletes must be a number defaulting to 1000")
+for name, default in (("dry_run", False), ("sync_delete", False), ("sync_delete_whole_bucket", False)):
     if ins[name] != {"type": "boolean", "default": default}:
         errs.append(f"{name} must be a boolean defaulting to {default}")
 for name, default in (("build_command", ""), ("payload_excludes", ""), ("environment", ""), ("prefix", ""),
@@ -221,6 +223,8 @@ env = dep["env"]
 for key, value in (("DEPLOY_BUCKET", "${{ inputs.bucket }}"), ("DEPLOY_PREFIX", "${{ inputs.prefix }}"),
                    ("DEPLOY_REGION", "${{ inputs.aws_region }}"), ("DEPLOY_ROLE_ARN", "${{ inputs.role_arn }}"),
                    ("DEPLOY_SYNC_DELETE", "${{ inputs.sync_delete }}"),
+                   ("DEPLOY_SYNC_DELETE_WHOLE_BUCKET", "${{ inputs.sync_delete_whole_bucket }}"),
+                   ("DEPLOY_MAX_DELETES", "${{ inputs.max_deletes }}"),
                    ("DEPLOY_DISTRIBUTION", "${{ inputs.cloudfront_distribution_id }}"),
                    ("DEPLOY_INVALIDATION_PATHS", "${{ inputs.invalidation_paths }}"),
                    ("PAYLOAD_DIR", "${{ runner.temp }}/aws-deploy-payload/payload")):
@@ -597,7 +601,8 @@ else echo "ok   stage refused: an OUT_DIR inside publish_dir"; fi
 
 # ---------------------------------------------------------------------- plan
 settings=(DEPLOY_BUCKET="$bucket" DEPLOY_PREFIX="" DEPLOY_REGION="$region" DEPLOY_ROLE_ARN="$role"
-          DEPLOY_SYNC_DELETE=false DEPLOY_DISTRIBUTION="" DEPLOY_INVALIDATION_PATHS="/*")
+          DEPLOY_SYNC_DELETE=false DEPLOY_SYNC_DELETE_WHOLE_BUCKET=true DEPLOY_MAX_DELETES=1000
+          DEPLOY_DISTRIBUTION="" DEPLOY_INVALIDATION_PATHS="/*")
 plan() {
   local c="$1"; shift
   run "$c" "$lib/aws_deploy.sh" plan PAYLOAD_DIR="$payload" "${settings[@]}" \
@@ -617,9 +622,21 @@ elif [[ -n "$(left_in_rt)" ]]; then
 else
   echo "ok   plan: the payload and the settings are checked, 6 files reported, and nothing is contacted"
 fi
-plan p1b DEPLOY_SYNC_DELETE= DEPLOY_INVALIDATION_PATHS=
-if [[ "$rc" != 0 ]] || ! grep -qx "sync_delete: false" "$work/p1b.log"; then bad "plan with sync_delete and invalidation_paths unset: exit $rc"; show p1b
-else echo "ok   plan: sync_delete defaults to false and invalidation_paths to /*"; fi
+plan p1b DEPLOY_SYNC_DELETE= DEPLOY_INVALIDATION_PATHS= DEPLOY_SYNC_DELETE_WHOLE_BUCKET= DEPLOY_MAX_DELETES=
+if [[ "$rc" != 0 ]] || ! grep -qx "sync_delete: false" "$work/p1b.log" || ! grep -qx "max_deletes: 1000" "$work/p1b.log"; then bad "plan with sync_delete, max_deletes and invalidation_paths unset: exit $rc"; show p1b
+else echo "ok   plan: sync_delete defaults to false, max_deletes to 1000 and invalidation_paths to /*"; fi
+# sync_delete with an empty prefix reaches every key of the bucket: it takes
+# a second setting that says so.
+plan p1c DEPLOY_SYNC_DELETE=true DEPLOY_PREFIX= DEPLOY_SYNC_DELETE_WHOLE_BUCKET=false
+refused p1c "plan: sync_delete with an empty prefix and no sync_delete_whole_bucket" "would delete every key of the bucket"
+plan p1d DEPLOY_SYNC_DELETE=true DEPLOY_PREFIX= DEPLOY_SYNC_DELETE_WHOLE_BUCKET=
+refused p1d "plan: sync_delete with an empty prefix and sync_delete_whole_bucket unset" "would delete every key of the bucket"
+ok=1
+plan p1e DEPLOY_SYNC_DELETE=true DEPLOY_PREFIX= DEPLOY_SYNC_DELETE_WHOLE_BUCKET=true; [[ "$rc" == 0 ]] || ok=0
+plan p1f DEPLOY_SYNC_DELETE=true DEPLOY_PREFIX=site DEPLOY_SYNC_DELETE_WHOLE_BUCKET=false; [[ "$rc" == 0 ]] || ok=0
+plan p1g DEPLOY_SYNC_DELETE=false DEPLOY_PREFIX= DEPLOY_SYNC_DELETE_WHOLE_BUCKET=false; [[ "$rc" == 0 ]] || ok=0
+if [[ "$ok" != 1 ]]; then bad "plan must take sync_delete with a prefix, with sync_delete_whole_bucket, and an empty prefix with no sync_delete"; show p1e; show p1f; show p1g
+else echo "ok   plan: sync_delete passes with a prefix or with sync_delete_whole_bucket; an empty prefix with no sync_delete needs neither"; fi
 
 each_refused() {  # <setting> <message> <value>...: plan refuses each value
   local name="$1" msg="$2" value; shift 2
@@ -651,6 +668,8 @@ each_refused DEPLOY_DISTRIBUTION "cloudfront_distribution_id is not a distributi
 each_refused DEPLOY_INVALIDATION_PATHS "invalidation_paths holds a path" "index.html" "/a/*/b" "/*, images/*" "/caf$(printf '\303\251')"
 each_refused DEPLOY_INVALIDATION_PATHS "invalidation_paths is empty" " , "
 each_refused DEPLOY_SYNC_DELETE "sync_delete must be true or false" "yes" "1" "True"
+each_refused DEPLOY_SYNC_DELETE_WHOLE_BUCKET "sync_delete_whole_bucket must be true or false" "yes" "1" "True"
+each_refused DEPLOY_MAX_DELETES "max_deletes must be a whole number" "-1" "1.5" "1e3" "all" "10 0" "1000001" "99999999" "+5"
 plan p8 PAYLOAD_DIR="$work/no-such"; refused p8 "no payload" "PAYLOAD_DIR is not a directory"
 
 # A payload the pack step did not make.
@@ -762,6 +781,33 @@ elif ! grep -q "2 key(s) deleted. CloudFront invalidation \`$(out d7 invalidatio
 else
   echo "ok   deploy: sync_delete removes the keys under the prefix that are not files, and no key beside it (site/v10, site/v1.txt); the invalidation names the paths"
 fi
+# The same deploy with an empty prefix and no sync_delete_whole_bucket: no request.
+conf '"objects": ["keep/me.txt", "old.html"]'
+deploy d7b DEPLOY_SYNC_DELETE=true DEPLOY_SYNC_DELETE_WHOLE_BUCKET=false
+refused d7b "deploy: sync_delete with an empty prefix and no sync_delete_whole_bucket" "would delete every key of the bucket"
+if [[ "$(keys)" != "keep/me.txt old.html" ]]; then bad "that refusal changed the bucket: $(keys)"; fi
+# max_deletes: one key too many deletes none; the files are uploaded.
+five='"objects": ["stale/1.txt", "stale/2.txt", "stale/3.txt", "stale/4.txt", "zz.txt"]'
+conf "$five"
+deploy d7c DEPLOY_SYNC_DELETE=true DEPLOY_MAX_DELETES=4
+if [[ "$rc" != 1 || "$(api count delete)" != 0 || "$(api count list)" != 1 || "$(out d7c deployed)" != false || "$(out d7c uploaded)" != 6 || "$(out d7c deleted)" != 0 ]] \
+   || ! grep -q "would delete 5 key(s), more than max_deletes (4); nothing was deleted. The first is 'stale/1.txt'" "$work/d7c.log" \
+   || [[ "$(keys)" != *"stale/1.txt stale/2.txt stale/3.txt stale/4.txt zz.txt" ]]; then
+  bad "5 keys to delete with max_deletes 4: exit $rc, $(api count delete) delete(s), bucket: $(keys)"; show d7c
+else
+  echo "ok   deploy: one key more than max_deletes deletes none, and the message counts them and names the first"
+fi
+conf "$five, \"again\": 1"
+deploy d7d DEPLOY_SYNC_DELETE=true DEPLOY_MAX_DELETES=5
+if [[ "$rc" != 0 || "$(out d7d deleted)" != 5 || "$(objects)" != "$(expected "$payload")" ]]; then bad "5 keys to delete with max_deletes 5: exit $rc, deleted '$(out d7d deleted)'"; show d7d
+else echo "ok   deploy: as many keys as max_deletes are deleted"; fi
+conf '"objects": ["zz.txt"]'
+deploy d7e DEPLOY_SYNC_DELETE=true DEPLOY_MAX_DELETES=0
+if [[ "$rc" != 1 || "$(api count delete)" != 0 ]] || ! grep -q "more than max_deletes (0)" "$work/d7e.log"; then bad "max_deletes 0 with a key to delete: exit $rc"; show d7e; fi
+conf
+deploy d7f DEPLOY_SYNC_DELETE=true DEPLOY_MAX_DELETES=0
+if [[ "$rc" != 0 || "$(out d7f deleted)" != 0 ]]; then bad "max_deletes 0 with nothing to delete: exit $rc"; show d7f
+else echo "ok   deploy: max_deletes 0 lets a run through only when it has nothing to delete"; fi
 # A listing of several pages.
 many="$(python3 -c 'import json; print(json.dumps([f"stale/{i:03d}.txt" for i in range(7)] + ["zz.txt"]))')"
 conf "\"objects\": $many, \"page_size\": 3"
@@ -931,7 +977,7 @@ r = json.load(open(sys.argv[1]))
 token, url, payload, rt, bucket, region, role, dist = sys.argv[2:]
 errs = []
 want = ["deploy", f"payload={payload}", f"bucket={bucket}", "prefix=site", f"region={region}", f"role={role}",
-        f"distribution={dist}", "paths=/*", "delete=true"]
+        f"distribution={dist}", "paths=/*", "delete=true", "whole=true", "max=1000"]
 if r["argv"] != want:
     errs.append(f"arguments: {r['argv']}")
 if sorted(r["env"]) != ["ACTIONS_ID_TOKEN_REQUEST_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL", "HOME", "LANG", "PATH", "TMPDIR"]:
@@ -966,7 +1012,7 @@ if [[ "$rc" != 1 || "$(out d22 deployed)" != false ]]; then bad "a deploy proces
 else echo "ok   deploy: a process that exits 0 without state=done is not reported as a deploy"; fi
 
 # aws_s3.py by itself.
-args=("payload=$payload" "bucket=$bucket" "prefix=" "region=$region" "role=$role" "distribution=" "paths=/*" "delete=true")
+args=("payload=$payload" "bucket=$bucket" "prefix=" "region=$region" "role=$role" "distribution=" "paths=/*" "delete=true" "whole=true" "max=1000")
 conf '"objects": ["old.html"]'
 : > "$work/stub.api"
 rc=0; env -i /usr/bin/python3 -I "$lib/aws_s3.py" deploy "${args[@]}" > "$work/a5.log" 2>&1 || rc=$?
@@ -986,6 +1032,13 @@ if [[ "$rc" != 1 || -s "$work/stub.api" || "$(keys)" != "old.html" ]] || ! grep 
   bad "aws_s3.py with delete=true on an empty payload: exit $rc, requests: $(api kinds), bucket: $(keys)"; show a7
 else
   echo "ok   aws_s3.py: an empty payload with delete=true is refused before any request, without the script's check before it"
+fi
+# delete=true at the top of the bucket without whole=true: no request.
+rc=0; env -i ACTIONS_ID_TOKEN_REQUEST_TOKEN="$rtoken" ACTIONS_ID_TOKEN_REQUEST_URL="$oidc_url" /usr/bin/python3 -I "$lib/aws_s3.py" deploy "${args[@]:0:8}" whole=false max=1000 > "$work/a7b.log" 2>&1 || rc=$?
+if [[ "$rc" != 1 || -s "$work/stub.api" || "$(keys)" != "old.html" ]] || ! grep -q "would delete every key of the bucket" "$work/a7b.log"; then
+  bad "aws_s3.py with delete=true, an empty prefix and whole=false: exit $rc, requests: $(api kinds)"; show a7b
+else
+  echo "ok   aws_s3.py: delete=true with an empty prefix and whole=false is refused before any request, without the script's check before it"
 fi
 # A name that is not UTF-8: refused before any request, not a traceback.
 rm -rf "$work/latin"; mkdir "$work/latin"; echo x > "$work/latin/index.html"; echo y > "$work/latin/$(printf 'caf\351.html')"
@@ -1035,9 +1088,9 @@ usage_is() {  # the arguments are a usage error
 }
 usage_is; usage_is check; usage_is payload; usage_is deploy "payload=$payload"; usage_is publish "${args[@]}"
 usage_is check "${args[@]}" extra=1
-usage_is check "${args[@]:0:7}" remove=true
+usage_is check "${args[@]:0:9}" remove=true
 # A setting given twice, and one missing.
-usage_is check "${args[@]:0:7}" "bucket=$bucket"
+usage_is check "${args[@]:0:9}" "bucket=$bucket"
 echo "ok   aws_s3.py: a usage error is exit 2"
 
 # ------------------------------------------ functions the caller exported
@@ -1129,7 +1182,8 @@ else
   cp -R "$wrt/aws-deploy-out" "$wrt/aws-deploy-in"
 
   wsettings=(DEPLOY_BUCKET="$bucket" DEPLOY_PREFIX="site" DEPLOY_REGION="$region" DEPLOY_ROLE_ARN="$role"
-             DEPLOY_SYNC_DELETE=true DEPLOY_DISTRIBUTION="$dist" DEPLOY_INVALIDATION_PATHS="/*")
+             DEPLOY_SYNC_DELETE=true DEPLOY_SYNC_DELETE_WHOLE_BUCKET=false DEPLOY_MAX_DELETES=50
+             DEPLOY_DISTRIBUTION="$dist" DEPLOY_INVALIDATION_PATHS="/*")
   wplan() {  # wplan <case> [NAME=value ...]
     local c="$1"; shift
     wstep "$c" plan MANIFEST="$manifest" "${wsettings[@]}" "$@"
@@ -1154,6 +1208,10 @@ else
   if [[ "$rc" != 1 ]] || ! grep -q "bucket is not an S3 bucket name" "$work/w4.log"; then
     bad "the check step must refuse a bad bucket, in a dry run too: exit $rc"; show w4
   else echo "ok   the workflow's check step refuses a bad setting before the step with the token"; fi
+  wplan w4e DEPLOY_PREFIX=
+  if [[ "$rc" != 1 ]] || ! grep -q "would delete every key of the bucket" "$work/w4e.log"; then
+    bad "the check step must refuse sync_delete with an empty prefix and no sync_delete_whole_bucket: exit $rc"; show w4e
+  else echo "ok   the workflow's check step refuses sync_delete with an empty prefix, in a dry run too"; fi
 
   wdeploy() {  # wdeploy <case> [NAME=value ...]
     local c="$1"; shift

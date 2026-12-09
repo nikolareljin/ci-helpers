@@ -251,7 +251,9 @@ notes:
     provider, STS, S3 and CloudFront on a port each and recomputes
     Signature Version 4 for every S3 and CloudFront request: the objects
     and their Content-Type, the keys `sync_delete` removes and the ones
-    beside the prefix it leaves, a listing of several pages, nothing
+    beside the prefix it leaves, an empty prefix refused without
+    `sync_delete_whole_bucket`, no delete past `max_deletes`, a listing of
+    several pages, nothing
     deleted after a failed upload or a listing cut short, each token and
     key at its one service only, a redirect not followed, a 5xx tried
     again, the emptied environment, the empty PATH, the private HOME and

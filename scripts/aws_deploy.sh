@@ -28,6 +28,11 @@
 #   DEPLOY_ROLE_ARN    plan, deploy: the IAM role to assume
 #   DEPLOY_SYNC_DELETE plan, deploy: true deletes the keys under the prefix
 #                      that are not files of the payload. Default false
+#   DEPLOY_SYNC_DELETE_WHOLE_BUCKET
+#                      plan, deploy: true lets sync_delete run with an empty
+#                      prefix, where it reaches every key. Default false
+#   DEPLOY_MAX_DELETES plan, deploy: the most keys one run deletes; more
+#                      fails the run before any delete. Default 1000
 #   DEPLOY_DISTRIBUTION        plan, deploy: a CloudFront distribution ID
 #                              to invalidate. Default empty: none
 #   DEPLOY_INVALIDATION_PATHS  plan, deploy: the paths. Default /*
@@ -75,7 +80,7 @@ export LC_ALL=C
 # run_api starts aws_s3.py from an emptied environment.
 unset -v here nl cr oidc_token oidc_url api_script api_home py payload bucket prefix region role delete distribution
 unset -v paths target files bytes cleanup_dir here_v src root out tree found list item pypath checked excludes args
-unset -v tmp rc uploaded deleted invalidation note
+unset -v tmp rc uploaded deleted invalidation note whole max_deletes
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fail() { echo "::error::aws_deploy: $*" >&2; exit 1; }
@@ -181,11 +186,12 @@ stage() {
 # check_settings sets.
 api_args() {
   printf '%s\0' "payload=$payload" "bucket=$bucket" "prefix=$prefix" "region=$region" "role=$role" \
-    "distribution=$distribution" "paths=$paths" "delete=$delete"
+    "distribution=$distribution" "paths=$paths" "delete=$delete" "whole=$whole" "max=$max_deletes"
 }
 
 # The settings a dry run can check. Sets payload, bucket, prefix, region,
-# role, delete, distribution, paths, target, files, bytes and py.
+# role, delete, whole, max_deletes, distribution, paths, target, files,
+# bytes and py.
 check_settings() {
   local checked
   local -a args=()
@@ -197,6 +203,8 @@ check_settings() {
   region="${DEPLOY_REGION:-}"
   role="${DEPLOY_ROLE_ARN:-}"
   delete="${DEPLOY_SYNC_DELETE:-false}"
+  whole="${DEPLOY_SYNC_DELETE_WHOLE_BUCKET:-false}"
+  max_deletes="${DEPLOY_MAX_DELETES:-1000}"
   distribution="${DEPLOY_DISTRIBUTION:-}"
   paths="${DEPLOY_INVALIDATION_PATHS:-/*}"
   py="$(python_bin system)"
@@ -219,6 +227,7 @@ describe() {
   echo "files: $files"
   echo "bytes: $bytes"
   echo "sync_delete: $delete"
+  echo "max_deletes: $max_deletes"
   echo "invalidation: ${distribution:-none}"
 }
 
@@ -231,7 +240,7 @@ plan() {
   output "deleted=0"
   output "invalidation_id="
   summary "### AWS deploy" "" "- Target: \`$target\` ($region)" "- Role: \`$role\`" "- Files in the payload: $files" \
-    "- Delete keys that are not in the payload: $delete" "- CloudFront invalidation: ${distribution:-none}" \
+    "- Delete keys that are not in the payload: $delete (at most $max_deletes)" "- CloudFront invalidation: ${distribution:-none}" \
     "" "Checked. This step sent nothing."
 }
 

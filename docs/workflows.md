@@ -867,6 +867,8 @@ Inputs:
 - `bucket` (string, required) - the name of the bucket. An ARN or an `s3://` address is not taken
 - `prefix` (string, default `""`) - a key prefix: a file goes to `<prefix>/<path>`. Empty is the top of the bucket
 - `sync_delete` (boolean, default `false`) - `true` deletes the keys under `prefix` that are not files of the payload, after every upload succeeded
+- `sync_delete_whole_bucket` (boolean, default `false`) - `sync_delete` with an empty `prefix` is refused unless this is `true`
+- `max_deletes` (number, default `1000`) - the most keys one run deletes, from 0 to 1000000. A run that would delete more fails before any delete
 - `cloudfront_distribution_id` (string, default `""`) - a distribution to invalidate after the upload; empty creates no invalidation
 - `invalidation_paths` (string, default `"/*"`) - the paths to invalidate, divided by commas or white space. A `*` is the last character of a path. Checked in every run, sent only with `cloudfront_distribution_id`
 - `payload_excludes` (string, default `""`) - comma-separated rsync exclude patterns, relative to `publish_dir`; a match is not packed
@@ -1008,12 +1010,25 @@ Never packed: a name that starts with a dot, at any depth, except
 
 Without `sync_delete` the deploy adds and replaces objects and deletes
 none. With it, the keys under `<prefix>/` that are not files of the payload
-are deleted: with an empty `prefix`, every other key of the bucket. Keep a
-bucket, or a prefix, for the site alone.
+are deleted. Keep a bucket, or a prefix, for the site alone.
+
+With an empty `prefix` that is every other key of the bucket: logs,
+uploads, another site. The check step refuses it, in a dry run too, unless
+`sync_delete_whole_bucket: true` says the bucket holds this site and
+nothing else.
+
+`max_deletes` bounds one run. A `publish_dir` that points at the wrong
+directory, or a build that wrote half a site, would otherwise delete
+everything the new payload lacks. When the listing holds more keys to
+delete than `max_deletes`, the job fails with their number and the first
+key, and deletes none; the uploaded files stay. Raise `max_deletes` for a
+run that is meant to remove that many.
 
 | Guard | Effect |
 |---|---|
 | An empty payload is refused in `build`, in the check step and by the process that deploys, before any request | It cannot empty the bucket |
+| An empty `prefix` needs `sync_delete_whole_bucket`, checked before the step with the OIDC token | A bucket shared with other data is not emptied by a missing `prefix` |
+| More keys to delete than `max_deletes` (default 1000) deletes none | A wrong or half-built `publish_dir` does not remove a site |
 | Deletes start after every upload succeeded | A failed deploy leaves the old files |
 | A listing that is cut short, or names a key outside the prefix, fails the job | Nothing is deleted from a listing that is not whole |
 | The listing asks for `<prefix>/` with the slash | With `prefix: site/v1`, `site/v10/index.html` and `site/v1.txt` are not listed |
@@ -1060,6 +1075,8 @@ jobs:
       aws_region: us-east-1
       bucket: ${{ vars.SITE_BUCKET }}
       sync_delete: true
+      sync_delete_whole_bucket: true
+      max_deletes: 200
       cloudfront_distribution_id: ${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}
       environment: production
 ```

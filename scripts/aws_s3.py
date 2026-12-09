@@ -6,8 +6,8 @@
     env ACTIONS_ID_TOKEN_REQUEST_URL=... ACTIONS_ID_TOKEN_REQUEST_TOKEN=... \
         /usr/bin/python3 -I aws_s3.py deploy NAME=value ...
 
-    NAME is payload, bucket, prefix, region, role, distribution, paths and
-    delete; each is given once.
+    NAME is payload, bucket, prefix, region, role, distribution, paths,
+    delete, whole and max; each is given once.
 
 payload  The files only. Refused: anything but regular files and
          directories, an empty tree, a name that is not UTF-8 or holds a
@@ -46,8 +46,10 @@ never followed. Plain http is taken for 127.0.0.1 only, where the tests run
 a stand-in. Nothing secret is printed: a message of a service is cut to
 printable ASCII and every token and key is blanked in it.
 
-Nothing is deleted before every file is uploaded, and nothing when the
-listing cannot be read whole. An empty payload is refused before any
+Nothing is deleted before every file is uploaded, nothing when the listing
+cannot be read whole, and nothing when more keys than max would go. With
+delete=true an empty prefix is refused unless whole=true: the deletes
+would reach every key of the bucket. An empty payload is refused before any
 request, so it cannot empty the bucket.
 
 Prints uploaded=<n>, deleted=<n>, invalidation_id=<id> and state=done on
@@ -86,7 +88,8 @@ MAX_KEY = 1024          # bytes of a key
 MAX_PAGES = 10000       # of a listing, 1000 keys each
 MAX_PATHS = 100
 EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
-NAMES = ("payload", "bucket", "prefix", "region", "role", "distribution", "paths", "delete")
+NAMES = ("payload", "bucket", "prefix", "region", "role", "distribution", "paths", "delete", "whole", "max")
+MAX_DELETES = 1000000   # the most max_deletes takes
 
 BAD_CHARS = re.compile(r"[\x00-\x1f\x7f\\]")
 BUCKET_RE = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
@@ -210,8 +213,29 @@ def check_delete(value):
     return value == "true"
 
 
+def check_whole(value):
+    if value not in ("true", "false"):
+        raise Failed("sync_delete_whole_bucket must be true or false")
+    return value == "true"
+
+
+def check_max(value):
+    if not re.fullmatch(r"[0-9]{1,7}", value) or int(value) > MAX_DELETES:
+        raise Failed(f"max_deletes must be a whole number from 0 to {MAX_DELETES}")
+    return int(value)
+
+
 def settings(args):
     """The settings, checked. Returns a dict."""
+    cfg = settings_of(args)
+    if cfg["delete"] and not cfg["prefix"] and not cfg["whole"]:
+        raise Failed("sync_delete with an empty prefix would delete every key of the bucket that is not a file of "
+                     "this deploy. Set a prefix, or set sync_delete_whole_bucket to true when the bucket holds "
+                     "this site and nothing else.")
+    return cfg
+
+
+def settings_of(args):
     return {
         "bucket": check_bucket(args["bucket"]),
         "prefix": check_prefix(args["prefix"]),
@@ -220,6 +244,8 @@ def settings(args):
         "distribution": check_distribution(args["distribution"]),
         "paths": check_paths(args["paths"]),
         "delete": check_delete(args["delete"]),
+        "whole": check_whole(args["whole"]),
+        "max": check_max(args["max"]),
     }
 
 
@@ -624,6 +650,10 @@ def remove(s3, cfg, files):
         gone = sorted(set(listed(s3, cfg)) - keep)
     except UnicodeDecodeError:
         raise Failed("listing the bucket: the answer holds a key that is not UTF-8")
+    if len(gone) > cfg["max"]:
+        raise Failed(f"sync_delete would delete {len(gone)} key(s), more than max_deletes ({cfg['max']}); nothing "
+                     f"was deleted. The first is '{clean(gone[0])}'. If publish_dir is the right directory, raise "
+                     "max_deletes for this run.")
     for key in gone:
         what = f"deleting '{clean(key)}'"
         status, data = s3.call(what, "DELETE", f"/{cfg['bucket']}/{key}")
