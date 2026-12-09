@@ -257,13 +257,13 @@ for label, s in (("check", plan), ("pack", pack)):
         if s["env"][k] != "" and k not in ("LIB", "LIB_HASH") and f'{k}="${k}"' not in s["run"]:
             errs.append(f"{k} is in the {label} step's env and not passed into its clean environment")
 
-# Concurrency: one deploy per bucket and prefix, never cancelled.
+# Concurrency: one deploy per bucket, never cancelled.
 conc = d.get("concurrency") or {}
 if conc.get("cancel-in-progress") != "${{ inputs.dry_run }}":
     errs.append("only a dry run may be cancelled")
-if "inputs.concurrency_key || format('{0}/{1}', inputs.bucket, inputs.prefix)" not in str(conc.get("group")) \
+if "inputs.concurrency_key || inputs.bucket }}" not in str(conc.get("group")) or "inputs.prefix" in str(conc.get("group")) \
         or "inputs.dry_run && github.ref || 'deploy'" not in str(conc.get("group")):
-    errs.append("deploys to one bucket and prefix share a group; dry runs key on the ref")
+    errs.append("deploys to one bucket share a group, whatever the prefix; dry runs key on the ref")
 outs = call["outputs"]
 for name, value in (("deployed", "${{ jobs.deploy.outputs.deployed || 'false' }}"), ("files", "${{ jobs.deploy.outputs.files }}"),
                     ("uploaded", "${{ jobs.deploy.outputs.uploaded || '0' }}"), ("deleted", "${{ jobs.deploy.outputs.deleted || '0' }}"),
@@ -790,6 +790,17 @@ if [[ "$rc" != 1 ]] || ! grep -q "AWS answered 403: StandIn - \*\*\* is the sess
 else
   echo "ok   deploy: a session token in an answer of AWS is blanked in the message that is printed"
 fi
+for code in IDPCommunicationError Throttling; do
+  conf "\"fail\": {\"sts\": [400, 2]}, \"fail_code\": \"$code\""
+  deploy d12c
+  if [[ "$rc" != 0 || "$(api count sts)" != 3 || "$(out d12c deployed)" != true ]]; then
+    bad "STS answering 400 $code twice: exit $rc, $(api count sts) request(s) to STS; expected 3 and a deploy"; show d12c
+  fi
+done
+conf '"fail": {"sts": [400, 1]}, "fail_code": "ValidationError"'
+deploy d12d
+if [[ "$rc" != 1 || "$(api kinds)" != "oidc sts" ]]; then bad "STS answering another 400: exit $rc, requests: $(api kinds); expected one request to STS"; show d12d
+else echo "ok   deploy: STS answering IDPCommunicationError or Throttling is asked again, any other 400 is not"; fi
 conf '"fail": {"put": [500, 100000]}'
 deploy d12b
 if [[ "$rc" != 1 || "$(api count put)" != 4 ]] || ! grep -q "answered 500" "$work/d12b.log"; then
@@ -961,6 +972,20 @@ if [[ "$rc" != 1 || -s "$work/stub.api" ]] || grep -q Traceback "$work/a8.log" |
   bad "aws_s3.py on a name that is not UTF-8: exit $rc, requests: $(api kinds)"; show a8
 else
   echo "ok   aws_s3.py: a name that is not UTF-8 is refused before any request"
+fi
+# Credentials past their life: said so, before any upload or delete.
+conf '"objects": ["old.html"]'
+: > "$work/stub.api"
+rc=0; env -i ACTIONS_ID_TOKEN_REQUEST_TOKEN="$rtoken" ACTIONS_ID_TOKEN_REQUEST_URL="$oidc_url" /usr/bin/python3 -I -B -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+import aws_s3
+aws_s3.LIFETIME = -1
+sys.exit(aws_s3.main(["aws_s3.py", "deploy"] + sys.argv[2:]))' "$lib" "${args[@]}" > "$work/a8b.log" 2>&1 || rc=$?
+if [[ "$rc" != 1 || "$(api kinds)" != "oidc sts" || "$(keys)" != "old.html" ]] || ! grep -q "are not renewed" "$work/a8b.log"; then
+  bad "credentials past their life: exit $rc, requests: $(api kinds)"; show a8b
+else
+  echo "ok   aws_s3.py: credentials past their life sign nothing, and the message says they are not renewed"
 fi
 # An answer with a document type declaration is not parsed.
 if ! python3 -I -B - "$root/scripts" > "$work/a9.log" 2>&1 <<'PY'

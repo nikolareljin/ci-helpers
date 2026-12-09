@@ -76,6 +76,8 @@ AGENT = "ci-helpers-aws-deploy"
 AUDIENCE = "sts.amazonaws.com"
 SESSION = "ci-helpers-aws-deploy"
 DURATION = 3600         # seconds the role's credentials live; the least a role allows as its maximum
+LIFETIME = DURATION - 60  # seconds they are used for
+STS_AGAIN = ("IDPCommunicationError", "Throttling")  # 400s STS documents as worth another try
 TIMEOUT = 60            # one read or write on a connection
 TRIES = 4               # one request, when it gets no answer or a 5xx
 LIMIT = 4 << 20         # of an answer that is read
@@ -467,6 +469,9 @@ class Aws:
         target = encoded + ("?" + "&".join(f"{quote(k)}={quote(v)}" for k, v in query) if query else "")
 
         def make_headers():
+            if time.monotonic() > self.creds["until"]:
+                raise Failed(f"{what}: the role's credentials are {LIFETIME // 60} minutes old and are not renewed. "
+                             "The deploy takes longer than they live; deploy fewer or smaller files in one run.")
             amz_date = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
             signed = {"host": self.origin.name, "x-amz-date": amz_date, "x-amz-content-sha256": payload_hash,
                       "x-amz-security-token": self.creds["token"]}
@@ -528,7 +533,13 @@ def assume_role(region, role, web_token):
                 "Accept": "application/xml"}
 
     try:
-        status, data = origin.call("assuming the role", "POST", "/", make_headers, body=body)
+        for attempt in range(TRIES):
+            asked = time.monotonic()
+            status, data = origin.call("assuming the role", "POST", "/", make_headers, body=body)
+            if status != 400 or first(tree(data), "Code") not in STS_AGAIN or attempt == TRIES - 1:
+                break
+            note(f"assuming the role: STS answered 400{message(data)}, trying again")
+            time.sleep(min(2 ** attempt, 8))
     finally:
         origin.close()
     if status != 200:
@@ -542,6 +553,7 @@ def assume_role(region, role, web_token):
         raise Failed("assuming the role: the answer of STS holds no credentials")
     for value in creds.values():
         secret(value)
+    creds["until"] = asked + LIFETIME
     return creds
 
 

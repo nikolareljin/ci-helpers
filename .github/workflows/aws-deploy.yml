@@ -114,8 +114,8 @@ on:
       cloudfront_distribution_id:
         type: string
         default: ""
-      # The paths to invalidate, divided by commas or white space. Read
-      # only with cloudfront_distribution_id.
+      # The paths to invalidate, divided by commas or white space. Checked
+      # in every run; sent only with cloudfront_distribution_id.
       invalidation_paths:
         type: string
         default: "/*"
@@ -136,7 +136,8 @@ on:
       environment:
         type: string
         default: ""
-      # Empty keys the group on bucket and prefix.
+      # Empty keys the group on bucket: two prefixes of one bucket can
+      # overlap, and sync_delete under one would delete the other's keys.
       concurrency_key:
         type: string
         default: ""
@@ -161,11 +162,11 @@ on:
         description: The ID of the CloudFront invalidation this run created. Empty when none was.
         value: ${{ jobs.deploy.outputs.invalidation_id }}
 
-# One deploy per bucket and prefix at a time, never cancelled: a second run waits for
+# One deploy per bucket at a time, never cancelled: a second run waits for
 # the first. A dry run keys on the ref and gives way to a newer one.
 concurrency:
   group: >-
-    ci-helpers-aws-deploy-${{ inputs.concurrency_key || format('{0}/{1}', inputs.bucket, inputs.prefix) }}-${{
+    ci-helpers-aws-deploy-${{ inputs.concurrency_key || inputs.bucket }}-${{
     inputs.dry_run && github.ref || 'deploy' }}
   cancel-in-progress: ${{ inputs.dry_run }}
 

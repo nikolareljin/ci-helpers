@@ -45,6 +45,7 @@ it changes:
     list_extra     a key added to each page of a listing as it is
     list_cut       true: a page says it is truncated and names no next page
     audience       the `aud` to put in the JWT in place of the one asked for
+    fail_code      the error code of a `fail` answer (default StandIn)
     echo           true: the message of a `fail` answer holds the session
                    token the request carried
 
@@ -202,7 +203,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 text = f"the stand-in answers {status}"
                 if conf.get("echo"):
                     text = f"{self.headers.get('x-amz-security-token')} is the session token of this request"
-                return self.send(status, xml_error("StandIn", text))
+                return self.send(status, xml_error(conf.get("fail_code", "StandIn"), text))
             return getattr(self, f"on_{kind}")(conf, path, query, body, ctype)
 
     def on_oidc(self, conf, path, query, body, ctype):

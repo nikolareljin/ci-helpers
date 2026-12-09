@@ -868,11 +868,11 @@ Inputs:
 - `prefix` (string, default `""`) - a key prefix: a file goes to `<prefix>/<path>`. Empty is the top of the bucket
 - `sync_delete` (boolean, default `false`) - `true` deletes the keys under `prefix` that are not files of the payload, after every upload succeeded
 - `cloudfront_distribution_id` (string, default `""`) - a distribution to invalidate after the upload; empty creates no invalidation
-- `invalidation_paths` (string, default `"/*"`) - the paths to invalidate, divided by commas or white space. A `*` is the last character of a path
+- `invalidation_paths` (string, default `"/*"`) - the paths to invalidate, divided by commas or white space. A `*` is the last character of a path. Checked in every run, sent only with `cloudfront_distribution_id`
 - `payload_excludes` (string, default `""`) - comma-separated rsync exclude patterns, relative to `publish_dir`; a match is not packed
 - `dry_run` (boolean, default `false`) - build, pack and check; the step that asks for the OIDC token is skipped and neither GitHub's OIDC provider nor AWS is contacted
 - `environment` (string, default `""`) - a GitHub Environment for the `deploy` job; not used by a dry run
-- `concurrency_key` (string, default `""`) - deploys to one `bucket` and `prefix` run one at a time and are never cancelled; a key replaces them in the group name
+- `concurrency_key` (string, default `""`) - deploys to one `bucket` run one at a time, whatever the `prefix`, and are never cancelled; a key replaces the bucket in the group name
 - `timeout_minutes` (number, default `30`) - applied to each job
 
 The workflow takes no secret. The job that calls it grants the permission
@@ -930,7 +930,10 @@ CloudFront hosts above only. The bucket is addressed by path, so its name
 is never part of a host name.
 
 A request that gets no answer or a 5xx is tried four times, each try signed
-with its own time. Files are uploaded one at a time, each as one
+with its own time; so is an STS answer of `IDPCommunicationError` or
+`Throttling`. The credentials live for one hour and are not renewed: a
+deploy that is still uploading after 59 minutes fails with a message that
+says so, before any delete. Files are uploaded one at a time, each as one
 `PutObject` of at most 5 GiB.
 
 ### Signing in
@@ -979,10 +982,11 @@ The role's own policy needs no more than this:
 
 | Action | Resource | Needed |
 |---|---|---|
-| `s3:PutObject` | `arn:aws:s3:::<bucket>/<prefix>/*` | Always |
+| `s3:PutObject` | `arn:aws:s3:::<bucket>/<prefix>/*`, or `arn:aws:s3:::<bucket>/*` with an empty `prefix` | Always |
 | `s3:ListBucket` | `arn:aws:s3:::<bucket>` | With `sync_delete` |
-| `s3:DeleteObject` | `arn:aws:s3:::<bucket>/<prefix>/*` | With `sync_delete` |
+| `s3:DeleteObject` | The same as `s3:PutObject` | With `sync_delete` |
 | `cloudfront:CreateInvalidation` | `arn:aws:cloudfront::<account>:distribution/<id>` | With `cloudfront_distribution_id` |
+| `kms:GenerateDataKey` | The bucket's KMS key | When the bucket encrypts with a KMS key |
 
 ### What is deployed
 
