@@ -834,6 +834,277 @@ jobs:
 A pull request can call the same job with `dry_run: true` and no secret: it
 builds, packs and checks, and sends nothing.
 
+## aws-deploy.yml
+
+Workflow: `.github/workflows/aws-deploy.yml`
+
+Purpose: Deploy a directory of built files to an
+[Amazon S3](https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html)
+bucket, and optionally invalidate a CloudFront distribution in front of it.
+The runner builds the site with no credentials, and the deploy assumes an
+IAM role with the job's GitHub OIDC token. There is no stored AWS key.
+
+The bucket, the role and the distribution must exist.
+
+Two jobs:
+
+| Job | Holds | Does |
+|---|---|---|
+| `build` | `contents: read`, no credentials | Checks out the caller, sets up the named toolchains, runs `build_command`, packs `publish_dir` without `payload_excludes` as one tarball with a sha256 manifest |
+| `deploy` | `contents: read` and `id-token: write`; one step passes the OIDC request token on | Checks out nothing of the caller's. Checks the tarball against the manifest, unpacks it with `scripts/safe_untar.py`, checks the settings and the payload, then runs `scripts/aws_deploy.sh` |
+
+Inputs:
+
+- `runner` (string, default `ubuntu-latest`) - the `build` job. It needs `rsync`, `tar` and `python3`; a missing one fails with its name
+- `deploy_runner` (string, default `ubuntu-latest`) - the `deploy` job, which holds `id-token: write`. Linux or macOS with a `/usr/bin/python3` that is 3.8 or later
+- `working_directory` (string, default `"."`) - the project directory: `build_command` runs here
+- `publish_dir` (string, required) - the directory that is deployed, relative to `working_directory`: the built site (`dist`, `build`, `public`, `_site`)
+- `fetch_depth` (number, default `1`), `submodules` (string, default `"false"`)
+- `node_version`, `python_version`, `go_version` (string, default `""`) - toolchains for the build; empty sets none up. `go_version: go.mod` reads `<working_directory>/go.mod`
+- `build_command` (string, default `""`) - runs in `working_directory` and leaves the site in `publish_dir`. Empty deploys `publish_dir` as it is in the checkout
+- `role_arn` (string, required) - the IAM role the `deploy` job assumes: `arn:aws:iam::<account>:role/<name>`
+- `aws_region` (string, required) - the region of the bucket, such as `us-east-1`. STS is asked in the same region. The China and GovCloud regions are not taken
+- `bucket` (string, required) - the name of the bucket. An ARN or an `s3://` address is not taken
+- `prefix` (string, default `""`) - a key prefix: a file goes to `<prefix>/<path>`. Empty is the top of the bucket
+- `sync_delete` (boolean, default `false`) - `true` deletes the keys under `prefix` that are not files of the payload, after every upload succeeded
+- `sync_delete_whole_bucket` (boolean, default `false`) - `sync_delete` with an empty `prefix` is refused unless this is `true`
+- `max_deletes` (number, default `1000`) - the most keys one run deletes, from 0 to 1000000. A run that would delete more fails before any delete
+- `cloudfront_distribution_id` (string, default `""`) - a distribution to invalidate after the upload; empty creates no invalidation
+- `invalidation_paths` (string, default `"/*"`) - the paths to invalidate, divided by commas or white space. A `*` is the last character of a path. Checked in every run, sent only with `cloudfront_distribution_id`
+- `payload_excludes` (string, default `""`) - comma-separated rsync exclude patterns, relative to `publish_dir`; a match is not packed
+- `dry_run` (boolean, default `false`) - build, pack and check; the step that asks for the OIDC token is skipped and neither GitHub's OIDC provider nor AWS is contacted
+- `environment` (string, default `""`) - a GitHub Environment for the `deploy` job; not used by a dry run
+- `concurrency_key` (string, default `""`) - deploys to one `bucket` run one at a time, whatever the `prefix`, and are never cancelled; a key replaces the bucket in the group name
+- `timeout_minutes` (number, default `30`) - applied to each job
+
+The workflow takes no secret. The job that calls it grants the permission
+the `deploy` job declares, in a dry run too:
+
+```yaml
+permissions:
+  contents: read
+  id-token: write
+```
+
+Outputs: `deployed` (`true` when this run uploaded every file, deleted what
+`sync_delete` names and created the invalidation that was asked for),
+`files` (the number of files in the payload), `uploaded` (the number of
+files this run uploaded), `deleted` (the number of keys this run deleted),
+`invalidation_id` (the ID of the CloudFront invalidation; empty when none
+was created).
+
+`role_arn`, `bucket` and `cloudfront_distribution_id` are identifiers, not
+credentials. Keep them in repository or Environment variables (`vars`).
+
+### No AWS CLI and no sign-in action
+
+The AWS CLI and a standard-library client were weighed against each other
+for what the step with credentials has to trust:
+
+| | AWS CLI v2 | `scripts/aws_s3.py` |
+|---|---|---|
+| Size | An 80 MB zip per platform that carries its own Python and botocore | One file, the Python standard library |
+| Pin | AWS publishes a PGP signature for the zip, not a digest; a pin is a version and a sha256 per platform, refreshed for each release | The file is part of the library copy the step checks by hash |
+| Reads on the runner | `~/.aws/config`, `~/.aws/credentials`, every `AWS_*` variable, proxy variables | The files of the payload |
+| Starts | A `credential_process` its configuration names | Nothing |
+| Endpoints | Any, from `AWS_ENDPOINT_URL` or the configuration | Three hosts, fixed in the file |
+| API surface | Every AWS service | Six calls |
+
+The CLI preinstalled on GitHub's runners is not pinned at all: it is the
+version of the runner image.
+
+The `deploy` job runs `scripts/aws_s3.py`, which makes these requests and
+no other:
+
+1. `GET` on the address the runner gives the job, with `audience=sts.amazonaws.com`: the job's OIDC token.
+2. `POST https://sts.<aws_region>.amazonaws.com/` with `AssumeRoleWithWebIdentity`: credentials of `role_arn` that live for one hour.
+3. `PUT https://s3.<aws_region>.amazonaws.com/<bucket>/<key>` for each file ([PutObject](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html)), with the sha256 of the file in the signature. Pages (`.html`) go last, so a page that is live names files that are there.
+4. With `sync_delete`: `GET .../<bucket>?list-type=2&prefix=<prefix>/` until the listing ends, then `DELETE .../<bucket>/<key>` for each key that is not a file of the payload.
+5. With `cloudfront_distribution_id`: `POST https://cloudfront.amazonaws.com/2020-05-31/distribution/<id>/invalidation`.
+
+Requests 3 to 5 are signed with
+[Signature Version 4](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv4.html).
+The process reads the files of the payload and nothing else on the runner,
+starts no other program, and follows no redirect. No input, variable or
+answer changes a host: the request token goes to the runner's address only,
+the OIDC token to STS only, and the role's credentials to the S3 and
+CloudFront hosts above only. The bucket is addressed by path, so its name
+is never part of a host name.
+
+A request that gets no answer or a 5xx is tried four times, each try signed
+with its own time; so is an STS answer of `IDPCommunicationError` or
+`Throttling`. The credentials live for one hour and are not renewed: a
+deploy that is still uploading after 59 minutes fails with a message that
+says so, before any delete. Files are uploaded one at a time, each as one
+`PutObject` of at most 5 GiB.
+
+### Signing in
+
+The `deploy` job holds `id-token: write`. The runner then offers every step
+of that job an address and a request token
+(`ACTIONS_ID_TOKEN_REQUEST_URL`, `ACTIONS_ID_TOKEN_REQUEST_TOKEN`). The
+library steps before the deploy step start from an emptied environment, so
+neither reaches them; the deploy step is the one step that passes them on,
+to one process. The two actions in the job are GitHub's own
+(`actions/checkout` of this library and `actions/download-artifact`),
+pinned by commit. That process starts from an emptied environment with a
+`PATH` that holds no program and a private `HOME` that is removed when the
+step ends. The request token is never a command-line argument, and the
+OIDC token and the role's credentials never leave the process: they are
+not written to a file, an output or the log.
+
+AWS decides who gets the role. Create an IAM OIDC identity provider for
+`https://token.actions.githubusercontent.com` with the audience
+`sts.amazonaws.com`, and give the role a trust policy that names the
+repository and, better, the Environment:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Principal": { "Federated": "arn:aws:iam::111122223333:oidc-provider/token.actions.githubusercontent.com" },
+    "Action": "sts:AssumeRoleWithWebIdentity",
+    "Condition": {
+      "StringEquals": {
+        "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+        "token.actions.githubusercontent.com:sub": "repo:octo-org/octo-site:environment:production"
+      }
+    }
+  }]
+}
+```
+
+A trust policy with no `sub` condition lets every repository on GitHub
+assume the role. With `environment: production` the token's `sub` is
+`repo:<owner>/<repo>:environment:production`, and that Environment's
+protection rules (branches, required reviewers) stand in front of the job.
+
+The role's own policy needs no more than this:
+
+| Action | Resource | Needed |
+|---|---|---|
+| `s3:PutObject` | `arn:aws:s3:::<bucket>/<prefix>/*`, or `arn:aws:s3:::<bucket>/*` with an empty `prefix` | Always |
+| `s3:ListBucket` | `arn:aws:s3:::<bucket>` | With `sync_delete` |
+| `s3:DeleteObject` | The same as `s3:PutObject` | With `sync_delete` |
+| `cloudfront:CreateInvalidation` | `arn:aws:cloudfront::<account>:distribution/<id>` | With `cloudfront_distribution_id` |
+| `kms:GenerateDataKey` | The bucket's KMS key | When the bucket encrypts with a KMS key |
+
+### What is deployed
+
+The files of `publish_dir`, each as one object. A symlink is deployed as
+the file or directory it points at. The `Content-Type` comes from the last
+extension of the name, from a table in `scripts/aws_s3.py` (`.html`,
+`.css`, `.js`, `.mjs`, `.json`, `.map`, `.webmanifest`, `.xml`, `.txt`,
+`.svg`, `.png`, `.jpg`, `.gif`, `.webp`, `.avif`, `.ico`, `.woff`,
+`.woff2`, `.ttf`, `.pdf`, `.wasm`, `.mp4`, `.webm`, `.mp3` and others); any
+other name is `application/octet-stream`. No charset is added. No
+`Cache-Control` and no ACL is set: the bucket's policy decides who reads
+an object.
+
+Never packed: a name that starts with a dot, at any depth, except
+`.well-known` (so `.git`, `.env` and `.aws` are not published), and
+`__MACOSX`.
+
+### sync_delete
+
+Without `sync_delete` the deploy adds and replaces objects and deletes
+none. With it, the keys under `<prefix>/` that are not files of the payload
+are deleted. Keep a bucket, or a prefix, for the site alone.
+
+With an empty `prefix` that is every other key of the bucket: logs,
+uploads, another site. The check step refuses it, in a dry run too, unless
+`sync_delete_whole_bucket: true` says the bucket holds this site and
+nothing else.
+
+`max_deletes` bounds one run. A `publish_dir` that points at the wrong
+directory, or a build that wrote half a site, would otherwise delete
+everything the new payload lacks. When the listing holds more keys to
+delete than `max_deletes`, the job fails with their number and the first
+key, and deletes none; the uploaded files stay. Raise `max_deletes` for a
+run that is meant to remove that many.
+
+| Guard | Effect |
+|---|---|
+| An empty payload is refused in `build`, in the check step and by the process that deploys, before any request | It cannot empty the bucket |
+| An empty `prefix` needs `sync_delete_whole_bucket`, checked before the step with the OIDC token | A bucket shared with other data is not emptied by a missing `prefix` |
+| More keys to delete than `max_deletes` (default 1000) deletes none | A wrong or half-built `publish_dir` does not remove a site |
+| Deletes start after every upload succeeded | A failed deploy leaves the old files |
+| A listing that is cut short, or names a key outside the prefix, fails the job | Nothing is deleted from a listing that is not whole |
+| The listing asks for `<prefix>/` with the slash | With `prefix: site/v1`, `site/v10/index.html` and `site/v1.txt` are not listed |
+
+### What the deploy refuses
+
+| Refused | Why |
+|---|---|
+| A `bucket` that is not a general purpose bucket name: capital letters, `_`, a `/`, an ARN, an `s3://` address, an IP address, a directory bucket (`--x-s3`), an access point alias | It names the bucket in the request path |
+| A `prefix` that starts with `/`, holds an empty, `.` or `..` part, or a character other than letters, digits, `.`, `_`, `-` and `/` | It is the start of every key |
+| An `aws_region` that is not a region of the `aws` partition | It is part of two host names |
+| A `role_arn` that is not `arn:aws:iam::<12 digits>:role/<name>` | It is sent to STS |
+| A `cloudfront_distribution_id` that is not capital letters and digits; an invalidation path that does not start with `/`, is not printable ASCII or has a `*` before its end | They are sent to CloudFront |
+| A symlink that is absolute, holds `..`, points at something that is not packed or points at a directory it is in; a device, a fifo, a socket; a file name with a control character or a backslash, or that is not UTF-8 | Leave it out with `payload_excludes` |
+| A file over 5 GiB; a key over 1024 bytes | The limits of one S3 upload and of a key |
+| An empty `publish_dir` | Nothing is deployed from it |
+| A symlink or a dot name in the payload the `deploy` job unpacks | The pack step leaves none, so the tarball was not made by it |
+| A payload over 8 GiB or 500000 entries | The limits of `scripts/safe_untar.py` |
+| A redirect from any service | It is not followed. From S3 it means the bucket is in another region than `aws_region` |
+
+A refused payload fails the `build` job where it was made, and the `deploy`
+job in a dry run too, in the step before the one that asks for the OIDC
+token.
+
+Example (build and deploy on a push to `main`):
+
+```yaml
+name: Deploy
+on:
+  push:
+    branches: [ main ]
+
+jobs:
+  deploy:
+    permissions:
+      contents: read
+      id-token: write
+    uses: nikolareljin/ci-helpers/.github/workflows/aws-deploy.yml@production
+    with:
+      node_version: "22"
+      build_command: npm ci && npm run build
+      publish_dir: dist
+      role_arn: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+      aws_region: us-east-1
+      bucket: ${{ vars.SITE_BUCKET }}
+      sync_delete: true
+      sync_delete_whole_bucket: true
+      max_deletes: 200
+      cloudfront_distribution_id: ${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}
+      environment: production
+```
+
+Example (a site under a prefix, with no deletes and no CloudFront):
+
+```yaml
+jobs:
+  docs:
+    permissions:
+      contents: read
+      id-token: write
+    uses: nikolareljin/ci-helpers/.github/workflows/aws-deploy.yml@production
+    with:
+      working_directory: apps/docs
+      python_version: "3.12"
+      build_command: pip install -r requirements.txt && mkdocs build
+      publish_dir: site
+      role_arn: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+      aws_region: eu-west-1
+      bucket: ${{ vars.DOCS_BUCKET }}
+      prefix: docs/latest
+```
+
+A pull request can call the same job with `dry_run: true`: it builds, packs
+and checks, and sends nothing. The calling job still grants
+`id-token: write`.
+
 ## Release Build Overview
 
 Workflow: `.github/workflows/release-build.yml`
