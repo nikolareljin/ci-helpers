@@ -479,6 +479,16 @@ deploy d13b; failed d13b "an update never answered, and the service cannot be re
 conf "$inst" '"faults": {"update": [400]}'
 deploy d13c; failed d13c "an update answered 400 is a refusal, not an unsure write" "read update" "Railway answered 400 and no JSON object"
 if grep -q "may name the new image" "$work/d13c.log"; then bad "an update answered 400 is reported as one Railway may have taken"; fi
+inst_r="$(inst_json "$old_image" | sed 's/}$/, "numReplicas": 3, "region": "us-west2"}/')"
+conf "$inst_r" '"update_sets": {"numReplicas": 1}'
+deploy d13d; failed d13d "an update that resets the replicas is not deployed" "read update read" "changed the replica settings from numReplicas=3 region=us-west2 to numReplicas=1 region=us-west2"
+if ! grep -q "No deployment was started" "$work/d13d.log"; then bad "an update that resets the replicas does not say no deployment was started"; show d13d; fi
+conf "$inst_r" '"update_sets": {"region": null}'
+deploy d13e; failed d13e "an update that clears the region is not deployed" "read update read" "to numReplicas=3 region=none"
+conf "$inst_r"
+deploy d13f
+if [[ "$rc" != 0 || "$(ops)" != "read update read deploy status" ]]; then bad "an update that keeps the replicas: exit $rc, $(ops)"; show d13f
+else echo "ok   deploy: an update that keeps the replica settings is deployed"; fi
 conf "$inst" '"faults": {"update": ["false"]}'
 deploy d14
 if [[ "$rc" != 0 || "$(ops)" != "read update read deploy status" ]]; then bad "an update answered false and taken: exit $rc, $(ops)"; show d14

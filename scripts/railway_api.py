@@ -19,7 +19,8 @@ deploy   The checks, then these POSTs to backboard.railway.com/graphql/v2,
                                    input: {source: {image}})
                                   the image, when the service names
                                   another one
-    query    serviceInstance      again: the source names the image now
+    query    serviceInstance      again: the source names the image now,
+                                  and numReplicas and region are unchanged
     mutation serviceInstanceDeployV2(serviceId, environmentId)
                                   a deployment of the service; its ID
     query    deployment(id)       until it is SUCCESS, failed or wait is
@@ -82,7 +83,7 @@ DONE = ("SUCCESS", "SLEEPING")
 FAILED = ("FAILED", "CRASHED", "REMOVED", "REMOVING", "SKIPPED")
 
 READ = ("query ($s: String!, $e: String!) { serviceInstance(serviceId: $s, environmentId: $e) "
-        "{ serviceId environmentId source { image repo } service { projectId } } }")
+        "{ serviceId environmentId numReplicas region source { image repo } service { projectId } } }")
 UPDATE = ("mutation ($s: String!, $e: String!, $i: String!) { serviceInstanceUpdate(serviceId: $s, "
           "environmentId: $e, input: { source: { image: $i } }) }")
 DEPLOY = "mutation ($s: String!, $e: String!) { serviceInstanceDeployV2(serviceId: $s, environmentId: $e) }"
@@ -318,7 +319,7 @@ def errors(value):
 
 # ------------------------------------------------------------------- deploy
 def read_instance(api, cfg):
-    """The service in the environment, checked. Returns its source image."""
+    """The service in the environment, checked. Returns its source image and its replica settings."""
     data = api.call("reading the service", READ, {"s": cfg["service"], "e": cfg["environment"]})
     inst = data.get("serviceInstance")
     if not isinstance(inst, dict):
@@ -338,11 +339,26 @@ def read_instance(api, cfg):
                      "source; change it to an image service in Railway first, or deploy it another way. Nothing "
                      "was written.")
     image = source.get("image")
-    return image if isinstance(image, str) else ""
+    return (image if isinstance(image, str) else ""), scale(inst)
 
 
-def set_image(api, cfg):
-    """Writes the image to the service's source; checks it was taken."""
+def scale(inst):
+    """The replica settings a read shows, as text: numReplicas and region."""
+    replicas, region = inst.get("numReplicas"), inst.get("region")
+    if replicas is not None and (isinstance(replicas, bool) or not isinstance(replicas, int)):
+        raise Failed("reading the service: numReplicas is not a number")
+    if region is not None and (not isinstance(region, str) or not re.fullmatch(r"[a-z0-9-]{1,64}", region)):
+        raise Failed("reading the service: region is not a region name")
+    return f"numReplicas={'none' if replicas is None else replicas} region={region or 'none'}"
+
+
+def set_image(api, cfg, before):
+    """Writes the image to the service's source; checks it was taken and left the replicas as they were.
+
+    One report says an update that names only the source set the replicas
+    back to 1. A deployment would then run with fewer replicas, so none is
+    started.
+    """
     try:
         data = api.call("setting the image", UPDATE, {"s": cfg["service"], "e": cfg["environment"], "i": cfg["image"]},
                         write=True)
@@ -351,15 +367,19 @@ def set_image(api, cfg):
     except Unsure as exc:
         note(f"{clean(exc, 400)}. Reading the service to see.")
         try:
-            taken = read_instance(api, cfg) == cfg["image"]
+            image, after = read_instance(api, cfg)
         except Failed:
-            taken = False
-        if not taken:
+            image, after = "", before
+        if image != cfg["image"]:
             print("unsure=update", flush=True)
             raise
-        return
-    if read_instance(api, cfg) != cfg["image"]:
-        raise Failed("Railway took the image and the service names another one: something else wrote it since")
+    else:
+        image, after = read_instance(api, cfg)
+        if image != cfg["image"]:
+            raise Failed("Railway took the image and the service names another one: something else wrote it since")
+    if after != before:
+        raise Failed(f"the image update changed the replica settings from {before} to {after}. No deployment was "
+                     "started; restore them in Railway, then run the deploy again.")
 
 
 def wait_for(api, cfg, deployment):
@@ -400,11 +420,11 @@ def deploy(args):
     api = Api(cfg["kind"])
     api.token = token
     try:
-        current = read_instance(api, cfg)
+        current, before = read_instance(api, cfg)
         if current == cfg["image"]:
             note("The service names the image already; it is deployed again.")
         else:
-            set_image(api, cfg)
+            set_image(api, cfg, before)
         try:
             data = api.call("starting the deployment", DEPLOY, {"s": cfg["service"], "e": cfg["environment"]},
                             write=True, retry=False)

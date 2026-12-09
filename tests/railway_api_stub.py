@@ -118,12 +118,15 @@ class Handler(BaseHTTPRequestHandler):
                     value = {"data": {"serviceInstance": {
                         "serviceId": inst["serviceId"], "environmentId": inst["environmentId"],
                         "source": {"image": inst.get("image"), "repo": inst.get("repo")},
+                        "numReplicas": inst.get("numReplicas"), "region": inst.get("region"),
                         "service": {"projectId": inst["projectId"]}}}}
             elif op == "update":
                 if not inst or var.get("s") != inst["serviceId"]:
                     value = {"errors": [{"message": "Service not found"}], "data": None}
                 else:
                     inst["image"] = var.get("i")
+                    # What one report says an update with only a source does.
+                    inst.update(cfg.get("update_sets") or {})
                     value = {"data": {"serviceInstanceUpdate": action != "false"}}
             elif op == "deploy":
                 held["deploys"] += 1

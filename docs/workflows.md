@@ -1869,7 +1869,7 @@ and the deploy names its digest.
 
 1. `serviceInstance(serviceId, environmentId)`: the service, its project and its source.
 2. `serviceInstanceUpdate(serviceId, environmentId, input: {source: {image}})`: the image, unless the service names it already.
-3. `serviceInstance` again: the source names the image.
+3. `serviceInstance` again: the source names the image, and `numReplicas` and `region` are what they were before the update.
 4. `serviceInstanceDeployV2(serviceId, environmentId)`: a deployment, and its ID.
 5. `deployment(id)` until it is `SUCCESS` or `SLEEPING`, `FAILED`, `CRASHED`, `REMOVED`, `REMOVING` or `SKIPPED`, or `wait_seconds` is over.
 
@@ -1888,6 +1888,7 @@ a private `HOME` removed on exit.
 | The image update gets no answer or a 5xx | It is tried again: it names its value. When the last try gets no clear answer, the service is read, and a source that names the image counts |
 | Starting the deployment gets no answer, a 5xx or a redirect | It is not sent again. The job fails and says Railway may have started one |
 | Railway answers a GraphQL error | The job fails with Railway's message. On starting the deployment it also says Railway may have started one: Railway answers an internal error the same way |
+| The image update changes `numReplicas` or `region` | No deployment is started. The job fails, names both settings, and says to restore them in Railway. `multiRegionConfig` cannot be read back, so it is not compared |
 | Railway starts a deployment on the image update by itself | Not seen: setting the source does not deploy. If it did, the deployment this job starts replaces it and is the one watched |
 | The deployment ends `FAILED`, `CRASHED`, `REMOVED`, `REMOVING` or `SKIPPED` | The job fails and names the deployment |
 | The deployment takes longer than `wait_seconds` | The job fails. Railway goes on with it |
