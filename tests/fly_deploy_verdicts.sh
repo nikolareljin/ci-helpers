@@ -60,6 +60,15 @@ for tool in python3 rsync tar; do
   command -v "$tool" >/dev/null 2>&1 || { echo "FAIL premise: $tool is not installed" >&2; exit 1; }
 done
 
+# The scripts' own variable names, and what tests/deploy_script_env.py
+# requires of a script: it unsets every function it inherited, then its own
+# names, before anything else.
+python3 "$root/tests/deploy_script_env.py" "$script" > "$work/own-names" || exit 1
+python3 "$root/tests/deploy_script_env.py" "$installer" > "$work/own-names-install" || exit 1
+fn_env=()  # fn_setup fills it
+# shellcheck source=/dev/null
+. "$root/tests/deploy_env_cases.sh"
+
 # ---------------------------------------------------------------- the wiring
 # The run scripts and the env keys of the steps, once. An expression in a
 # run script would run unrendered here.
@@ -128,25 +137,6 @@ if started != ['"${args[@]}"', "agent", "version"]:
     errs.append(f"fly_deploy.sh starts flyctl as {started}; expected version, deploy and agent stop on exit")
 if src_code.count('FLY_API_TOKEN="$token"') != 1:
     errs.append("fly_deploy.sh passes the token to exactly one command")
-# The script's own variable names, from every assignment, `local`,
-# `declare`, `for`, `read`, `printf -v` and `mapfile` in it. One the caller
-# exported stays exported, with the value the script gives it, unless the
-# script unsets it first.
-plain = re.sub(r"'[^'\n]*'", "''", src_code)
-own = set(re.findall(r"(?m)(?:^|[;&|(]|\b(?:then|do|else)\b)\s*([a-z_][a-z0-9_]*)\+?=", plain))
-for rest in re.findall(r"\b(?:(?:local|declare|typeset|readonly)\s+|(?:read|mapfile|readarray)\s+(?=-))([^;<\n]*)", plain):
-    rest = re.sub(r'=(?:"[^"]*"|\S*)', "", rest)
-    own.update(n for n in re.findall(r"(?:^|\s)([a-z_][a-z0-9_]*)", rest) if n != "_")
-own.update(re.findall(r"\bfor\s+([a-z_][a-z0-9_]*)\s+in\b|\bprintf\s+-v\s+([a-z_][a-z0-9_]*)", plain))
-own = {n for group in own for n in ([group] if isinstance(group, str) else group) if n}
-first = re.search(r"(?m)^[a-z_][a-z0-9_]*=|^[a-z_][a-z0-9_]*\(\)", src_code).start()
-unset = set(" ".join(re.findall(r"(?m)^unset -v (.*)$", src_code[:first])).split())
-if own - unset:
-    errs.append(f"fly_deploy.sh does not unset its own {sorted(own - unset)} before its first assignment: "
-                "a caller's export of that name would reach every child")
-if unset - own:
-    errs.append(f"fly_deploy.sh unsets {sorted(unset - own)}, which it never assigns")
-open(f"{work}/own-names", "w").write("".join(f"{name}\n" for name in sorted(own)))
 for name in ins:
     if re.search(r"(arg|flag|option|extra|token)", name):
         errs.append(f"input {name} looks like a way to pass flyctl arguments or the token")
@@ -330,18 +320,6 @@ echo "the runner's stdin" > "$work/stdin"
 own_env=()
 while IFS= read -r own_name; do own_env+=("$own_name=caller-$own_name"); done < "$work/own-names"
 [[ ${#own_env[@]} -ge 20 ]] || { echo "FAIL premise: fly_deploy.sh has ${#own_env[@]} variables of its own; expected 20 or more" >&2; exit 1; }
-# own_reached < <env record>: the lower-case names in it. An empty record
-# is reported too, and the callers report a missing one: neither shows
-# that nothing reached the tool.
-own_reached() {
-  local line seen=0
-  while IFS= read -r line; do
-    seen=1
-    line="${line%%=*}"
-    if [[ "$line" != _ && "$line" =~ ^[a-z_][a-z0-9_]*$ ]]; then printf '%s ' "$line"; fi
-  done
-  [[ "$seen" == 1 ]] || printf '(an empty record) '
-}
 run() {
   local c="$1" mode="$2"; shift 2
   : > "$work/$c.out"; : > "$work/$c.summary"; : > "$work/calls"
@@ -381,6 +359,7 @@ while [ \$# -gt 0 ]; do
   case "\$1" in -o) out="\$2"; shift 2 ;; --proto|--proto-redir|--retry|--retry-delay) shift 2 ;; -*) shift ;; *) url="\$1"; shift ;; esac
 done
 echo "\$url" >> "$work/curl.calls"
+/usr/bin/env > "$work/curl.env"
 cp "$work/fake.tar.gz" "\$out"
 EOF
 cat > "$work/bin/uname" <<EOF
@@ -393,13 +372,18 @@ platform() { printf 'FAKE_OS=%s\nFAKE_ARCH=%s\n' "$1" "$2" > "$work/uname.conf";
 write_pins() {  # write_pins <version> <linux x86_64 digest>
   printf '# a comment\nFLYCTL_VERSION=%s\nFLYCTL_SHA256_LINUX_X86_64=%s\nFLYCTL_SHA256_MACOS_ARM64=%s\n' "$1" "$2" "$fake_sha" > "$work/pins.env"
 }
-install() {  # install <case>
+# The installer's own variable names, exported by the caller: every install
+# gets them, and none may reach curl.
+own_install_env=()
+while IFS= read -r own_name; do own_install_env+=("$own_name=caller-$own_name"); done < "$work/own-names-install"
+[[ ${#own_install_env[@]} -ge 10 ]] || { echo "FAIL premise: install_flyctl.sh has ${#own_install_env[@]} variables of its own; expected 10 or more" >&2; exit 1; }
+install() {  # install <case> [NAME=value ...]
   local c="$1"; shift
   : > "$work/$c.out"; : > "$work/curl.calls"
-  rm -rf "$work/irt"; mkdir "$work/irt"
+  rm -rf "$work/irt" "$work/curl.env"; mkdir "$work/irt"
   rc=0
   env -i PATH="$work/bin:$real_path" HOME="$work/home" RUNNER_TEMP="$work/irt" GITHUB_OUTPUT="$work/$c.out" \
-    TOOLCHAIN_PINS="$work/pins.env" "$@" /bin/bash "$installer" > "$work/$c.log" 2>&1 || rc=$?
+    TOOLCHAIN_PINS="$work/pins.env" "${own_install_env[@]}" "$@" /bin/bash "$installer" > "$work/$c.log" 2>&1 || rc=$?
 }
 install_refused() {  # <case> <label> <exit> <message> <curl may have run: yes|no>
   if [[ "$rc" != "$3" ]] || ! grep -q -F -- "$4" "$work/$1.log"; then
@@ -418,8 +402,11 @@ install_refused() {  # <case> <label> <exit> <message> <curl may have run: yes|n
 platform Linux x86_64; write_pins 9.8.7 "$fake_sha"
 install i1
 bin="$(out i1 flyctl)"
+reached="$(own_reached < "$work/curl.env" || echo '(no record) ')"
 if [[ "$rc" != 0 || "$(out i1 version)" != 9.8.7 || ! -x "$bin" || "$bin" != "$work/irt/flyctl."*/bin/flyctl ]]; then
   bad "install on Linux x86_64: exit $rc, flyctl '$bin'"; show i1
+elif [[ -n "$reached" ]]; then
+  bad "install: the caller's export of the script's own ${reached}reached curl"
 elif [[ "$(cat "$work/curl.calls")" != "https://github.com/superfly/flyctl/releases/download/v9.8.7/flyctl_9.8.7_Linux_x86_64.tar.gz" ]]; then
   bad "install on Linux x86_64 fetched $(cat "$work/curl.calls")"
 elif [[ -n "$(find "$work/irt" -name '*.tar.gz' -print -quit)" ]]; then
@@ -894,6 +881,18 @@ else
   echo "ok   plan: the fixture's config passes the check"
 fi
 chmod -R u+w "$work/cp" 2>/dev/null || true; rm -rf "$work/cp"
+
+# ------------------------------------------ functions the caller exported
+fn_setup "$script" "$installer"
+fn_premise "$script" plan
+: > "$work/stub.conf"
+stage f1 "$src" "" "${fn_env[@]}"; fn_case f1 "stage"
+plan f2 "${fn_env[@]}"; fn_case f2 "plan" "$work/calls.version-env"
+deploy f3 "${fn_env[@]}"; fn_case f3 "deploy" "$work/calls.version-env" "$work/calls.env"
+mv "$work/pkg/other" "$work/pkg/flyctl"; tar -czf "$work/fake.tar.gz" -C "$work/pkg" flyctl
+platform Linux x86_64; write_pins 9.8.7 "$(sha "$work/fake.tar.gz" | cut -d' ' -f1)"
+fn_premise "$installer" "" TOOLCHAIN_PINS="$work/pins.env"
+install f4 "${fn_env[@]}"; fn_case f4 "install" "$work/curl.env"
 
 # ---------------------------------------------- the workflow's steps, as written
 if [[ ! -x /usr/bin/python3 || ! -x /usr/bin/rsync && ! -x /bin/rsync ]]; then
