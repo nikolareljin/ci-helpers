@@ -51,6 +51,8 @@ it changes:
     no_etag        true: a read of the service answers without its etag
     fail           {kind: [status, times]}: answer that status for the first
                    `times` requests of that kind since CONF_FILE last changed
+    drop           {kind: times}: take the first `times` requests of that
+                   kind as usual, then close the connection with no answer
     redirect       {kind: url}: answer 307 there
     audience       the `aud` to put in the JWT in place of the one asked for
     allowed_audience
@@ -132,11 +134,15 @@ def load_conf():
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     service = ""
+    dropping = False
 
     def log_message(self, *args):
         pass
 
     def send(self, status, text="", headers=()):
+        if self.dropping:  # the request was taken; the connection ends with no answer
+            self.close_connection = True
+            return
         data = text.encode()
         self.send_response(status)
         self.send_header("content-type", "application/json; charset=UTF-8")
@@ -176,6 +182,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         kind = self.kind(path)
         entry = {"service": self.service, "kind": kind, "method": self.command, "path": self.path,
                  "headers": {k.lower(): v for k, v in self.headers.items()}, "body": body.decode("utf-8", "replace")}
+        self.dropping = False
         with LOCK:
             conf = load_conf()
             with open(STATE["log"], "a", encoding="utf-8") as log:
@@ -191,6 +198,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if conf.get("echo"):
                     text = f"{self.bearer()} is the token of this request"
                 return self.send(status, error(status, "STAND_IN", text))
+            if STATE["failed"].get(f"drop {kind}", 0) < int((conf.get("drop") or {}).get(kind, 0)):
+                STATE["failed"][f"drop {kind}"] = STATE["failed"].get(f"drop {kind}", 0) + 1
+                self.dropping = True
             try:
                 value = json.loads(body.decode("utf-8")) if body else {}
             except ValueError:

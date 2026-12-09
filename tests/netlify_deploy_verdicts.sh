@@ -708,12 +708,40 @@ if [[ "$rc" != 0 || "$(api count create)" != 2 || "$(api count upload)" != 6 ]];
 else
   echo "ok   deploy: a 429 is waited out, on the create too"
 fi
-conf "{\"token\": \"$token\", \"fail\": {\"create\": [500, 1]}}"
-deploy d15
-if [[ "$rc" != 1 || "$(api kinds)" != "create" ]] || ! grep -q "the API answered 500" "$work/d15.log"; then
-  bad "a create answered 500: exit $rc, requests: $(api kinds); expected one request, not a second deploy"; show d15
+# A create that gets no clear answer may have made a deploy: it is not sent
+# again, nothing can cancel it, and the step says so. A create Netlify
+# refuses made none.
+for how in '"fail": {"create": [500, 1]}' '"drop": {"create": 1}' "\"redirect\": {\"create\": \"http://127.0.0.1:$other_port/api/v1/sites/$site/deploys\"}"; do
+  conf "{\"token\": \"$token\", $how}"
+  deploy d15
+  if [[ "$rc" != 1 || "$(api kinds)" != "create" || "$(out d15 deployed)" == true || -s "$work/other.api" ]] \
+     || ! grep -q "It is not sent again: Netlify may have taken it" "$work/d15.log" \
+     || ! grep -q "A deploy may have been created, and nothing cancelled it" "$work/d15.log" || grep -q "No deploy was created" "$work/d15.log"; then
+    bad "a create with no clear answer ($how): exit $rc, requests: $(api kinds); expected one request and a step that says a deploy may exist"; show d15
+  fi
+done
+echo "ok   deploy: a create that gets a 5xx, no answer or a redirect is not sent twice, and the step says a deploy may have been created"
+conf "{\"token\": \"$token\", \"fail\": {\"create\": [422, 1]}}"
+deploy d15b
+if [[ "$rc" != 1 || "$(api kinds)" != "create" ]] || ! grep -q "No deploy was created" "$work/d15b.log" || grep -q "may have been created" "$work/d15b.log"; then
+  bad "a create Netlify refuses: exit $rc, requests: $(api kinds); expected a step that says no deploy was created"; show d15b
 else
-  echo "ok   deploy: a create that is answered 500 is not sent twice"
+  echo "ok   deploy: a create Netlify refuses fails the step, which says no deploy was created"
+fi
+conf "{\"token\": \"$token\", \"final_state\": \"error\", \"drop\": {\"cancel\": 1}}"
+deploy d15c
+if [[ "$rc" != 1 || "$(api count cancel)" != 1 ]] || ! grep -q "the cancel got no clear answer: it may or may not be cancelled" "$work/d15c.log" \
+   || ! grep -q "the deploy failed (above) after it was created" "$work/d15c.log" || grep -q "could not be cancelled" "$work/d15c.log"; then
+  bad "a cancel with no answer: exit $rc, $(api count cancel) cancel request(s); expected 1 and a line that says it may be cancelled"; show d15c
+else
+  echo "ok   deploy: a cancel that gets no answer is not sent again, and is not reported as not cancelled"
+fi
+conf "{\"token\": \"$token\", \"drop\": {\"upload\": 1}}"
+deploy d15d
+if [[ "$rc" != 0 || "$(api count upload)" != 6 || "$(api count create)" != 1 || "$(out d15d deployed)" != true ]]; then
+  bad "an upload whose answer is lost: exit $rc, $(api count upload) upload requests; expected 6 and a deploy"; show d15d
+else
+  echo "ok   deploy: an upload whose answer is lost is sent again: the same file to the same path"
 fi
 # shellcheck disable=SC2016  # the text is meant to reach the script unexpanded
 conf "{\"token\": \"$token\", \"ssl_url\": \"https://x.netlify.app\$(id)\"}"
@@ -817,7 +845,8 @@ done
 echo "ok   netlify_api.py: plain http for 127.0.0.1 only, and no credentials or path in the address"
 conf "{\"token\": \"$token\", \"processing_polls\": 100000}"
 api_py a2 "http://127.0.0.1:$port" "netlify_api.READY_TIMEOUT = 1"
-if [[ "$rc" != 1 || "$(api count cancel)" != 1 || -s "$work/a2.out" ]] || ! grep -q "the deploy is still 'processing' after 1 seconds" "$work/a2.log"; then
+if [[ "$rc" != 1 || "$(api count cancel)" != 1 || "$(tail -n 1 "$work/a2.out")" != created=true ]] || grep -q -E '^(deploy_id|url|uploaded|state)=' "$work/a2.out" \
+   || ! grep -q "the deploy is still 'processing' after 1 seconds" "$work/a2.log"; then
   bad "a deploy that never gets ready: exit $rc, requests: $(api kinds)"; show a2
 else
   echo "ok   netlify_api.py: a deploy that does not get ready in time fails and is cancelled"
@@ -835,6 +864,25 @@ if [[ "$rc" != 1 || "$(api count upload)" != 3 ]] || ! grep -q "still answers 42
   bad "an API that answers 429 for good: exit $rc, $(api count upload) upload requests; expected 3"; show a4
 else
   echo "ok   netlify_api.py: a 429 that does not end fails the deploy"
+fi
+# An answer to the create that is too long to read, or that names no
+# deploy: a deploy may exist. A 429 that does not end: none does.
+conf "{\"token\": \"$token\"}"
+api_py a4b "http://127.0.0.1:$port" "netlify_api.LIMIT = 100"
+if [[ "$rc" != 1 || "$(api kinds)" != "create" || "$(tail -n 1 "$work/a4b.out")" != created=maybe ]] || ! grep -q "more than 100 bytes. It is not sent again: Netlify may have taken it" "$work/a4b.log"; then
+  bad "a create answered with too long an answer: exit $rc, requests: $(api kinds), stdout: $(tr '\n' ' ' < "$work/a4b.out")"; show a4b
+fi
+conf "{\"token\": \"$token\", \"fail\": {\"create\": [202, 1]}}"
+api_py a4c "http://127.0.0.1:$port"
+if [[ "$rc" != 1 || "$(api kinds)" != "create" || "$(tail -n 1 "$work/a4c.out")" != created=maybe ]] || ! grep -q "answered 202 with no usable deploy id. Netlify may have created a deploy" "$work/a4c.log"; then
+  bad "a create answered 202 with no deploy: exit $rc, requests: $(api kinds), stdout: $(tr '\n' ' ' < "$work/a4c.out")"; show a4c
+fi
+conf "{\"token\": \"$token\", \"fail\": {\"create\": [429, 100000]}}"
+api_py a4d "http://127.0.0.1:$port" "netlify_api.RATE_WAITS = 1"
+if [[ "$rc" != 1 || "$(api kinds)" != "create create" || "$(tail -n 1 "$work/a4d.out")" != created=false ]]; then
+  bad "a create answered 429 for good: exit $rc, requests: $(api kinds), stdout: $(tr '\n' ' ' < "$work/a4d.out")"; show a4d
+else
+  echo "ok   netlify_api.py: created=maybe after a create with no clear answer, created=false after one that was not taken"
 fi
 conf "{\"token\": \"$token\"}"
 rc=0; env -i /usr/bin/python3 -I "$lib/netlify_api.py" deploy "http://127.0.0.1:$port" "$site" production "$payload" > "$work/a5.log" 2>&1 || rc=$?

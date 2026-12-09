@@ -52,8 +52,16 @@ delete=true an empty prefix is refused unless whole=true: the deletes
 would reach every key of the bucket. An empty payload is refused before any
 request, so it cannot empty the bucket.
 
-Prints uploaded=<n>, deleted=<n>, invalidation_id=<id> and state=done on
-stdout; progress goes to stderr. Exit 0 done, 1 refused or failed, 2 usage.
+A request that gets no answer or a 5xx is tried again, a write too: a PUT
+and a DELETE name their key, so the second try leaves what the first would,
+and every try of the invalidation carries the one CallerReference, for
+which CloudFront answers the invalidation it already made. When the last
+try of a write gets no clear answer either, AWS may have taken it: the
+message says so and unsure=<upload|delete|invalidation> is printed.
+
+Prints uploaded=<n> and deleted=<n>, the writes AWS answered, also when the
+deploy fails; then invalidation_id=<id> and state=done on stdout; progress
+goes to stderr. Exit 0 done, 1 refused or failed, 2 usage.
 Runs on the macOS system Python (3.9).
 """
 import hashlib
@@ -125,6 +133,10 @@ hidden = []
 
 class Failed(Exception):
     pass
+
+
+class Unsure(Failed):
+    """The last try of a write got no clear answer: AWS may have taken it."""
 
 
 def note(msg):
@@ -361,18 +373,23 @@ class Origin:
             raise Failed(f"{method}: an answer of more than {LIMIT} bytes")
         return answer.status, data
 
-    def call(self, what, method, target, make_headers, body=None, source=None):
+    def call(self, what, method, target, make_headers, body=None, source=None, write=False):
         """One request, tried again when it gets no answer or a 5xx.
 
         make_headers() is called for each try, so each is signed with its
         own time. body is bytes; source is a file path to send instead.
-        Returns (status, data). A redirect raises Failed.
+        Returns (status, data). A redirect raises Failed. write is for a
+        request that changes something: when its last try gets no answer, a
+        5xx or an answer that is too long, it raises Unsure.
         """
+        gave_up = Unsure if write else Failed
+        maybe = ". AWS may have taken it" if write else ""
         attempt = 0
         while True:
             attempt += 1
             wait = min(2 ** (attempt - 1), 8)
             handle = None
+            sent = False
             if source is not None:
                 try:
                     handle = open_file(source)
@@ -385,21 +402,28 @@ class Origin:
                     headers["Content-Length"] = str(os.fstat(handle.fileno()).st_size)
                 elif body is not None:
                     headers["Content-Length"] = str(len(body))
+                sent = True
                 status, data = self.once(method, target, headers, handle if handle is not None else body)
             except (OSError, http.client.HTTPException) as exc:
                 self.close()
                 if attempt >= TRIES:
-                    raise Failed(f"{what}: no answer ({clean(type(exc).__name__)}: {clean(exc)})")
+                    raise gave_up(f"{what}: no answer ({clean(type(exc).__name__)}: {clean(exc)}){maybe}")
                 note(f"{what}: no answer, trying again")
                 time.sleep(wait)
                 continue
+            except Failed as exc:
+                # An answer that is too long, or credentials too old for
+                # this try after a try that got no clear answer.
+                if write and (sent or attempt > 1):
+                    raise Unsure(f"{str(exc).rstrip('.')}{maybe}")
+                raise
             finally:
                 if handle is not None:
                     handle.close()
             if status >= 500:
                 self.close()
                 if attempt >= TRIES:
-                    raise Failed(f"{what}: answered {status}{message(data)}")
+                    raise gave_up(f"{what}: answered {status}{message(data)}{maybe}")
                 note(f"{what}: answered {status}, trying again")
                 time.sleep(wait)
                 continue
@@ -509,7 +533,10 @@ class Aws:
             return out
 
         try:
-            return self.origin.call(what, method, target, make_headers, body=body, source=source)
+            return self.origin.call(what, method, target, make_headers, body=body, source=source,
+                                    write=method != "GET")
+        except Unsure:
+            raise
         except Failed as exc:
             if self.service == "s3" and "answered a redirect" in str(exc):
                 raise Failed(f"{exc} The bucket is in another region than aws_region.")
@@ -595,7 +622,8 @@ def refused(status, data, what, cfg):
     return Failed(f"{what}: AWS answered {status}{message(data)}")
 
 
-def upload(s3, cfg, files):
+def upload(s3, cfg, files, done):
+    """done[0] counts the files S3 answered 200 for, also when one fails."""
     # Pages last: a page that is live names files that are there already.
     order = [f for f in files if f[3] != "text/html"] + [f for f in files if f[3] == "text/html"]
     for key, path, _, ctype in order:
@@ -611,8 +639,8 @@ def upload(s3, cfg, files):
                                payload_hash=digest.hexdigest(), ctype=ctype)
         if status != 200:
             raise refused(status, data, what, cfg)
+        done[0] += 1
     note(f"Uploaded {len(order)} file(s) to s3://{cfg['bucket']}/{cfg['prefix']}")
-    return len(order)
 
 
 def listed(s3, cfg):
@@ -644,7 +672,8 @@ def listed(s3, cfg):
     raise Failed(f"listing the bucket: more than {MAX_PAGES} pages")
 
 
-def remove(s3, cfg, files):
+def remove(s3, cfg, files, done):
+    """done[0] counts the keys S3 answered a delete for, also when one fails."""
     keep = {key for key, _, _, _ in files}
     try:
         gone = sorted(set(listed(s3, cfg)) - keep)
@@ -659,8 +688,8 @@ def remove(s3, cfg, files):
         status, data = s3.call(what, "DELETE", f"/{cfg['bucket']}/{key}")
         if status not in (200, 204):
             raise refused(status, data, what, cfg)
+        done[0] += 1
         note(f"Deleted {clean(key)}")
-    return len(gone)
 
 
 def invalidate(creds, cfg):
@@ -680,11 +709,12 @@ def invalidate(creds, cfg):
                                        body=body, ctype="text/xml")
     finally:
         cloudfront.close()
-    if status != 201:
+    if status >= 400:
         raise refused(status, data, "invalidating the distribution", cfg)
     found = first(tree(data), "Id")
     if not re.fullmatch(r"[A-Z0-9]{1,64}", found):
-        raise Failed("invalidating the distribution: the answer names no invalidation")
+        raise Unsure(f"invalidating the distribution: AWS answered {status} and the answer names no invalidation. "
+                     "CloudFront may have made one")
     note(f"Created invalidation {found} of {len(cfg['paths'])} path(s).")
     return found
 
@@ -700,18 +730,26 @@ def deploy(args):
     creds = assume_role(cfg["region"], cfg["role"], web_identity_token(request_url, request_token))
     note(f"Assumed {cfg['role']} for {DURATION} seconds.")
     s3 = Aws(S3_ORIGIN.format(region=cfg["region"]), cfg["region"], "s3", creds)
-    uploaded = deleted = 0
+    uploaded, deleted = [0], [0]
     found = ""
+    step = "upload"
     try:
-        uploaded = upload(s3, cfg, files)
-        print(f"uploaded={uploaded}", flush=True)
-        if cfg["delete"]:
-            deleted = remove(s3, cfg, files)
-        print(f"deleted={deleted}", flush=True)
-    finally:
-        s3.close()
-    if cfg["distribution"]:
-        found = invalidate(creds, cfg)
+        try:
+            upload(s3, cfg, files, uploaded)
+            if cfg["delete"]:
+                step = "delete"
+                remove(s3, cfg, files, deleted)
+        finally:
+            s3.close()
+            # The writes S3 answered, when the deploy fails too.
+            print(f"uploaded={uploaded[0]}", flush=True)
+            print(f"deleted={deleted[0]}", flush=True)
+        if cfg["distribution"]:
+            step = "invalidation"
+            found = invalidate(creds, cfg)
+    except Unsure:
+        print(f"unsure={step}", flush=True)
+        raise
     print(f"invalidation_id={found}")
     print("state=done")
     return 0

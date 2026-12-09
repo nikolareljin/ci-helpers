@@ -736,7 +736,12 @@ other program, and follows no redirect: the token goes to `api.netlify.com`
 only, and no input or variable changes that address. A deploy that fails
 after it was created is cancelled.
 
-An upload or a read that is answered 5xx is tried four times. A 429 is
+An upload or a read that gets no answer or a 5xx is tried four times: the
+upload of a file to its path is the same request each time. The create and
+the cancel are sent once. After no answer, a 5xx or a redirect Netlify may
+have taken them, and a second create is a second deploy: the job fails and
+says a deploy may have been created and that nothing cancelled it. A create
+Netlify refuses fails the job with "No deploy was created". A 429 is
 waited out, up to six times for one request: the Netlify API allows 500
 requests a minute, and 3 deploys a minute and 100 a day, so the client
 keeps to 400 requests a minute. Files are uploaded one at a time.
@@ -933,7 +938,13 @@ is never part of a host name.
 
 A request that gets no answer or a 5xx is tried four times, each try signed
 with its own time; so is an STS answer of `IDPCommunicationError` or
-`Throttling`. The credentials live for one hour and are not renewed: a
+`Throttling`. A write is tried again too: a `PutObject` and a `DeleteObject`
+name their key, and every try of the invalidation carries one
+`CallerReference`, for which CloudFront answers the invalidation it already
+made. When the fourth try of a delete or of the invalidation gets no clear
+answer either, the job fails and says the key may be gone or the
+invalidation may have been created. `uploaded` and `deleted` count the
+writes AWS answered, in a job that fails too. The credentials live for one hour and are not renewed: a
 deploy that is still uploading after 59 minutes fails with a message that
 says so, before any delete. Files are uploaded one at a time, each as one
 `PutObject` of at most 5 GiB.
@@ -1219,8 +1230,9 @@ operation in `region`. TLS certificates are checked against the system's
 trust store.
 
 A read that gets no answer, a 429 or a 5xx is tried four times. A write
-(the `PATCH` or the create) is tried again on a 429 only: after no answer or
-a 5xx Cloud Run may have taken it, so the job fails and says so instead. The
+(the `PATCH` or the create) is tried again on a 429 only: after no answer, a
+5xx, a redirect or a 2xx that is not the answer of a change Cloud Run may
+have taken it, so the job fails and says so instead. The
 access token is not renewed.
 
 ### What changes in the service
@@ -1234,7 +1246,7 @@ not read or write.
 | Case | Effect |
 |---|---|
 | The read of the service holds no etag | The job fails before the write |
-| The write gets no answer or a 5xx | It is not sent again. The job fails and says Cloud Run may have taken the change |
+| The write gets no answer, a 5xx, a redirect or a 2xx that is not the answer of a change | It is not sent again. The job fails and says Cloud Run may have taken the change |
 | The service changed between the read and the write | The write carries the etag that was read, Cloud Run answers 409 and nothing is written. Run the deploy again |
 | The service has several containers and `container` is empty | The job fails before the write and lists the container names |
 | The template fixes a revision name | The name is left out of the write, and Cloud Run names the new revision |

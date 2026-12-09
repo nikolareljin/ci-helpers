@@ -892,16 +892,73 @@ conf "$services, \"fail\": {\"patch\": [400, 1]}"
 deploy d14d
 failed d14d "a write Cloud Run finds invalid fails with its message" "oidc sts iam get patch" "changing the service: Cloud Run answered 400: STAND_IN" \
   "The service was not changed"
-# A write that gets a 5xx or no answer may have been taken: it is not sent
-# again, and the step does not say the service was not changed.
+# A write that gets a 5xx, no answer, a redirect or a 2xx that is not the
+# answer of a change may have been taken: it is not sent again, and the step
+# does not say the service was not changed. The stand-in takes the write it
+# drops the answer of.
 for kind in patch create; do
-  if [[ "$kind" == patch ]]; then conf "$services, \"fail\": {\"patch\": [503, 1]}"; deploy d14e
-  else conf "\"services\": {}, \"fail\": {\"create\": [503, 1]}"; deploy d14e DEPLOY_CREATE=true; fi
-  failed d14e "a $kind that gets a 503 is not sent again" "oidc sts iam get $kind" "It is not sent again" "may have been taken"
+  for how in "a 503:\"fail\": {\"$kind\": [503, 1]}" "no answer:\"drop\": {\"$kind\": 1}" "a 202:\"fail\": {\"$kind\": [202, 1]}" \
+             "a redirect:\"redirect\": {\"$kind\": \"http://127.0.0.1:$other_port/elsewhere\"}"; do
+    if [[ "$kind" == patch ]]; then conf "$services, ${how#*:}"; deploy d14e
+    else conf "\"services\": {}, ${how#*:}"; deploy d14e DEPLOY_CREATE=true; fi
+    failed d14e "a $kind that gets ${how%%:*} is not sent again" "oidc sts iam get $kind" "may have taken it" "may have been taken"
+    if grep -q "The service was not changed" "$work/d14e.log"; then
+      bad "a $kind that gets ${how%%:*}: the step says the service was not changed"; show d14e
+    elif [[ "$how" == "no answer:"* && "$(held web template.containers.0.image)" != "$image" ]]; then
+      bad "premise: the stand-in did not take the $kind it dropped the answer of"
+    fi
+  done
 done
 conf "$services, \"no_etag\": true"
 deploy d14f
 failed d14f "a service read without an etag is not written" "oidc sts iam get" "the answer holds no etag" "The service was not changed"
+# A 200 to a write that is not a JSON object, or is too long to read, is no
+# clear answer either. To a read each is a failure.
+if ! python3 -I -B - "$root/scripts" > "$work/long.log" 2>&1 <<'PY'
+import http.server, sys, threading, time
+sys.path.insert(0, sys.argv[1])
+import gcp_run as g
+
+class Long(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def answer(self):
+        self.rfile.read(int(self.headers.get("content-length") or 0))
+        self.send_response(200)
+        self.send_header("content-length", "64")
+        self.end_headers()
+        self.wfile.write(b"x" * 64)
+    do_GET = do_PATCH = answer
+
+server = http.server.HTTPServer(("127.0.0.1", 0), Long)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+g.RUN_ORIGIN = f"http://127.0.0.1:{server.server_address[1]}"
+errs = []
+for limit, label in ((g.LIMIT, "a 200 that is not JSON"), (10, "an answer that is too long")):
+    g.LIMIT = limit
+    run = g.Run({"account": "x"}, {"until": time.monotonic() + 60, "life": 3600, "token": "t"})
+    try:
+        run.call("w", "PATCH", "/v2/x", body={})
+        errs.append(f"{label} to a write was taken")
+    except g.Unsure as exc:
+        if "may have taken it" not in str(exc):
+            errs.append(f"the message of {label} to a write: {exc}")
+    except g.Failed as exc:
+        errs.append(f"{label} to a write is not Unsure: {exc}")
+    try:
+        run.call("r", "GET", "/v2/x")
+        errs.append(f"{label} to a read was taken")
+    except g.Unsure:
+        errs.append(f"{label} to a read is Unsure")
+    except g.Failed:
+        pass
+    run.close()
+print("\n".join(errs))
+sys.exit(1 if errs else 0)
+PY
+then bad "gcp_run.py on a 200 that is not the answer of a change"; show long
+else echo "ok   gcp_run.py: a 200 to a write that is not JSON or is too long to read is no clear answer; to a read it is a failure"; fi
 run u1 "$script" publish
 if [[ "$rc" != 2 ]]; then bad "an unknown mode: exit $rc; expected 2"; else echo "ok   an unknown mode is a usage error"; fi
 run u2 "$script" stage
