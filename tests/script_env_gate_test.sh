@@ -103,8 +103,9 @@ echo probe-end
 PROBE
 
 # Premise: the same lines without the posix mode line run the caller's
-# `unset`, and without the inherit_errexit line leave it on where bash has
-# the option (4.4 and later).
+# `unset`, and without the inherit_errexit line leave it on where this bash
+# does that after posix mode (5.2 and later; not 5.1 or earlier, and 3.2
+# has no such option).
 head_of "$sample" > "$work/head.sh" || { echo "FAIL premise: no opening lines in ${sample##*/}" >&2; exit 1; }
 { grep -v -x -F 'POSIXLY_CORRECT=1' "$work/head.sh"; cat "$work/probe"; } > "$work/run.sh"
 ( env -i PATH="$real_path" "${fn_env[@]}" "$sh" "$work/run.sh" || true ) > /dev/null 2>&1
@@ -112,13 +113,13 @@ head_of "$sample" > "$work/head.sh" || { echo "FAIL premise: no opening lines in
 : > "$work/fn.calls"
 # shellcheck disable=SC2016 # $BASH_VERSION is for the bash under test
 ver="$("$sh" -c 'echo "$BASH_VERSION"')"
-if "$sh" -c 'shopt -u inherit_errexit' > /dev/null 2>&1; then
+if "$sh" -c 'POSIXLY_CORRECT=1; unset -v POSIXLY_CORRECT; shopt -q inherit_errexit' > /dev/null 2>&1; then
   { grep -v '^shopt -u inherit_errexit ' "$work/head.sh"; cat "$work/probe"; } > "$work/run.sh"
   prc=0; env -i PATH="$real_path" "$sh" "$work/run.sh" > "$work/premise.log" 2>&1 || prc=$?
   [[ "$prc" == 9 ]] || { echo "FAIL premise: without the inherit_errexit line the probe exits $prc, not 9" >&2; exit 1; }
   echo "ok   premise: posix mode leaves inherit_errexit on in bash $ver"
 else
-  echo "ok   premise: bash $ver has no inherit_errexit"
+  echo "ok   bash $ver does not leave inherit_errexit on after posix mode; the line changes nothing here"
 fi
 
 ran=0

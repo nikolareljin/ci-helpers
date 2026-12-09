@@ -57,7 +57,7 @@
 # where `unset` is the builtin whatever functions exist. The loop runs with
 # it off again: bash 3.2 in posix mode does not unset a name with a hyphen
 # (ssh-keygen).
-# Posix mode turns inherit_errexit on and leaves it on (bash 4.4 and later;
+# Posix mode turns inherit_errexit on and leaves it on (bash 5.2 and later;
 # 3.2 has no such option), so it is turned off again.
 POSIXLY_CORRECT=1
 unset -f unset set compgen

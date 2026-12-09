@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""What a deploy or install script does with the environment it inherits.
+"""What a script in scripts/ does with the environment it inherits.
 
     python3 tests/deploy_script_env.py scripts/fly_deploy.sh > own-names
 
@@ -11,7 +11,7 @@ with a FAIL line on stderr for each, unless the script:
   exported runs in place of any command of that name, `set` and `unset`
   included.
   Those lines pass through posix mode, which turns inherit_errexit on and
-  leaves it on (bash 4.4 and later), so they turn it off again.
+  leaves it on (bash 5.2 and later), so they turn it off again.
 - unsets each of its own names, and no other, before its first assignment.
   A name the caller exported stays exported with the value the script gives
   it, a `local` included, and reaches every child.
