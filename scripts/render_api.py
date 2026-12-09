@@ -300,7 +300,7 @@ class Api:
         self.cfg = cfg
 
     def call(self, what, method, target, body=None):
-        """Returns (status, the JSON object of the answer or None)."""
+        """Returns (status, the JSON object of a 2xx answer). Any other answer raises."""
         write = method != "GET"
         status, data = self.origin.call(what, method, "/v1" + target, authorization,
                                         body=None if body is None else to_json(body), write=write)
