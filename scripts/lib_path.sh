@@ -10,7 +10,8 @@
 #        secret: for a step that holds a token, password or licence
 #        (github_release.sh, docker_login.sh, unity_test.sh,
 #        wp_org_deploy.sh, ssh_deploy.sh deploy, fly_deploy.sh deploy,
-#        vercel_deploy.sh deploy, netlify_deploy.sh deploy).
+#        vercel_deploy.sh deploy, netlify_deploy.sh deploy, aws_deploy.sh
+#        deploy).
 #        PATH is then
 #        the links, /usr/bin and /bin only; the step's PATH is dropped.
 # ENVIRONMENT:

@@ -161,7 +161,8 @@ exist. A `GITHUB_PATH` entry can still shadow every other tool (`python3`,
 and those tools where the system has no copy (`gh` on macOS). A step
 that holds a token, password or licence (`github_release.sh`,
 `docker_login.sh`, `unity_test.sh`, `wp_org_deploy.sh`, `ssh_deploy.sh`,
-`fly_deploy.sh`, `vercel_deploy.sh`, `netlify_deploy.sh`) sources
+`fly_deploy.sh`, `vercel_deploy.sh`, `netlify_deploy.sh`,
+`aws_deploy.sh`) sources
 `lib_path.sh secret` instead:
 its `PATH` is the links, `/usr/bin` and `/bin` only, and the step's `PATH`
 is dropped.
@@ -311,6 +312,8 @@ pinned flyctl),
 pinned CLI),
 `netlify-deploy.yml` (`build`, then `deploy` with the Netlify token and no
 CLI),
+`aws-deploy.yml` (`build`, then `deploy` with `id-token: write`, no stored
+key and no CLI),
 `ppa-deb.yml` (`build`, then `ppa` with the GPG and Launchpad keys) and
 `manifest-version.yml` (`version`, then `tag-and-dispatch` with the write
 token), `docker-multiarch.yml` (`build` to an OCI layout, then `push`
