@@ -238,6 +238,42 @@ notes:
     enough to leave as parts, and the `production: false`, `node_version`,
     `python_version`, `go_version` and `submodules` inputs in a workflow
     run.
+  aws-deploy.yml: >-
+    Driven as a dry run on `tests/fixtures/aws-deploy`: a build command,
+    `publish_dir` packed without its excludes and its dot names, the
+    artifact handed to the `deploy` job, the manifest check, the unpack and
+    the payload and settings check, with the outputs asserted (7 files,
+    nothing deployed, 0 uploaded, 0 deleted, no invalidation_id). The step
+    that asks for the OIDC token is skipped there.
+    `tests/aws_deploy_verdicts.sh` runs that step as written, and
+    `scripts/aws_deploy.sh` and `scripts/aws_s3.py`, against
+    `tests/aws_api_stub.py` on 127.0.0.1, which stands in for GitHub's OIDC
+    provider, STS, S3 and CloudFront on a port each and recomputes
+    Signature Version 4 for every S3 and CloudFront request: the objects
+    and their Content-Type, the keys `sync_delete` removes and the ones
+    beside the prefix it leaves, a listing of several pages, nothing
+    deleted after a failed upload or a listing cut short, each token and
+    key at its one service only, a redirect not followed, a 5xx tried
+    again, the emptied environment, the empty PATH, the private HOME and
+    the refusals. The signature is also checked against the four examples
+    of the S3 API reference. `tests/aws_deploy_oidc_live.sh`, in a leg with
+    `id-token: write`, asks GitHub's real OIDC provider for a token with
+    `scripts/aws_s3.py` and checks its audience; on a pull request from a
+    fork that leg makes no request and passes. What no test here reaches
+    is AWS: STS trading the token for a role under a real trust policy, S3
+    and CloudFront accepting the signature of a real request, a real
+    bucket addressed by path, the keys of a real listing with
+    `encoding-type=url`, the redirect S3 answers for a bucket in another
+    region, a bucket with versioning or Object Lock (where a delete leaves
+    a marker or is refused), S3 answering 503 SlowDown under load, a
+    deploy longer than the hour the credentials live, TLS to the AWS hosts
+    from the system Python of a macOS runner, the `environment` input with
+    a real GitHub Environment and its `sub` claim, a caller that does not
+    grant `id-token: write`, this workflow called from a fork's pull
+    request, a `deploy_runner` or `runner` that is macOS or arm64, a
+    payload large enough to leave as parts, and the `node_version`,
+    `python_version`, `go_version` and `submodules` inputs in a workflow
+    run.
   release-rc-pr.yml: >-
     Needs `GH_PAT` because the default token cannot open a pull request that
     triggers further workflows. A 403 used to log a warning while the job

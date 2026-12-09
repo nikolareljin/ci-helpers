@@ -2599,6 +2599,97 @@ jobs:
         shell: bash
         run: bash tests/netlify_deploy_verdicts.sh
 
+  # aws-deploy end to end as far as a run without an AWS account goes: a
+  # build command on the fixture, publish_dir packed without its excludes
+  # and its dot names, the artifact handed to the deploy job, the manifest
+  # check, the unpack and the payload and settings check. dry_run skips the
+  # one step that asks for the OIDC token. The called deploy job declares
+  # `id-token: write`, and a called workflow cannot hold a permission its
+  # caller does not, so this job grants it.
+  aws-deploy-dry-run-contacts-nothing:
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/aws-deploy.yml
+    with:
+      working_directory: tests/fixtures/aws-deploy
+      build_command: |
+        echo 9 > site/BUILD
+        grep -qx 9 site/BUILD
+      publish_dir: site
+      payload_excludes: "drafts"
+      role_arn: arn:aws:iam::123456789012:role/ci-helpers-fixture-deploy
+      aws_region: us-east-1
+      bucket: ci-helpers-fixture-site
+      prefix: site/v1
+      sync_delete: true
+      cloudfront_distribution_id: E1A2B3C4D5E6F7
+      dry_run: true
+
+  # What the leg above reported. A run that packed nothing would be green
+  # too.
+  aws-deploy-reports-the-dry-run:
+    needs: aws-deploy-dry-run-contacts-nothing
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: The payload was packed, nothing deployed
+        shell: bash
+        env:
+          FILES: ${{ needs.aws-deploy-dry-run-contacts-nothing.outputs.files }}
+          DEPLOYED: ${{ needs.aws-deploy-dry-run-contacts-nothing.outputs.deployed }}
+          UPLOADED: ${{ needs.aws-deploy-dry-run-contacts-nothing.outputs.uploaded }}
+          DELETED: ${{ needs.aws-deploy-dry-run-contacts-nothing.outputs.deleted }}
+          INVALIDATION_ID: ${{ needs.aws-deploy-dry-run-contacts-nothing.outputs.invalidation_id }}
+        run: |
+          set -euo pipefail
+          # index.html, 404.html, assets/app.css, assets/app.js,
+          # .well-known/security.txt, latest.html (a symlink, packed as a
+          # file) and the BUILD the build command wrote. Not drafts/note.txt
+          # (excluded) and not .buildinfo (a dot name).
+          if [[ "$FILES" != "7" || "$DEPLOYED" != "false" || "$UPLOADED" != "0" || "$DELETED" != "0" || -n "$INVALIDATION_ID" ]]; then
+            echo "::error::outputs: files '${FILES}', deployed '${DEPLOYED}', uploaded '${UPLOADED}', deleted '${DELETED}', invalidation_id '${INVALIDATION_ID}'; expected 7, false, 0, 0 and no invalidation_id"
+            exit 1
+          fi
+          echo "the fixture was built, packed as ${FILES} files and checked; nothing was sent"
+
+  # The failing direction and the step with the request token, which
+  # `uses:` cannot express and a self-test cannot run against AWS: the
+  # workflow's own steps, scripts/aws_deploy.sh and scripts/aws_s3.py
+  # against stand-ins for GitHub's OIDC provider, STS, S3 and CloudFront on
+  # 127.0.0.1 that check every signature.
+  aws-deploy-verdicts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: The wiring, the signature, the payload, the refusals and a deploy to stand-in services
+        shell: bash
+        run: bash tests/aws_deploy_verdicts.sh
+
+  # The first request of a real deploy, against GitHub itself: the runner
+  # gives a `run` step of a job with `id-token: write` the address and the
+  # request token, and scripts/aws_s3.py gets a token for sts.amazonaws.com
+  # with them. The token is sent nowhere: no AWS account trusts this
+  # repository.
+  aws-deploy-oidc-token-from-github:
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: GitHub's OIDC provider answers aws_s3.py a token for AWS
+        shell: bash
+        env:
+          FROM_FORK: ${{ github.event.pull_request.head.repo.fork }}
+        run: bash tests/aws_deploy_oidc_live.sh
+
   # docker-multiarch's build path, without a registry: the binfmt image
   # pinned in toolchain-pins.env, a docker-container builder on the pinned
   # BuildKit, and docker_build.sh for linux/amd64 and linux/arm64 with the
@@ -2983,6 +3074,10 @@ jobs:
       - netlify-deploy-dry-run-contacts-nothing
       - netlify-deploy-reports-the-dry-run
       - netlify-deploy-verdicts
+      - aws-deploy-dry-run-contacts-nothing
+      - aws-deploy-reports-the-dry-run
+      - aws-deploy-verdicts
+      - aws-deploy-oidc-token-from-github
       - artifact-parts-hand-off-on-windows
       - windows-sign-pfx-signs-a-real-exe
     if: ${{ always() }}
