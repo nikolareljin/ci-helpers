@@ -163,7 +163,7 @@ that holds a token, password or licence (`github_release.sh`,
 `docker_login.sh`, `unity_test.sh`, `wp_org_deploy.sh`, `ssh_deploy.sh`,
 `fly_deploy.sh`, `vercel_deploy.sh`, `netlify_deploy.sh`,
 `aws_deploy.sh`, `gcp_deploy.sh`, `azure_deploy.sh`,
-`render_deploy.sh`, `railway_deploy.sh`) sources
+`alicloud_deploy.sh`, `render_deploy.sh`, `railway_deploy.sh`) sources
 `lib_path.sh secret` instead:
 its `PATH` is the links, `/usr/bin` and `/bin` only, and the step's `PATH`
 is dropped.
@@ -319,6 +319,8 @@ key and no CLI),
 and runs nothing of the caller's, no stored key and no CLI),
 `azure-deploy.yml` (`build`, then `deploy` with `id-token: write`, no
 client secret and no CLI),
+`alicloud-deploy.yml` (`build`, then `deploy` with `id-token: write`, no
+AccessKey secret and no CLI),
 `railway-deploy.yml` (one `deploy` job that checks out and runs nothing of
 the caller's; one step holds the token, no CLI),
 `render-deploy.yml` (one `deploy` job that checks out and runs nothing of
