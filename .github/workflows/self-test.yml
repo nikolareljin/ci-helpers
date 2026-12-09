@@ -2875,7 +2875,7 @@ jobs:
     uses: ./.github/workflows/render-deploy.yml
     with:
       service_id: srv-cihelpersfixture0001
-      image: ghcr.io/nikolareljin/ci-helpers-fixture@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      image: ghcr.io/owner/app@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
       wait_seconds: 120
       dry_run: true
 
