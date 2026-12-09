@@ -2918,6 +2918,98 @@ jobs:
           FROM_FORK: ${{ github.event.pull_request.head.repo.fork }}
         run: bash tests/azure_deploy_oidc_live.sh
 
+  # alicloud-deploy end to end as far as a run without an Alibaba Cloud
+  # account goes: a build command on the fixture, publish_dir packed without
+  # its excludes and its dot names, the artifact handed to the deploy job,
+  # the manifest check, the unpack and the payload and settings check.
+  # dry_run skips the one step that asks for the OIDC token. The called
+  # deploy job declares `id-token: write`, and a called workflow cannot hold
+  # a permission its caller does not, so this job grants it.
+  alicloud-deploy-dry-run-contacts-nothing:
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/alicloud-deploy.yml
+    with:
+      working_directory: tests/fixtures/alicloud-deploy
+      build_command: |
+        echo 9 > site/BUILD
+        grep -qx 9 site/BUILD
+      publish_dir: site
+      payload_excludes: "drafts"
+      # No such account, provider, role or bucket.
+      oidc_provider_arn: acs:ram::1234567890123456:oidc-provider/github
+      role_arn: acs:ram::1234567890123456:role/site-deploy
+      region: cn-hangzhou
+      bucket: ci-helpers-fixture
+      prefix: site/v1
+      sync_delete: true
+      max_deletes: 50
+      dry_run: true
+
+  # What the leg above reported. A run that packed nothing would be green
+  # too.
+  alicloud-deploy-reports-the-dry-run:
+    needs: alicloud-deploy-dry-run-contacts-nothing
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: The payload was packed, nothing deployed
+        shell: bash
+        env:
+          FILES: ${{ needs.alicloud-deploy-dry-run-contacts-nothing.outputs.files }}
+          DEPLOYED: ${{ needs.alicloud-deploy-dry-run-contacts-nothing.outputs.deployed }}
+          UPLOADED: ${{ needs.alicloud-deploy-dry-run-contacts-nothing.outputs.uploaded }}
+          DELETED: ${{ needs.alicloud-deploy-dry-run-contacts-nothing.outputs.deleted }}
+        run: |
+          set -euo pipefail
+          # index.html, 404.html, assets/app.css, assets/app.js,
+          # .well-known/security.txt, latest.html (a symlink, packed as a
+          # file) and the BUILD the build command wrote. Not drafts/note.txt
+          # (excluded) and not .buildinfo (a dot name).
+          if [[ "$FILES" != "7" || "$DEPLOYED" != "false" || "$UPLOADED" != "0" || "$DELETED" != "0" ]]; then
+            echo "::error::outputs: files '${FILES}', deployed '${DEPLOYED}', uploaded '${UPLOADED}', deleted '${DELETED}'; expected 7, false, 0 and 0"
+            exit 1
+          fi
+          echo "the fixture was built, packed as ${FILES} files and checked; nothing was sent"
+
+  # The failing direction and the step with the request token, which
+  # `uses:` cannot express and a self-test cannot run against Alibaba
+  # Cloud: the workflow's own steps, scripts/alicloud_deploy.sh and
+  # scripts/alicloud_oss.py against stand-ins for GitHub's OIDC provider,
+  # STS and an OSS bucket that checks each signature, on 127.0.0.1.
+  alicloud-deploy-verdicts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: The wiring, the addresses, the payload, the refusals and a deploy to stand-in services
+        shell: bash
+        run: bash tests/alicloud_deploy_verdicts.sh
+
+  # The first request of a real deploy, against GitHub itself: the runner
+  # gives a `run` step of a job with `id-token: write` the address and the
+  # request token, and scripts/alicloud_oss.py gets a token for
+  # sts.aliyuncs.com with them. The token is sent nowhere: no Alibaba Cloud
+  # account trusts this repository.
+  alicloud-deploy-oidc-token-from-github:
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: GitHub's OIDC provider answers alicloud_oss.py a token for Alibaba Cloud STS
+        shell: bash
+        env:
+          FROM_FORK: ${{ github.event.pull_request.head.repo.fork }}
+        run: bash tests/alicloud_deploy_oidc_live.sh
+
   # render-deploy as far as a run without a Render account goes: the
   # library checked out and isolated, and the settings checked. dry_run
   # skips the one step that is handed the key, so no key is passed.
@@ -3365,6 +3457,10 @@ jobs:
       - azure-deploy-reports-the-dry-run
       - azure-deploy-verdicts
       - azure-deploy-oidc-token-from-github
+      - alicloud-deploy-dry-run-contacts-nothing
+      - alicloud-deploy-reports-the-dry-run
+      - alicloud-deploy-verdicts
+      - alicloud-deploy-oidc-token-from-github
       - render-deploy-dry-run-contacts-nothing
       - render-deploy-reports-the-dry-run
       - render-deploy-verdicts

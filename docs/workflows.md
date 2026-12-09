@@ -1670,6 +1670,264 @@ A pull request can call the same job with `dry_run: true`: it builds, packs
 and checks, and sends nothing. The calling job still grants
 `id-token: write`.
 
+## alicloud-deploy.yml
+
+Workflow: `.github/workflows/alicloud-deploy.yml`
+
+Purpose: Deploy a directory of built files to an Alibaba Cloud
+[OSS](https://www.alibabacloud.com/help/en/oss/) bucket, which serves them
+as a static website when the bucket has one. The runner builds the site
+with no credentials, and the deploy assumes a RAM role with the job's
+GitHub OIDC token through STS `AssumeRoleWithOIDC`. There is no AccessKey
+secret.
+
+The bucket, its static website settings, the RAM OIDC provider and the RAM
+role must exist.
+
+Two jobs:
+
+| Job | Holds | Does |
+|---|---|---|
+| `build` | `contents: read`, no credentials | Checks out the caller, sets up the named toolchains, runs `build_command`, packs `publish_dir` without `payload_excludes` as one tarball with a sha256 manifest |
+| `deploy` | `contents: read` and `id-token: write`; one step passes the OIDC request token on | Checks out nothing of the caller's. Checks the tarball against the manifest, unpacks it with `scripts/safe_untar.py`, checks the settings and the payload, then runs `scripts/alicloud_deploy.sh` |
+
+Inputs:
+
+- `runner` (string, default `ubuntu-latest`) - the `build` job. It needs `rsync`, `tar` and `python3`; a missing one fails with its name
+- `deploy_runner` (string, default `ubuntu-latest`) - the `deploy` job, which holds `id-token: write`. Linux or macOS with a `/usr/bin/python3` that is 3.8 or later
+- `working_directory` (string, default `"."`) - the project directory: `build_command` runs here
+- `publish_dir` (string, required) - the directory that is deployed, relative to `working_directory`: the built site (`dist`, `build`, `public`, `_site`)
+- `fetch_depth` (number, default `1`), `submodules` (string, default `"false"`)
+- `node_version`, `python_version`, `go_version` (string, default `""`) - toolchains for the build; empty sets none up. `go_version: go.mod` reads `<working_directory>/go.mod`
+- `build_command` (string, default `""`) - runs in `working_directory` and leaves the site in `publish_dir`. Empty deploys `publish_dir` as it is in the checkout
+- `oidc_provider_arn` (string, required) - the ARN of the RAM OIDC provider for GitHub: `acs:ram::<account ID>:oidc-provider/<name>`
+- `role_arn` (string, required) - the ARN of the RAM role the `deploy` job assumes: `acs:ram::<account ID>:role/<name>`, in the same account as the provider
+- `region` (string, required) - the region ID of the bucket: `cn-hangzhou`, `ap-southeast-1`. An endpoint (`oss-cn-hangzhou.aliyuncs.com`) is not taken
+- `bucket` (string, required) - the name of the bucket: 3 to 63 lowercase letters, digits and hyphens. A URL, an endpoint or `oss://...` is not taken
+- `prefix` (string, default `""`) - a name prefix: a file goes to `<prefix>/<path>`. Empty is the top of the bucket
+- `sync_delete` (boolean, default `false`) - `true` deletes the objects under `prefix` that are not files of the payload, after every upload succeeded
+- `sync_delete_whole_bucket` (boolean, default `false`) - `sync_delete` with an empty `prefix` is refused unless this is `true`
+- `max_deletes` (number, default `1000`) - the most objects one run deletes, from 0 to 1000000. A run that would delete more fails before any delete
+- `payload_excludes` (string, default `""`) - comma-separated rsync exclude patterns, relative to `publish_dir`; a match is not packed
+- `dry_run` (boolean, default `false`) - build, pack and check; the step that asks for the OIDC token is skipped and neither GitHub's OIDC provider nor Alibaba Cloud is contacted
+- `environment` (string, default `""`) - a GitHub Environment for the `deploy` job; not used by a dry run
+- `concurrency_key` (string, default `""`) - deploys to one `bucket` run one at a time, whatever the `prefix`, and are never cancelled; a key replaces the bucket in the group name
+- `timeout_minutes` (number, default `30`) - applied to each job
+
+The workflow takes no secret. The job that calls it grants the permission
+the `deploy` job declares, in a dry run too:
+
+```yaml
+permissions:
+  contents: read
+  id-token: write
+```
+
+Outputs: `deployed` (`true` when this run uploaded every file and deleted
+what `sync_delete` names), `files` (the number of files in the payload),
+`uploaded` (the number of files this run uploaded), `deleted` (the number
+of objects this run deleted). `uploaded` and `deleted` count the writes OSS
+answered, in a run that fails too.
+
+`oidc_provider_arn`, `role_arn`, `region` and `bucket` are identifiers, not
+credentials. Keep them in repository or Environment variables (`vars`).
+
+### No aliyun CLI, no ossutil and no sign-in action
+
+| | aliyun CLI or ossutil | `scripts/alicloud_oss.py` |
+|---|---|---|
+| Size | A Go binary per platform for every Alibaba Cloud service, or for all of OSS | One file, the Python standard library |
+| Pin | A version and a sha256 per platform, refreshed for each release | The file is part of the library copy the step checks by hash |
+| Reads on the runner | `~/.aliyun/config.json`, `~/.ossutilconfig`, every `ALIBABA_CLOUD_*` variable, proxy variables | The files of the payload |
+| Credentials | A profile kept in a file for the steps that follow | An STS key in the memory of one process |
+| Endpoints | Any, from the configuration or a flag | Two hosts: one fixed, one made of the bucket and the region |
+| API surface | Every OSS operation, or every service | Five calls |
+
+The `deploy` job runs `scripts/alicloud_oss.py`, which makes these requests
+and no other:
+
+1. `GET` on the address the runner gives the job, with `audience=sts.aliyuncs.com`: the job's OIDC token.
+2. `POST https://sts.aliyuncs.com/?Action=AssumeRoleWithOIDC&Version=2015-04-01&Format=JSON` with `RoleArn`, `OIDCProviderArn`, `RoleSessionName` and the OIDC token as `OIDCToken` in the form body: an STS key (an AccessKey ID, a secret and a security token) for the role. `AssumeRoleWithOIDC` takes no signature.
+3. `PUT https://<bucket>.oss-<region>.aliyuncs.com/<name>` for each file (`PutObject`). Pages (`.html`) go last, so a page that is live names files that are there.
+4. With `sync_delete`: `GET .../?list-type=2&prefix=<prefix>/&encoding-type=url` (`ListObjectsV2`) until `IsTruncated` is `false`, then `DELETE .../<name>` (`DeleteObject`) for each object that is not a file of the payload.
+
+Each OSS request is signed with `OSS4-HMAC-SHA256` (signature V4): the
+credential scope is `<date>/<region>/oss/aliyun_v4_request`, the signed
+headers are every `x-oss-*` header and `Content-Type`, the payload is
+`UNSIGNED-PAYLOAD`, and the security token goes in `x-oss-security-token`.
+The STS secret is never sent; it only signs.
+
+The process reads the files of the payload and nothing else on the runner,
+starts no other program, checks TLS certificates and follows no redirect.
+No variable or answer changes a host. The parts of a host an input gives
+are `bucket`, which holds no dot, and `region`, which must look like a
+region ID (`cn-hangzhou`, `ap-southeast-1`, `cn-shanghai-finance-1`): the
+request token goes to the runner's address only, the OIDC token to
+`sts.aliyuncs.com` only, and the security token to the bucket's host only.
+
+A request that gets no answer, a 429 or a 5xx is tried four times. An
+upload and a delete are tried again too: a `PutObject` and a
+`DeleteObject` name their object, so the second try leaves what the first
+would, and OSS answers a delete of a name that is gone with 204. When the
+fourth try of an upload or a delete gets no clear answer either (no
+answer, a 5xx, a redirect, or a 2xx that is not the answer of that
+request), the job fails and says the object may hold the new file or may
+be gone.
+
+The STS key lives `DurationSeconds=3600` or the role's maximum session
+duration, whichever is shorter, and is not renewed: a deploy that is still
+uploading a minute before its end fails with a message that says so,
+before any delete. Files are uploaded one at a time, each as one
+`PutObject` of at most 5 GiB.
+
+### Signing in
+
+The `deploy` job holds `id-token: write`. The runner then offers every step
+of that job an address and a request token
+(`ACTIONS_ID_TOKEN_REQUEST_URL`, `ACTIONS_ID_TOKEN_REQUEST_TOKEN`). The
+library steps before the deploy step start from an emptied environment, so
+neither reaches them; the deploy step is the one step that passes them on,
+to one process. That process starts from an emptied environment with a
+`PATH` that holds no program and a private `HOME` that is removed when the
+step ends. The request token is never a command-line argument, and the
+OIDC token and the STS key never leave the process.
+
+RAM decides who assumes the role. Create an
+[OIDC identity provider](https://www.alibabacloud.com/help/en/ram/user-guide/manage-an-oidc-idp)
+in RAM:
+
+| Field | Value |
+|---|---|
+| Issuer URL | `https://token.actions.githubusercontent.com` |
+| Client ID | `sts.aliyuncs.com` |
+| Fingerprint | The one RAM reads from the issuer |
+
+Then a RAM role whose trust policy names that provider and the token's
+`sub`:
+
+```json
+{
+  "Version": "1",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": "sts:AssumeRole",
+    "Principal": { "Federated": ["acs:ram::<account ID>:oidc-provider/github"] },
+    "Condition": {
+      "StringEquals": {
+        "oidc:iss": "https://token.actions.githubusercontent.com",
+        "oidc:aud": "sts.aliyuncs.com",
+        "oidc:sub": "repo:octo-org/octo-site:environment:production"
+      }
+    }
+  }]
+}
+```
+
+With `environment: production` the token's `sub` is
+`repo:<owner>/<repo>:environment:production`, and that Environment's
+protection rules stand in front of the job. Without an Environment it
+names the branch: `repo:<owner>/<repo>:ref:refs/heads/main`.
+
+The role needs one policy, on the bucket and the prefix, and no AccessKey:
+
+| Action | Resource | Needed |
+|---|---|---|
+| `oss:PutObject` | `acs:oss:*:*:<bucket>/<prefix>*` | Always |
+| `oss:ListObjects` | `acs:oss:*:*:<bucket>` | With `sync_delete` |
+| `oss:DeleteObject` | `acs:oss:*:*:<bucket>/<prefix>*` | With `sync_delete` |
+
+Static website hosting (the index and error documents) is set on the
+bucket once, by its owner; this workflow does not set it and its role
+needs no permission that could. OSS can serve an HTML page from the
+bucket's default domain as a download; bind a custom domain to the bucket,
+or serve it through CDN.
+
+### What is deployed
+
+The files of `publish_dir`, each as one object. A symlink is deployed as
+the file or directory it points at. The content type comes from the last
+extension of the name, from a table in `scripts/alicloud_oss.py` (`.html`,
+`.css`, `.js`, `.json`, `.svg`, `.png`, `.woff2`, `.wasm` and others); any
+other name is `application/octet-stream`. No charset is added and no
+`Cache-Control` is set. An object that is replaced loses the metadata it
+had.
+
+Never packed: a name that starts with a dot, at any depth, except
+`.well-known` (so `.git`, `.env` and `.aliyun` are not published), and
+`__MACOSX`.
+
+### sync_delete
+
+Without `sync_delete` the deploy adds and replaces objects and deletes
+none. With it, the objects under `<prefix>/` that are not files of the
+payload are deleted. Keep the bucket, or a prefix, for the site alone.
+
+| Guard | Effect |
+|---|---|
+| An empty payload is refused in `build`, in the check step and by the process that deploys, before any request | It cannot empty the bucket |
+| An empty `prefix` needs `sync_delete_whole_bucket`, checked before the step with the OIDC token | A bucket shared with other data is not emptied by a missing `prefix` |
+| More objects to delete than `max_deletes` (default 1000) deletes none | A wrong or half-built `publish_dir` does not remove a site |
+| Deletes start after every upload succeeded | A failed deploy leaves the old files |
+| A listing with no `IsTruncated`, one that says there is a next page and names none, repeats a page or names an object outside the prefix fails the job | Nothing is deleted from a listing that is not whole |
+| A listing that lacks a file this run uploaded fails the job | Nothing is deleted when the names of the listing do not compare with the names of the payload |
+| A folder object (a name that ends with `/`), or an object whose name is a directory of the payload, is left | A folder made in the console is not deleted |
+| The listing asks for `<prefix>/` with the slash | With `prefix: site/v1`, `site/v10/index.html` and `site/v1.txt` are not listed |
+
+With versioning on the bucket, a deleted object is kept as a previous
+version.
+
+### What the deploy refuses
+
+| Refused | Why |
+|---|---|
+| A `bucket` that is not 3 to 63 lowercase letters, digits and hyphens: a URL, an endpoint, a `.`, a `/` | It is part of a host name |
+| A `region` that is not a region ID: an endpoint, `oss-` in front, a `.`, a `/`, capitals, `-internal` at the end | It is part of a host name |
+| An `oidc_provider_arn` or `role_arn` that is not an `acs:ram::` ARN of its kind, or two ARNs of two accounts | A role trusts a provider of its own account |
+| A `prefix` that starts with `/`, holds an empty, `.` or `..` part, or a character other than letters, digits, `.`, `_`, `-` and `/` | It is the start of every object name |
+| A symlink that is absolute, holds `..`, points at something that is not packed or points at a directory it is in; a device, a fifo, a socket; a file name with a control character or a backslash, or that is not UTF-8 | Leave it out with `payload_excludes` |
+| A file over 5 GiB; an object name over 1023 bytes | The limits of one `PutObject` and of an object name |
+| An empty `publish_dir` | Nothing is deployed from it |
+| A symlink or a dot name in the payload the `deploy` job unpacks | The pack step leaves none, so the tarball was not made by it |
+| A payload over 8 GiB or 500000 entries | The limits of `scripts/safe_untar.py` |
+| A redirect from any service | It is not followed |
+| An STS answer without an AccessKey ID, secret and security token, or whose `Expiration` is not 2 minutes to 12 hours away | The process could not tell when to stop using it |
+
+The OSS host is `<bucket>.oss-<region>.aliyuncs.com`. An internal
+(`-internal`) endpoint, an accelerated endpoint, a custom domain and the
+STS regional or VPC endpoints are not reached.
+
+Example (build and deploy on a push to `main`):
+
+```yaml
+name: Deploy
+on:
+  push:
+    branches: [ main ]
+
+jobs:
+  deploy:
+    permissions:
+      contents: read
+      id-token: write
+    uses: nikolareljin/ci-helpers/.github/workflows/alicloud-deploy.yml@production
+    with:
+      node_version: "22"
+      build_command: npm ci && npm run build
+      publish_dir: dist
+      oidc_provider_arn: ${{ vars.ALICLOUD_OIDC_PROVIDER_ARN }}
+      role_arn: ${{ vars.ALICLOUD_DEPLOY_ROLE_ARN }}
+      region: cn-hangzhou
+      bucket: ${{ vars.SITE_BUCKET }}
+      sync_delete: true
+      sync_delete_whole_bucket: true
+      max_deletes: 200
+      environment: production
+```
+
+A pull request can call the same job with `dry_run: true`: it builds, packs
+and checks, and sends nothing. The calling job still grants
+`id-token: write`.
+
 ## render-deploy.yml
 
 Workflow: `.github/workflows/render-deploy.yml`

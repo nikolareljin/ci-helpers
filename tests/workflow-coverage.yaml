@@ -385,6 +385,46 @@ notes:
     `runner` that is macOS or arm64, a payload large enough to leave as
     parts, and the `node_version`, `python_version`, `go_version` and
     `submodules` inputs in a workflow run.
+  alicloud-deploy.yml: >-
+    Driven as a dry run on `tests/fixtures/alicloud-deploy`: a build command,
+    `publish_dir` packed without its excludes and its dot names, the
+    artifact handed to the `deploy` job, the manifest check, the unpack and
+    the payload and settings check, with the outputs asserted (7 files,
+    nothing deployed, 0 uploaded, 0 deleted). The step that asks for the
+    OIDC token is skipped there. `tests/alicloud_deploy_verdicts.sh` runs
+    that step as written, and `scripts/alicloud_deploy.sh` and
+    `scripts/alicloud_oss.py`, against `tests/alicloud_api_stub.py` on
+    127.0.0.1, which stands in for GitHub's OIDC provider, STS and one OSS
+    bucket on a port each. The OSS stand-in computes the OSS4-HMAC-SHA256
+    signature of each request itself and refuses one signed with another
+    key, region or bucket. Covered: each token at its one service and the
+    STS secret sent nowhere, the objects and their content type, the
+    objects `sync_delete` removes and the ones beside the prefix it leaves,
+    an empty prefix refused without `sync_delete_whole_bucket`, no delete
+    past `max_deletes`, a listing of several pages by continuation token,
+    URL-encoded names, nothing deleted after a failed upload, a listing
+    with no `IsTruncated`, one that names its own page as the next or one
+    that lacks a file of the run, folder objects left alone, a redirect not
+    followed, retries after no answer, a 429 or a 5xx, the last try of a
+    write with no clear answer reported as one OSS may have taken, an STS
+    key whose Expiration is out of range, a key past its life, the emptied
+    environment, the empty PATH, the private HOME and the refusals. The
+    host a bucket and a region make is checked on the function that builds
+    it. `tests/alicloud_deploy_oidc_live.sh`, in a leg with
+    `id-token: write`, asks GitHub's real OIDC provider for a token with
+    `scripts/alicloud_oss.py` and checks its audience. What no test here
+    reaches is Alibaba Cloud: STS trading the token under a real OIDC
+    provider and role trust policy, the lifetime it grants, OSS taking the
+    signature as this client computes it (the stand-in shares this
+    client's reading of the V4 rules), `PutObject`, `ListObjectsV2` with
+    `encoding-type=url` and `DeleteObject` as OSS answers them, the RAM
+    actions being enough, a real bucket with static website hosting and its
+    custom domain, versioning, throttling, TLS to the Alibaba Cloud hosts
+    from the system Python of a macOS runner, the `environment` input with
+    a real GitHub Environment, a caller that does not grant
+    `id-token: write`, a fork's pull request, a macOS or arm64 runner, a
+    payload large enough to leave as parts, and the toolchain and
+    `submodules` inputs in a workflow run.
   render-deploy.yml: >-
     Driven as a dry run: the library checked out and isolated, and the
     settings checked, with the outputs asserted (the service ID, nothing
