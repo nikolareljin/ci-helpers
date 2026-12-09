@@ -510,4 +510,35 @@ else
   bad "build-linux collected '$(cd "$work/lx/out" 2>/dev/null && find . -type f | LC_ALL=C sort | tr '\n' '|')'"
 fi
 
+# ---------------------------------------------------------------- what the caller exported
+# Each script unsets every function and each of its own variable names first
+# (tests/deploy_script_env.py), and with a function exported for every
+# command the three call and for the builtins, a run of each passes, its
+# tool is called, and none of the functions runs in the script or the tool.
+# shellcheck disable=SC2034 # read by tests/deploy_env_cases.sh
+real_path="$stubs:$work/cargo:/usr/bin:/bin"
+show() { cat "$shown"; }  # the output of the run fn_case judges
+three=(tauri_macos_sign.sh tauri_updater_sign.sh install_tauri_signer.sh)
+for s in "${three[@]}"; do python3 "$root/tests/deploy_script_env.py" "$root/scripts/$s" > /dev/null || fail=1; done
+fn_env=()  # fn_setup fills it
+# shellcheck source=/dev/null
+. "$root/tests/deploy_env_cases.sh"
+fn_setup "${three[@]/#/$root/scripts/}"
+mac_in 1.2.3
+fn_premise "$root/scripts/tauri_macos_sign.sh" "" HOME="$work" IN="$work/mac" OUT="$work/macout" LIB_SCRIPTS="$root/scripts" SIGN=false
+mac_in 1.2.3
+rc=0; run_mac SIGN=false "${fn_env[@]}" || rc=$?
+[[ "$rc" != 0 || -f "$work/macout/My App_1.2.3_universal.dmg" ]] || bad "with the caller's functions exported, no DMG was made"
+shown="$work/mac.out"; fn_case mac "tauri_macos_sign.sh"
+fn_premise "$root/scripts/tauri_updater_sign.sh" "$work/upd/a.msi" SIGNER="$stubs/signer" TAURI_SIGNING_PRIVATE_KEY=k
+: > "$log"
+rc=0; upd SIGNER="$stubs/signer" TAURI_SIGNING_PRIVATE_KEY=k "${fn_env[@]}" || rc=$?
+[[ "$rc" != 0 ]] || grep -q 'cwd-entries=0' "$log" || bad "with the caller's functions exported, the signer never ran"
+shown="$work/upd.out"; fn_case upd "tauri_updater_sign.sh"
+fn_premise "$root/scripts/install_tauri_signer.sh" "" HOME="$work/home" ROOT="$work/signer-premise"
+rc=0; (cd "$work/home" && env -i PATH="$work/cargo:/usr/bin:/bin" HOME="$work/home" ROOT="$work/signer-fn" "${fn_env[@]}" \
+  bash "$root/scripts/install_tauri_signer.sh") > "$work/signer.out" 2>&1 || rc=$?
+[[ "$rc" != 0 ]] || grep -q "^cargo install tauri-cli .* --root $work/signer-fn " "$work/cargo.log" || bad "with the caller's functions exported, cargo install never ran"
+shown="$work/signer.out"; fn_case signer "install_tauri_signer.sh"
+
 exit "$fail"

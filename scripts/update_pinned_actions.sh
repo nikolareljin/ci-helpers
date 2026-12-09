@@ -32,7 +32,29 @@
 #   ./scripts/update_pinned_actions.sh --check --allow-newer-tag   # gate on ordinary work, not a release
 #   ./scripts/update_pinned_actions.sh --dir .github/workflows
 # ----------------------------------------------------
+# Functions the caller exported, before the first command: one named as a
+# command this script starts, or as `set`, would run in place of it. The
+# assignment turns posix mode on, where `unset` is the builtin whatever
+# functions exist. The loop runs with it off again: bash 3.2 in posix mode
+# does not unset a name with a hyphen. Posix mode turns inherit_errexit on
+# and leaves it on (bash 4.4 and later; 3.2 has no such option), so it is
+# turned off again.
+POSIXLY_CORRECT=1
+unset -f unset set compgen
+unset -v POSIXLY_CORRECT fn
+set -f; for fn in $(compgen -A function); do unset -f -- "$fn"; done
+set +f; unset -v fn
+shopt -u inherit_errexit 2>/dev/null || :
 set -euo pipefail
+
+# This script's own variables first: one the caller exported under the same
+# name would stay exported and hand its value to every child.
+unset -v a action_path allow_newer_tag b best cache_dir cache_key cache_val check_only dir encoded_ref f
+unset -v fetched_sha file files flag found_other_tag found_tag head i line listing matched_fragment name
+unset -v new_sha newer_count newer_tag ok_count old_date old_sha order other other_tag pa path_parts pb
+unset -v re_comment re_pin_any re_pin_flow ref replacements_new replacements_old repo resolved rewritten
+unset -v script_dir semver_compare sha shape stale_count tag tag_sha tail today updated_fragment v value
+unset -v warn_count yml_file
 
 if (( BASH_VERSINFO[0] < 4 )); then
   echo "Error: bash 4.0+ is required (associative arrays are used by this script)." >&2

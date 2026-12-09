@@ -15,7 +15,26 @@
 #   --dry-run               Run every check, report what would move, push nothing.
 #   -h, --help              Show this help message.
 # ----------------------------------------------------
+# Functions the caller exported, before the first command: one named as a
+# command this script starts, or as `set`, would run in place of it. The
+# assignment turns posix mode on, where `unset` is the builtin whatever
+# functions exist. The loop runs with it off again: bash 3.2 in posix mode
+# does not unset a name with a hyphen. Posix mode turns inherit_errexit on
+# and leaves it on (bash 4.4 and later; 3.2 has no such option), so it is
+# turned off again.
+POSIXLY_CORRECT=1
+unset -f unset set compgen
+unset -v POSIXLY_CORRECT fn
+set -f; for fn in $(compgen -A function); do unset -f -- "$fn"; done
+set +f; unset -v fn
+shopt -u inherit_errexit 2>/dev/null || :
 set -euo pipefail
+
+# This script's own variables first: one the caller exported under the same
+# name would stay exported and hand its value to every child.
+unset -v a a_pre allow_prerelease allow_rollback ap b b_pre base_branch base_sha bp current_sha
+unset -v current_version dry_run fetch_tags i observed_branch_sha prerelease_re prod_tag release_re remote
+unset -v remote_src_sha remote_tag_sha repo_dir t tag target_sha update_branch x y
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT_HELPERS_DIR="${SCRIPT_HELPERS_DIR:-${ROOT_DIR}/vendor/script-helpers}"

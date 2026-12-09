@@ -750,5 +750,27 @@ else
   if [[ -e "$lib" ]]; then bad "the release step left the library copy"; fi
 fi
 
+# What the caller exported. wp_org_deploy.sh unsets every function and each
+# of its own variable names first (tests/deploy_script_env.py), and with a
+# function exported for every command it calls and for the builtins, a first
+# deploy to a new repository commits, and none of them runs in the script
+# or in svn.
+python3 "$root/tests/deploy_script_env.py" "$root/scripts/wp_org_deploy.sh" > /dev/null || fail=1
+fn_env=()  # fn_setup fills it
+# shellcheck disable=SC2034 # read by tests/deploy_env_cases.sh
+real_path="$work/bin:$PATH"
+# shellcheck source=/dev/null
+. "$root/tests/deploy_env_cases.sh"
+fn_setup "$root/scripts/wp_org_deploy.sh"
+repo fn
+mkdir -p "$work/fn0.tmp"
+fn_premise "$root/scripts/wp_org_deploy.sh" "" ARGV_LOG="$work/fn0.argv" REAL_SVN="$real_svn" \
+  SLUG="$slug" VERSION=1.2.0 PACKAGE_ZIP="$work/v1.zip" ZIP_SHA256="$(sha "$work/v1.zip")" \
+  SVN_URL="svn://127.0.0.1:${port}/fn" ASSETS_DIR="" ASSETS_ROOT="" SVN_USERNAME="$user" SVN_PASSWORD="$pass" \
+  RUNNER_TEMP="$work/fn0.tmp"
+deploy fn1 fn 1.2.0 "$work/v1.zip" ASSETS_DIR="$work/assets1" ASSETS_ROOT="$work" "${fn_env[@]}"
+[[ "$rc" != 0 || "$(out fn1 deployed)" == true ]] || bad "with the caller's functions exported, nothing was deployed"
+fn_case fn1 "deploy"
+
 if [[ "$fail" != 0 ]]; then exit 1; fi
 echo "ok: wp-org-deploy verdicts on the fixture: the version, the probe, the commit, the refusals and the credentials"

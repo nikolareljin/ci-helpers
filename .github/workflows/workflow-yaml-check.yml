@@ -352,6 +352,12 @@ jobs:
         shell: bash
         run: bash tests/install_trivy_test.sh
 
+      # A function or a variable name the caller exported: every script that
+      # is started as a program unsets both first, a new one included.
+      - name: Every script unsets the functions and the names it inherited
+        shell: bash
+        run: bash tests/script_env_gate_test.sh
+
       # Releases go through gh from scripts/github_release.sh, behind the
       # publication check, and test summaries through scripts/junit_summary.py.
       - name: github_release.sh creates, updates and uploads as the action did
@@ -573,6 +579,12 @@ jobs:
       - name: artifact_parts.sh and every script under /bin/bash
         shell: /bin/bash --noprofile --norc -e -o pipefail {0}
         run: BASH32=/bin/bash BASH32_REQUIRE=1 /bin/bash tests/bash32_compat_test.sh --scripts-only
+
+      # Bash 3.2 in posix mode does not unset a function with a hyphen in
+      # its name, and has no inherit_errexit: the opening lines under it.
+      - name: The opening lines of every script unset inherited functions under /bin/bash
+        shell: /bin/bash --noprofile --norc -e -o pipefail {0}
+        run: BASH32=/bin/bash /bin/bash tests/script_env_gate_test.sh
 
       # The vendored bump script and the gate that reads through it, on the
       # wp-release-gate fixture.

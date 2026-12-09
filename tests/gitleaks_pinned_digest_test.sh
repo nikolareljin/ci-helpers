@@ -103,5 +103,27 @@ rc=0; out="$(run_step v9.9.9 "${fake_sha:0:40}")" || rc=$?
 if (( rc == 0 )); then echo "FAIL: a truncated gitleaks_sha256 was accepted"; fail=1; fi
 grep -q "must be 64 hex characters" <<<"$out" || { echo "FAIL: bad digest not named: $out"; fail=1; }
 
+# What the caller exported. install_gitleaks.sh unsets every function and each
+# of its own variable names first (tests/deploy_script_env.py), and with a
+# function exported for every command it calls and for the builtins, an
+# install passes and none of them runs.
+# shellcheck disable=SC2034 # both read by tests/deploy_env_cases.sh
+{ root="$ROOT_DIR"; real_path="$work/bin:$PATH"; }
+bad() { echo "FAIL: $*"; fail=1; }
+show() { cat "$work/fn.log"; }
+python3 "$ROOT_DIR/tests/deploy_script_env.py" "$ROOT_DIR/scripts/install_gitleaks.sh" > /dev/null || fail=1
+fn_env=()  # fn_setup fills it
+# shellcheck source=/dev/null
+. "$ROOT_DIR/tests/deploy_env_cases.sh"
+fn_setup "$ROOT_DIR/scripts/install_gitleaks.sh"
+fn_premise "$ROOT_DIR/scripts/install_gitleaks.sh" "" GITLEAKS_VERSION=v9.9.9 GITLEAKS_SHA256="$fake_sha"
+: > "$work/calls"; : > "$work/out"
+rc=0; env PATH="$work/bin:$PATH" CALLS="$work/calls" FAKE="$work/fake.tar.gz" \
+  RUNNER_TEMP="$work" GITHUB_OUTPUT="$work/out" \
+  GITLEAKS_VERSION=v9.9.9 GITLEAKS_SHA256="$fake_sha" "${fn_env[@]}" \
+  /bin/bash "$ROOT_DIR/scripts/install_gitleaks.sh" > "$work/fn.log" 2>&1 || rc=$?
+[[ "$rc" != 0 ]] || grep -q '^gl_bin=' "$work/out" || bad "with the caller's functions exported, gl_bin was not set"
+fn_case fn "install_gitleaks.sh"
+
 (( fail == 0 )) && echo "gitleaks_pinned_digest: pinned digest checked, unpinned version needs gitleaks_sha256"
 exit "$fail"

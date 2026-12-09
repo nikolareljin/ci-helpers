@@ -70,6 +70,7 @@ EOF
 # run <name> <expected rc> <script> [args...]; the caller sets the environment.
 # The GITHUB_* run variables are cleared unless SERVER_URL, REPO, RUN_ID and
 # RUN_ATTEMPT are given, so the test reads the same on a runner.
+fn_env=()  # fn_setup fills it, for the last cases
 run() {
   local name="$1" want="$2" script="$3" rc=0; shift 3
   case "$script" in
@@ -89,10 +90,10 @@ run() {
   esac
   rm -rf "${work:?}/gh"; mkdir -p "$work/gh"
   : > "$work/log"; : > "$work/stdin"; rm -f "$work"/env.*
-  PATH="$work/stub:$PATH" STUB_LOG="$work/log" STUB_STDIN="$work/stdin" STUB_ENV="$work/env" \
+  env PATH="$work/stub:$PATH" STUB_LOG="$work/log" STUB_STDIN="$work/stdin" STUB_ENV="$work/env" \
     TOOLCHAIN_PINS="${PINS:-$work/pins.env}" RUNNER_TEMP="$work" GITHUB_OUTPUT="$work/gh/out" \
     GITHUB_SERVER_URL="${SERVER_URL:-}" GITHUB_REPOSITORY="${REPO:-}" \
-    GITHUB_RUN_ID="${RUN_ID:-}" GITHUB_RUN_ATTEMPT="${RUN_ATTEMPT:-}" \
+    GITHUB_RUN_ID="${RUN_ID:-}" GITHUB_RUN_ATTEMPT="${RUN_ATTEMPT:-}" ${fn_env[@]+"${fn_env[@]}"} \
     bash "$root/scripts/$script" ${flag[@]+"${flag[@]}"} > "$work/out" 2>&1 || rc=$?
   if [[ "$rc" != "$want" ]]; then
     echo "FAIL $name: exit $rc, expected $want"; cat "$work/out"; fail=1; return 1
@@ -407,6 +408,31 @@ for b in bad: print(b)
 sys.exit(1 if bad else 0)
 PY
 then echo "FAIL $name"; fail=1; fi
+
+# ---- what the caller exported ----
+# Each script unsets every function and each of its own variable names first
+# (tests/deploy_script_env.py), and with a function exported for every
+# command the four call and for the builtins, a run of each passes, docker
+# is called, and none of them runs in the script or in docker.
+# shellcheck disable=SC2034 # read by tests/deploy_env_cases.sh
+real_path="$work/stub:$PATH"
+bad() { echo "FAIL $*"; fail=1; }
+show() { cat "$work/out"; }
+for s in setup_qemu.sh setup_buildx.sh docker_login.sh docker_build.sh; do
+  python3 "$root/tests/deploy_script_env.py" "$root/scripts/$s" > /dev/null || fail=1
+done
+# shellcheck source=/dev/null
+. "$root/tests/deploy_env_cases.sh"
+fn_setup "$root/scripts/setup_qemu.sh" "$root/scripts/setup_buildx.sh" "$root/scripts/docker_login.sh" "$root/scripts/docker_build.sh"
+for s in setup_qemu.sh setup_buildx.sh docker_login.sh docker_build.sh; do
+  fn_premise "$root/scripts/$s" "" TOOLCHAIN_PINS="$work/pins.env" REGISTRY=ghcr.io REGISTRY_USERNAME=u REGISTRY_PASSWORD=p \
+    TAGS=t STUB_LOG="$work/log" STUB_STDIN="$work/stdin" STUB_ENV="$work/env"
+  name="$s with the caller's functions exported"
+  rc=0; REGISTRY=ghcr.io REGISTRY_USERNAME=u REGISTRY_PASSWORD=p TAGS=t run "$name" 0 "$s" || rc=1
+  [[ "$rc" != 0 || -s "$work/log" ]] || bad "$name: docker was never called"
+  fn_case out "$s"
+done
+fn_env=()
 
 [[ "$fail" = 0 ]] && echo "ok: the docker scripts build the command lines the actions built, keep the credential and the secrets out of argv, and refuse an unpinned image"
 exit "$fail"

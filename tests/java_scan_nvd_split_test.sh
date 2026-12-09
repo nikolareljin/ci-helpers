@@ -64,8 +64,9 @@ printf 'DEPENDENCY_CHECK_VERSION=13.0.0\nDEPENDENCY_CHECK_SHA256=%s\n' "$(printf
 printf 'DEPENDENCY_CHECK_VERSION=13.0.0;id\nDEPENDENCY_CHECK_SHA256=%s\n' "$sum" > "$work/pins.inject"
 export DC_ARGS_LOG="$work/args" DC_PROPS_COPY="$work/props" DC_PROPS_MODE="$work/mode"
 
+fn_env=()  # fn_setup fills it, for the last case
 inst() {  # inst <pins> <data> [key]
-  env RUNNER_TEMP="$work" NVD_API_KEY="${3-k3y-value}" DC_DOWNLOAD_URL="file://$work/dc.zip" \
+  env RUNNER_TEMP="$work" NVD_API_KEY="${3-k3y-value}" DC_DOWNLOAD_URL="file://$work/dc.zip" ${fn_env[@]+"${fn_env[@]}"} \
     bash "$root/scripts/install_dependency_check.sh" --data "$2" --pins "$1" > "$work/log" 2>&1
 }
 rc=0; inst "$work/pins.good" "$work/data" || rc=$?
@@ -151,5 +152,22 @@ else bad "verify did not rebuild the split file"; sed 's/^/     /' "$work/log"; 
 for t in change add remove link traverse absolute inject empty; do
   if verify "$t"; then bad "verify accepted: $t"; else ok "verify refuses: $t"; fi
 done
+
+# What the caller exported. install_dependency_check.sh unsets every function
+# and each of its own variable names first (tests/deploy_script_env.py), and
+# with a function exported for every command it calls and for the builtins,
+# the install passes, the data is fetched, and none of them runs.
+# shellcheck disable=SC2034 # read by tests/deploy_env_cases.sh
+real_path="$PATH"
+show() { sed 's/^/     /' "$work/log"; }
+python3 "$root/tests/deploy_script_env.py" "$root/scripts/install_dependency_check.sh" > /dev/null || fail=1
+# shellcheck source=/dev/null
+. "$root/tests/deploy_env_cases.sh"
+fn_setup "$root/scripts/install_dependency_check.sh"
+fn_premise "$root/scripts/install_dependency_check.sh" ""
+rc=0; inst "$work/pins.good" "$work/data-fn" || rc=$?
+[[ "$rc" != 0 || -f "$work/data-fn/odc.mv.db" ]] || bad "with the caller's functions exported, no data was fetched"
+fn_case log "install_dependency_check.sh"
+fn_env=()
 
 exit "$fail"

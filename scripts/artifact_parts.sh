@@ -25,7 +25,26 @@
 #      checksum mismatch, a file and its parts both present.
 #   2  Usage error.
 # ----------------------------------------------------
+# Functions the caller exported, before the first command: one named as a
+# command this script starts, or as `set`, would run in place of it. The
+# assignment turns posix mode on, where `unset` is the builtin whatever
+# functions exist. The loop runs with it off again: bash 3.2 in posix mode
+# does not unset a name with a hyphen. Posix mode turns inherit_errexit on
+# and leaves it on (bash 4.4 and later; 3.2 has no such option), so it is
+# turned off again.
+POSIXLY_CORRECT=1
+unset -f unset set compgen
+unset -v POSIXLY_CORRECT fn
+set -f; for fn in $(compgen -A function); do unset -f -- "$fn"; done
+set +f; unset -v fn
+shopt -u inherit_errexit 2>/dev/null || :
 set -euo pipefail
+
+# This script's own variables first: one the caller exported under the same
+# name would stay exported and hand its value to every child.
+unset -v big count d dir dirs first firsts have list n norm out part_bytes parts rc re sha size skip want
+unset -v whole
+
 export LC_ALL=C
 
 usage() { grep '^#[^!]' "$0" | sed 's/^# \?//'; }
