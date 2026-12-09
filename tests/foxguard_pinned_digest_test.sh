@@ -131,5 +131,27 @@ rc=0; out="$(STUB_OS=MINGW64_NT-10.0 STUB_ARCH=aarch64 run_step v9.9.9 "$fake_sh
 if (( rc == 0 )); then echo "FAIL: Windows arm64, which has no release binary, ran"; fail=1; fi
 if [[ -s "$work/calls" ]]; then echo "FAIL: Windows arm64 downloaded something"; fail=1; fi
 
+# What the caller exported. install_foxguard.sh unsets every function and each
+# of its own variable names first (tests/deploy_script_env.py), and with a
+# function exported for every command it calls and for the builtins, an
+# install passes and none of them runs.
+# shellcheck disable=SC2034 # both read by tests/deploy_env_cases.sh
+{ root="$ROOT_DIR"; real_path="$work/bin:$PATH"; }
+bad() { echo "FAIL: $*"; fail=1; }
+show() { cat "$work/fn.log"; }
+python3 "$ROOT_DIR/tests/deploy_script_env.py" "$ROOT_DIR/scripts/install_foxguard.sh" > /dev/null || fail=1
+fn_env=()  # fn_setup fills it
+# shellcheck source=/dev/null
+. "$ROOT_DIR/tests/deploy_env_cases.sh"
+fn_setup "$ROOT_DIR/scripts/install_foxguard.sh"
+fn_premise "$ROOT_DIR/scripts/install_foxguard.sh" "" FOXGUARD_VERSION=v9.9.9 FOXGUARD_SHA256="$fake_sha"
+: > "$work/calls"; : > "$work/out"
+rc=0; env PATH="$work/bin:$PATH" CALLS="$work/calls" FAKE="$work/fake" STUB_OS=Linux STUB_ARCH=x86_64 \
+  RUNNER_TEMP="$work" GITHUB_OUTPUT="$work/out" \
+  FOXGUARD_VERSION=v9.9.9 FOXGUARD_SHA256="$fake_sha" "${fn_env[@]}" \
+  /bin/bash "$ROOT_DIR/scripts/install_foxguard.sh" > "$work/fn.log" 2>&1 || rc=$?
+[[ "$rc" != 0 ]] || grep -q '^fg_bin=' "$work/out" || bad "with the caller's functions exported, fg_bin was not set"
+fn_case fn "install_foxguard.sh"
+
 (( fail == 0 )) && echo "foxguard_pinned_digest: digest from scanner-pins.env checked, unpinned version needs foxguard_sha256"
 exit "$fail"

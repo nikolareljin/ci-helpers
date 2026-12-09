@@ -66,7 +66,28 @@
 #      missing credential, or an unsupported input set.
 #   *  Any other code the editor or docker exited with, as it came.
 # ----------------------------------------------------
+# Functions the caller exported, before the first command: one named as a
+# command this script starts, or as `set`, would run in place of it. The
+# assignment turns posix mode on, where `unset` is the builtin whatever
+# functions exist. The loop runs with it off again: bash 3.2 in posix mode
+# does not unset a name with a hyphen. Posix mode turns inherit_errexit on
+# and leaves it on (bash 4.4 and later; 3.2 has no such option), so it is
+# turned off again.
+POSIXLY_CORRECT=1
+unset -f unset set compgen
+unset -v POSIXLY_CORRECT fn
+set -f; for fn in $(compgen -A function); do unset -f -- "$fn"; done
+set +f; unset -v fn
+shopt -u inherit_errexit 2>/dev/null || :
 set -euo pipefail
+
+# This script's own variables first: one the caller exported under the same
+# name would stay exported and hand its value to every child.
+unset -v artifacts_path blank cmd coverage_enabled coverage_options custom_parameters dest enc home host
+unset -v image image_file key left lic major marker mem_kb minor mode mounts name pair part parts pinned_re
+unset -v pins plain_re platforms project_path pv rc real rel resources rest run script_dir seen serial step
+unset -v steps suffix tag temp_real test_mode unsupported value var version version_re walk work workspace
+unset -v ws_real
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 pins="${TOOLCHAIN_PINS:-$script_dir/../toolchain-pins.env}"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SCRIPT: deploy_env_cases.sh
-# DESCRIPTION: Sourced by the *_deploy_verdicts.sh tests: what a deploy or
-#              install script does with variables and functions its caller
+# DESCRIPTION: Sourced by the tests of the scripts in scripts/: what a
+#              script does with variables and functions its caller
 #              exported.
 #
 #   own_reached < <env record>   The lower-case names in the record.
