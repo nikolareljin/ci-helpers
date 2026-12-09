@@ -352,7 +352,7 @@ def message(data):
     if not isinstance(code, str) or not isinstance(text, str):
         return ""
     if code or text:
-        return f": {clean(code)}{' - ' if code and text else ''}{clean(text, 400)}"
+        return f": {clean(code)}{' - ' if code and text else ''}{clean(text, 400).rstrip('. ')}"
     return ""
 
 

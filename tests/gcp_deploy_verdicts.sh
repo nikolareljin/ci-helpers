@@ -781,7 +781,7 @@ failed d7b "an OIDC token the provider does not take fails at the token exchange
   "invalid_grant - The audience in ID Token does not match the expected audience." "whose audience and attribute condition"
 conf "$services"
 deploy d7c DEPLOY_WORKLOAD_IDENTITY_PROVIDER="${provider/ci-helpers/another}"
-failed d7c "a provider that is not there fails at the token exchange" "oidc sts" "exchanging the OIDC token: Google answered 404: invalid_target"
+failed d7c "a provider that is not there fails at the token exchange" "oidc sts" "exchanging the OIDC token: Google answered 400: invalid_target"
 deploy d7d DEPLOY_SERVICE_ACCOUNT="${account/deployer/another}"
 failed d7d "a service account the repository may not act as" "oidc sts iam" "Google answered 403: PERMISSION_DENIED" \
   "roles/iam.workloadIdentityUser on ${account/deployer/another}"

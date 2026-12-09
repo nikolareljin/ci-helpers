@@ -228,8 +228,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not STATE["jwt"] or value.get("subjectToken") != STATE["jwt"]:
             return refuse("the token is not one this provider issued")
         if value.get("audience") != f"//iam.googleapis.com/{conf.get('provider')}":
-            return self.send(404, json.dumps({"error": "invalid_target",
-                                              "error_description": "The target service indicated by the audience "
+            return self.send(400, json.dumps({"error": "invalid_target",
+                                              "error_description": "The target service indicated by the \"audience\" "
                                                                    "parameters is invalid."}))
         claims = json.loads(base64.urlsafe_b64decode(STATE["jwt"].split(".")[1] + "=="))
         allowed = conf.get("allowed_audience") or f"https://iam.googleapis.com/{conf.get('provider')}"
