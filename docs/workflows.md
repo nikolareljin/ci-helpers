@@ -1105,6 +1105,268 @@ A pull request can call the same job with `dry_run: true`: it builds, packs
 and checks, and sends nothing. The calling job still grants
 `id-token: write`.
 
+## gcp-deploy.yml
+
+Workflow: `.github/workflows/gcp-deploy.yml`
+
+Purpose: Point a [Cloud Run](https://cloud.google.com/run/docs) service at
+a container image that is already in Artifact Registry. The job acts as a
+service account through GitHub OIDC and Workload Identity Federation. There
+is no service account key.
+
+The workload identity pool provider and the service account must exist, and
+the service too unless `create` is `true`.
+
+Cloud Run is the target, not a Cloud Storage bucket: `aws-deploy.yml`
+already sends a directory of files to a bucket, and a container deploy
+needs no build job. The image is built and pushed by the caller's own job,
+and this workflow takes its digest.
+
+One job:
+
+| Job | Holds | Does |
+|---|---|---|
+| `deploy` | `contents: read` and `id-token: write`; one step passes the OIDC request token on | Checks out nothing of the caller's and runs none of its code. Checks the settings, then runs `scripts/gcp_deploy.sh` |
+
+Inputs:
+
+- `workload_identity_provider` (string, required) - the provider, with the project's number: `projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>`
+- `service_account` (string, required) - the email of the service account the job acts as: `<name>@<project>.iam.gserviceaccount.com`
+- `project` (string, required) - the ID of the project the service is in. A project number is not taken
+- `region` (string, required) - the region the service is in, such as `us-central1`
+- `service` (string, required) - the name of the Cloud Run service
+- `image` (string, required) - the image, named by digest: `<location>-docker.pkg.dev/<project>/<repository>/<image>@sha256:<digest>`. A tag is refused
+- `container` (string, default `""`) - the container that gets the image. Empty takes the one container of the service; a service with sidecars names one
+- `audience` (string, default `""`) - the audience of the OIDC token. Empty is `https://iam.googleapis.com/<workload_identity_provider>`, which a provider takes when it lists no audience of its own
+- `create` (boolean, default `false`) - `true` creates the service when there is none, with this image in one container and Cloud Run's defaults. `false` fails
+- `wait_seconds` (number, default `900`) - how long the rollout is watched, from 30 to 3000. After that the job fails and Cloud Run goes on
+- `dry_run` (boolean, default `false`) - check the settings; the step that asks for the OIDC token is skipped and neither GitHub's OIDC provider nor Google is contacted
+- `environment` (string, default `""`) - a GitHub Environment for the job; not used by a dry run
+- `concurrency_key` (string, default `""`) - deploys to one service run one at a time and are never cancelled; a key replaces `<project>/<region>/<service>` in the group name
+- `runner` (string, default `ubuntu-latest`) - Linux or macOS with a `/usr/bin/python3` that is 3.8 or later
+- `timeout_minutes` (number, default `30`) - give it more than `wait_seconds`
+
+The workflow takes no secret. The job that calls it grants the permission
+the `deploy` job declares, in a dry run too:
+
+```yaml
+permissions:
+  contents: read
+  id-token: write
+```
+
+Outputs: `deployed` (`true` when this run wrote the image to the service
+and Cloud Run reported the new revision ready), `target` (the resource name
+of the service, `projects/<project>/locations/<region>/services/<service>`),
+`url` (the URL of the service), `revision` (the name of the revision that
+is ready after this run). `url` and `revision` are empty when nothing was
+deployed.
+
+`workload_identity_provider`, `service_account` and `project` are
+identifiers, not credentials. Keep them in repository or Environment
+variables (`vars`).
+
+### The image is named by digest
+
+`image` ends in `@sha256:` and 64 hex digits. A tag (`:latest`, `:v1.2.3`,
+`:<commit>`) is refused in the check step, in a dry run too.
+
+A tag is a name the registry lets anyone with write access move. The image
+a pull request built, scanned and reviewed under `:v1.2.3` is not
+necessarily the image `:v1.2.3` names an hour later. A digest names the
+bytes. `docker push` and `docker buildx build --push` print it, and
+`docker-multiarch.yml` reports it as an output.
+
+A tag in front of a digest (`web:v1.2.3@sha256:...`) is refused as well:
+the registry ignores the tag there, and a reader does not.
+
+The host is an Artifact Registry host, `<location>-docker.pkg.dev`. Docker
+Hub, `gcr.io` and other registries are not taken.
+
+### No gcloud and no sign-in action
+
+| | gcloud CLI | `scripts/gcp_run.py` |
+|---|---|---|
+| Size | An archive of more than 100 MB that bundles its own Python | One file, the Python standard library |
+| Reads on the runner | Its configuration directory, a credential file named by `GOOGLE_APPLICATION_CREDENTIALS`, every `CLOUDSDK_*` variable, proxy variables | Nothing |
+| Writes on the runner | A credential configuration file and cached tokens | Nothing |
+| Endpoints | Any, from `CLOUDSDK_API_ENDPOINT_OVERRIDES_*` | Three hosts, fixed in the file |
+| API surface | Every Google Cloud service | Six calls |
+
+The gcloud preinstalled on GitHub's runners is not pinned: it is the
+version of the runner image. A sign-in action writes a credential
+configuration file into the workspace for later steps to read; here no
+token is written to a file.
+
+The `deploy` job runs `scripts/gcp_run.py`, which makes these requests and
+no other:
+
+1. `GET` on the address the runner gives the job, with `audience=<audience>`: the job's OIDC token.
+2. `POST https://sts.googleapis.com/v1/token`: a federated token for the OIDC token and the provider.
+3. `POST https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/<service_account>:generateAccessToken`: an access token of the service account that lives for `wait_seconds` and five minutes more.
+4. `GET https://run.googleapis.com/v2/projects/<project>/locations/<region>/services/<service>`: the service as it is.
+5. `PATCH` on the same address: the service as it was read, with the image of one container replaced. With `create` and no such service: `POST .../locations/<region>/services?serviceId=<service>`.
+6. `GET https://run.googleapis.com/v2/projects/<project>/locations/<region>/operations/<id>` until the operation is done, then the service once more.
+
+The process reads no file of the runner, starts no other program and
+follows no redirect. No input, variable or answer changes a host: the
+request token goes to the runner's address only, the OIDC token to
+`sts.googleapis.com` only, the federated token to
+`iamcredentials.googleapis.com` only, and the access token to
+`run.googleapis.com` only. The one thing taken from an answer and put in an
+address is the ID of the operation, and only when it is the name of an
+operation in `region`. TLS certificates are checked against the system's
+trust store.
+
+A request that gets no answer, a 429 or a 5xx is tried four times. The
+access token is not renewed.
+
+### What changes in the service
+
+The image of one container. The service is read, and what was read is
+written back with that image: environment variables, secrets, scaling, the
+service's own service account, ingress, traffic and labels stay as they
+are. Who may call the service is its IAM policy, which this workflow does
+not read or write.
+
+| Case | Effect |
+|---|---|
+| The service changed between the read and the write | The write carries the etag that was read, Cloud Run answers 409 and nothing is written. Run the deploy again |
+| The service has several containers and `container` is empty | The job fails before the write and lists the container names |
+| The template fixes a revision name | The name is left out of the write, and Cloud Run names the new revision |
+| The traffic names revisions, not the latest one | The traffic is left as it is. The job passes and warns that the new revision gets no traffic |
+| The operation ends with an error, or the newest revision is not ready | The job fails with Cloud Run's message. The service keeps serving the revision it served before |
+| The rollout takes longer than `wait_seconds` | The job fails and says so. Cloud Run goes on with the change |
+| There is no such service and `create` is `false` | The job fails before any write |
+
+With `create: true` a missing service is created with the image in one
+container (named `container` when that is set) and nothing else. Cloud
+Run's defaults apply: the service runs as the project's default service
+account, and a caller needs the Cloud Run Invoker role. Set the rest in
+Cloud Run, then deploy images with this workflow.
+
+### Signing in
+
+The `deploy` job holds `id-token: write`. The runner then offers every step
+of that job an address and a request token
+(`ACTIONS_ID_TOKEN_REQUEST_URL`, `ACTIONS_ID_TOKEN_REQUEST_TOKEN`). The
+library steps before the deploy step start from an emptied environment, so
+neither reaches them; the deploy step is the one step that passes them on,
+to one process. The one action in the job is `actions/checkout` of this
+library, pinned by commit. That process starts from an emptied environment
+with a `PATH` that holds no program and a private `HOME` that is removed
+when the step ends. The request token is never a command-line argument,
+and the OIDC token, the federated token and the access token never leave
+the process: they are not written to a file, an output or the log.
+
+Google decides who may act as the service account. Create a workload
+identity pool with an OIDC provider for
+`https://token.actions.githubusercontent.com`, map the claims the
+condition reads, and give the provider an attribute condition that names
+the repository:
+
+| Setting | Value |
+|---|---|
+| Issuer | `https://token.actions.githubusercontent.com` |
+| Attribute mapping | `google.subject=assertion.sub`, `attribute.repository_id=assertion.repository_id` |
+| Attribute condition | `assertion.repository_id == '<numeric repository ID>'` |
+| Allowed audiences | None: the default is `https://iam.googleapis.com/<workload_identity_provider>` |
+
+A provider with no attribute condition takes a token of every repository on
+GitHub. `repository_id` and `repository_owner_id` are numbers that stay
+with a repository; a name such as `repository` can be registered again by
+someone else after a rename or a deletion.
+
+Then grant the repository's principal the right to act as the service
+account, and the service account the right to deploy:
+
+| Role | On | To |
+|---|---|---|
+| `roles/iam.workloadIdentityUser` | The service account | `principalSet://iam.googleapis.com/<pool name>/attribute.repository_id/<numeric repository ID>`, where the pool name is `workload_identity_provider` up to `/providers/` |
+| `roles/run.developer` | The project | The service account |
+| `roles/iam.serviceAccountUser` | The service account the service runs as | The service account |
+
+The Security Token Service API, the IAM Service Account Credentials API and
+the Cloud Run Admin API must be enabled in the project. With
+`environment: production` the token's `sub` is
+`repo:<owner>/<repo>:environment:production`, which the attribute condition
+can test as `assertion.sub`, and that Environment's protection rules
+(branches, required reviewers) stand in front of the job.
+
+### What the deploy refuses
+
+| Refused | Why |
+|---|---|
+| An `image` named by a tag, with a tag in front of its digest, with a digest that is not `sha256:` and 64 lowercase hex digits, or on a host that is not `<location>-docker.pkg.dev` | A tag can be moved; the workflow deploys from Artifact Registry |
+| A `workload_identity_provider` with a project ID in place of the number, with `//iam.googleapis.com/` in front, or that is not a provider's name | It is sent to the Security Token Service |
+| A `service_account` that is not `<name>@<project>.iam.gserviceaccount.com` | It is part of a request path |
+| A `project` that is not a project ID; a `region` that is not a region name; a `service` that is not a service name (a URL or a resource name) | They are parts of a request path |
+| A `container` that is not a container name; an `audience` with a space or a character that is not printable ASCII | They are sent to Cloud Run and to GitHub |
+| A `wait_seconds` outside 30 to 3000 | The access token lives that long and five minutes more, within the hour Google allows |
+| A redirect from any service | It is not followed |
+
+A refused setting fails the check step, in a dry run too, before the step
+that asks for the OIDC token.
+
+Example (build, push, then deploy the digest on a push to `main`):
+
+```yaml
+name: Deploy
+on:
+  push:
+    branches: [ main ]
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      # The caller's own build and push to Artifact Registry. It writes the
+      # digest the push printed (sha256:...) to the `digest` output.
+      - id: push
+        run: ./scripts/build_and_push.sh
+
+  deploy:
+    needs: image
+    permissions:
+      contents: read
+      id-token: write
+    uses: nikolareljin/ci-helpers/.github/workflows/gcp-deploy.yml@production
+    with:
+      workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+      project: ${{ vars.GCP_PROJECT }}
+      region: us-central1
+      service: web
+      image: us-central1-docker.pkg.dev/${{ vars.GCP_PROJECT }}/apps/web@${{ needs.image.outputs.digest }}
+      environment: production
+```
+
+Example (a service with a sidecar, and a longer rollout):
+
+```yaml
+jobs:
+  deploy:
+    permissions:
+      contents: read
+      id-token: write
+    uses: nikolareljin/ci-helpers/.github/workflows/gcp-deploy.yml@production
+    with:
+      workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+      project: ${{ vars.GCP_PROJECT }}
+      region: europe-west4
+      service: api
+      container: app
+      image: ${{ inputs.image }}
+      wait_seconds: 1800
+      timeout_minutes: 45
+```
+
+A pull request can call the same job with `dry_run: true`: it checks the
+settings and sends nothing. The calling job still grants `id-token: write`.
+
 ## Release Build Overview
 
 Workflow: `.github/workflows/release-build.yml`

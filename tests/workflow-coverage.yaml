@@ -276,6 +276,45 @@ notes:
     payload large enough to leave as parts, and the `node_version`,
     `python_version`, `go_version` and `submodules` inputs in a workflow
     run.
+  gcp-deploy.yml: >-
+    Driven as a dry run: the library checked out and isolated, and the
+    settings checked, with the outputs asserted (the service's resource
+    name, nothing deployed, no url, no revision). The step that asks for
+    the OIDC token is skipped there. `tests/gcp_deploy_verdicts.sh` runs
+    that step as written, and `scripts/gcp_deploy.sh` and
+    `scripts/gcp_run.py`, against `tests/gcp_api_stub.py` on 127.0.0.1,
+    which stands in for GitHub's OIDC provider, the Security Token Service,
+    the IAM Credentials API and the Cloud Run Admin API on a port each and
+    takes at each the one token that belongs there: an image by tag, on
+    another registry or with a malformed digest refused before any request,
+    the service written back as it was read but for one image, the etag of
+    the read on the write and a 409 when it is stale, no field Cloud Run
+    sets and no fixed revision name sent back, `container` on a service
+    with two containers, `create` on a missing service, an operation that
+    ends with an error, a revision that is not ready, a rollout longer than
+    `wait_seconds`, an operation name outside the region not read, traffic
+    that names revisions left alone with a warning, each token at its one
+    service only, a redirect not followed, a 5xx and a 429 tried again, the
+    emptied environment, the empty PATH, the private HOME and the refusals.
+    `tests/gcp_deploy_oidc_live.sh`, in a leg with `id-token: write`, asks
+    GitHub's real OIDC provider for a token with `scripts/gcp_run.py` and
+    checks its audience and the claims an attribute condition reads; on a
+    pull request from a fork that leg makes no request and passes. What no
+    test here reaches is Google Cloud: the Security Token Service trading
+    the token under a real provider and attribute condition (and taking
+    `https://iam.googleapis.com/<provider>` as the default audience),
+    `generateAccessToken` for a real service account and the lifetime it
+    grants, the Cloud Run Admin API taking a `PATCH` of the whole service
+    with no update mask, ignoring or refusing fields the stand-in does not
+    model, and what it answers for a stale etag, the names of real
+    operations and whether they carry the project's ID or number, a real
+    rollout and how `latestReadyRevision` reads when it fails, a service
+    created through the v1 API or the console, the roles the documentation
+    names being enough, TLS to the Google hosts from the system Python of a
+    macOS runner, the `environment` input with a real GitHub Environment
+    and its `sub` claim, a caller that does not grant `id-token: write`,
+    this workflow called from a fork's pull request, and a `runner` that is
+    macOS or arm64.
   release-rc-pr.yml: >-
     Needs `GH_PAT` because the default token cannot open a pull request that
     triggers further workflows. A 403 used to log a warning while the job
