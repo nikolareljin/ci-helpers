@@ -163,7 +163,8 @@ that holds a token, password or licence (`github_release.sh`,
 `docker_login.sh`, `unity_test.sh`, `wp_org_deploy.sh`, `ssh_deploy.sh`,
 `fly_deploy.sh`, `vercel_deploy.sh`, `netlify_deploy.sh`,
 `aws_deploy.sh`, `gcp_deploy.sh`, `azure_deploy.sh`,
-`alicloud_deploy.sh`, `render_deploy.sh`, `railway_deploy.sh`) sources
+`alicloud_deploy.sh`, `render_deploy.sh`, `railway_deploy.sh`,
+`npm_publish.sh`) sources
 `lib_path.sh secret` instead:
 its `PATH` is the links, `/usr/bin` and `/bin` only, and the step's `PATH`
 is dropped.
@@ -325,6 +326,9 @@ AccessKey secret and no CLI),
 the caller's; one step holds the token, no CLI),
 `render-deploy.yml` (one `deploy` job that checks out and runs nothing of
 the caller's, with the Render API key in one step and no CLI),
+`npm-publish.yml` (`pack`, then `publish` with `id-token: write` and the
+optional npm token in one step, which publishes the packed tarball with
+`--ignore-scripts` after a sha256 check),
 `ppa-deb.yml` (`build`, then `ppa` with the GPG and Launchpad keys) and
 `manifest-version.yml` (`version`, then `tag-and-dispatch` with the write
 token), `docker-multiarch.yml` (`build` to an OCI layout, then `push`

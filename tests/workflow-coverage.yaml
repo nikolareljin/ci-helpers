@@ -468,6 +468,22 @@ notes:
     stand-in `gh`. What no test here reaches is the real `gh pr create`, the
     push with the job token, and the commit under the outbound guard's hooks
     on a runner.
+  npm-publish.yml: >-
+    Driven as a dry run on `tests/fixtures/npm-publish`: a build command, the
+    package packed, the tarball handed to the `publish` job, the sha256
+    check, the settings check, registry.npmjs.org asked whether the version
+    exists (it does not) and `npm publish --dry-run`, with the outputs
+    asserted (name, version, a sha256, nothing published). The step that
+    reads the secret is skipped there. `tests/npm_publish_verdicts.sh` runs
+    that step as written, and `scripts/npm_publish.sh`, against a stand-in
+    registry on 127.0.0.1: the version arrives with the tarball's integrity,
+    a second publish and a wrong token fail, the package's lifecycle scripts
+    do not run, and a stand-in npm shows the arguments, the token only in
+    npm's environment and the trusted-publishing path. What no test here
+    reaches is registry.npmjs.org itself: a real publish, a provenance
+    statement signed with a real OIDC token, npm trusted publishing from a
+    reusable workflow, the `environment` input with a real GitHub
+    Environment, and a `publish_runner` that is not Ubuntu.
   ssh-deploy.yml: >-
     Driven as a dry run on `tests/fixtures/ssh-deploy`: `php_version`, a
     build command that needs that PHP, the
