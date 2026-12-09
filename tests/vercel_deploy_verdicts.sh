@@ -72,7 +72,8 @@ done
 # names, before anything else.
 python3 "$root/tests/deploy_script_env.py" "$script" > "$work/own-names" || exit 1
 python3 "$root/tests/deploy_script_env.py" "$installer" > "$work/own-names-install" || exit 1
-# shellcheck source=tests/deploy_env_cases.sh
+fn_env=()  # fn_setup fills it
+# shellcheck source=/dev/null
 . "$root/tests/deploy_env_cases.sh"
 
 # ---------------------------------------------------------------- the wiring

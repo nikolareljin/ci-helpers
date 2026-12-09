@@ -12,8 +12,8 @@
 #   fn_case <case> <label> [env record ...]
 #                                Judges a run that got fn_env.
 #
-# NEEDS: of the test that sources it: $root, $work, $real_path, $rc after a
-#        run, bad and show.
+# NEEDS: of the test that sources it: $root, $work, $real_path, an fn_env
+#        array, $rc after a run, bad and show.
 # ----------------------------------------------------
 # shellcheck disable=SC2154 # root, work, real_path and rc are the sourcing test's
 
@@ -36,7 +36,7 @@ own_reached() {
 # function that runs records its name and kills the script.
 fn_builtins=(set unset compgen export trap command builtin exec eval echo printf read local declare cd pwd test exit
   return shift umask type hash kill wait true false source)
-fn_env=(); fn_cmd_env=()
+fn_cmd_env=()
 fn_setup() {
   local key name s
   local -a names

@@ -65,7 +65,8 @@ done
 # requires of a script: it unsets every function it inherited, then its own
 # names, before anything else.
 python3 "$root/tests/deploy_script_env.py" "$script" > "$work/own-names" || exit 1
-# shellcheck source=tests/deploy_env_cases.sh
+fn_env=()  # fn_setup fills it
+# shellcheck source=/dev/null
 . "$root/tests/deploy_env_cases.sh"
 
 # ---------------------------------------------------------------- the wiring
