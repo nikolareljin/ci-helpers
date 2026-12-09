@@ -378,7 +378,7 @@ def set_image(api, cfg, before):
         if image != cfg["image"]:
             raise Failed("Railway took the image and the service names another one: something else wrote it since")
     if after != before:
-        raise Failed(f"the image update changed the replica settings from {before} to {after}. No deployment was "
+        raise Failed(f"writing the image changed the replicas: {before} before, {after} now. No deployment was "
                      "started; restore them in Railway, then run the deploy again.")
 
 
