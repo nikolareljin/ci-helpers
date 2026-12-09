@@ -1670,6 +1670,102 @@ A pull request can call the same job with `dry_run: true`: it builds, packs
 and checks, and sends nothing. The calling job still grants
 `id-token: write`.
 
+## railway-deploy.yml
+
+Workflow: `.github/workflows/railway-deploy.yml`
+
+Purpose: Point a [Railway](https://docs.railway.com) service at a container
+image that is already in a registry, named by digest, and deploy it. The
+project, the environment and the service must exist.
+
+One job:
+
+| Job | Holds | Does |
+|---|---|---|
+| `deploy` | `contents: read`; one step gets the `railway_token` secret | Checks out nothing of the caller's and runs none of its code. Checks the settings, then runs `scripts/railway_deploy.sh` |
+
+Inputs:
+
+- `project_id` (string, required) - the ID of the Railway project, a lowercase UUID
+- `environment_id` (string, required) - the ID of the environment in the project
+- `service_id` (string, required) - the ID of the service
+- `image` (string, required) - the image, named by digest: `[<registry>/]<repository>@sha256:<digest>`. A tag is refused
+- `token_kind` (string, default `project`) - `project` sends the token as `Project-Access-Token`; `account` sends an account or workspace token as `Authorization: Bearer`
+- `wait_seconds` (number, default `900`) - how long the deployment is watched, from 30 to 3000. After that the job fails and Railway goes on
+- `dry_run` (boolean, default `false`) - check the settings; the step with the token is skipped, no token is needed and Railway is not contacted
+- `environment` (string, default `""`) - a GitHub Environment for the job; not used by a dry run
+- `concurrency_key` (string, default `""`) - deploys to one service run one at a time and are never cancelled; a key replaces `<environment_id>/<service_id>` in the group name
+- `runner` (string, default `ubuntu-latest`) - Linux or macOS with a `/usr/bin/python3` that is 3.8 or later
+- `timeout_minutes` (number, default `30`) - give it more than `wait_seconds`
+
+Secrets:
+
+- `railway_token` - a project token of the environment (project Settings, Tokens), or an account or workspace token with `token_kind: account`. Needed only by a run that deploys. Pass it by name, never with `secrets: inherit`
+
+```yaml
+jobs:
+  deploy:
+    uses: nikolareljin/ci-helpers/.github/workflows/railway-deploy.yml@production
+    with:
+      project_id: ${{ vars.RAILWAY_PROJECT_ID }}
+      environment_id: ${{ vars.RAILWAY_ENVIRONMENT_ID }}
+      service_id: ${{ vars.RAILWAY_SERVICE_ID }}
+      image: ghcr.io/owner/web@${{ needs.build.outputs.digest }}
+      environment: production
+    secrets:
+      railway_token: ${{ secrets.RAILWAY_TOKEN }}
+```
+
+Outputs: `deployed` (`true` when this run started a deployment of the image
+and Railway reported it `SUCCESS` or `SLEEPING`), `target`
+(`<project_id>/<environment_id>/<service_id>`), `deployment_id` (the
+deployment this run started, empty when none was), `url` (the service's
+Railway domain as `https://...`, empty when nothing was deployed or the
+service has none).
+
+The IDs are identifiers, not credentials. Keep them in `vars`.
+
+### No Railway CLI
+
+`railway up` uploads the repository and builds it on Railway: the image a
+pull request built and scanned is not the one that runs. The CLI is also a
+downloaded binary that reads its login from `~/.railway` and
+`RAILWAY_TOKEN`. Here the image is built and pushed by the caller's own job,
+and the deploy names its digest.
+
+`scripts/railway_api.py` sends these GraphQL requests to
+`https://backboard.railway.com/graphql/v2`, and no other:
+
+1. `serviceInstance(serviceId, environmentId)`: the service, its project and its source.
+2. `serviceInstanceUpdate(serviceId, environmentId, input: {source: {image}})`: the image, unless the service names it already.
+3. `serviceInstance` again: the source names the image.
+4. `serviceInstanceDeployV2(serviceId, environmentId)`: a deployment, and its ID.
+5. `deployment(id)` until it is `SUCCESS` or `SLEEPING`, `FAILED`, `CRASHED`, `REMOVED`, `REMOVING` or `SKIPPED`, or `wait_seconds` is over.
+
+The process reads no file of the runner, starts no other program and
+follows no redirect. No input, variable or answer changes the host. TLS
+certificates are checked against the system's trust store. The token is
+never an argument, never printed and never written to a file; the process
+starts from an emptied environment with a `PATH` that holds no program and
+a private `HOME` removed on exit.
+
+| Case | Effect |
+|---|---|
+| The service is in another project | The job fails before any write |
+| The service builds from a GitHub repository | The job fails before any write: setting an image would replace that source |
+| A read gets no answer, a 429 or a 5xx | It is tried four times |
+| The image update gets no answer or a 5xx | It is tried again: it names its value. When the last try gets no clear answer, the service is read, and a source that names the image counts |
+| Starting the deployment gets no answer, a 5xx or a redirect | It is not sent again. The job fails and says Railway may have started one |
+| Railway answers a GraphQL error | The job fails with Railway's message |
+| The deployment ends `FAILED`, `CRASHED`, `REMOVED` or `SKIPPED` | The job fails and names the deployment |
+| The deployment takes longer than `wait_seconds` | The job fails. Railway goes on with it |
+| The service names the image already | No update is sent; the service is deployed again |
+
+Nothing of the service but its source image changes: its variables, its
+replicas, its domains and its start command stay as they are. An image in a
+private registry is pulled with the credentials the service already holds;
+this workflow does not set them.
+
 ## Release Build Overview
 
 Workflow: `.github/workflows/release-build.yml`
