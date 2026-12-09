@@ -57,7 +57,8 @@ else between the read and the write fails the write. Nothing but the image
 of one container, and the name of the revision when the service fixes one,
 differs from what was read.
 
-Prints sent=true once Cloud Run took the change, then url=<the service's
+Prints sent=true once Cloud Run took the change (sent=maybe when the write
+got no answer or a 5xx: it is not sent again), then url=<the service's
 URL>, revision=<the ready revision> and state=done on stdout; progress goes
 to stderr. Exit 0 done, 1 refused or failed, 2 usage.
 Runs on the macOS system Python (3.9).
@@ -118,6 +119,10 @@ hidden = []
 
 class Failed(Exception):
     pass
+
+
+class Unsure(Failed):
+    """A write got no answer or a 5xx: Cloud Run may have taken it."""
 
 
 def note(msg):
@@ -293,12 +298,16 @@ class Origin:
             raise Failed(f"{method}: an answer of more than {LIMIT} bytes")
         return answer.status, data
 
-    def call(self, what, method, target, make_headers, body=None):
+    def call(self, what, method, target, make_headers, body=None, write=False):
         """One request, tried again when it gets no answer, a 429 or a 5xx.
 
         make_headers() is called for each try. body is bytes. Returns
-        (status, data). A redirect raises Failed.
+        (status, data). A redirect raises Failed. A write is tried again on
+        a 429 only: after no answer or a 5xx it may have been taken, so it
+        raises Unsure.
         """
+        if write:  # a fresh connection: a kept one the server dropped would make it Unsure unsent
+            self.close()
         attempt = 0
         while True:
             attempt += 1
@@ -314,6 +323,9 @@ class Origin:
                 status, data = self.once(method, target, headers, body)
             except (OSError, http.client.HTTPException) as exc:
                 self.close()
+                if write:
+                    raise Unsure(f"{what}: no answer ({clean(type(exc).__name__)}: {clean(exc)}). It is not sent "
+                                 "again: Cloud Run may have taken it")
                 if attempt >= TRIES:
                     raise Failed(f"{what}: no answer ({clean(type(exc).__name__)}: {clean(exc)})")
                 note(f"{what}: no answer, trying again")
@@ -321,6 +333,9 @@ class Origin:
                 continue
             if status >= 500 or status == 429:
                 self.close()
+                if write and status != 429:
+                    raise Unsure(f"{what}: answered {status}{message(data)}. It is not sent again: Cloud Run may "
+                                 "have taken it")
                 if attempt >= TRIES:
                     raise Failed(f"{what}: answered {status}{message(data)}")
                 note(f"{what}: answered {status}, trying again")
@@ -456,7 +471,7 @@ class Run:
             return {"Authorization": f"Bearer {self.creds['token']}"}
 
         status, data = self.origin.call(what, method, target, make_headers,
-                                        body=None if body is None else to_json(body))
+                                        body=None if body is None else to_json(body), write=method != "GET")
         if status == 200:
             value = parsed(data)
             if value is None:
@@ -503,6 +518,9 @@ def container_of(service, cfg):
 def changed(service, cfg):
     """The service as it was read, with the image of one container replaced."""
     index = container_of(service, cfg)
+    if not isinstance(service.get("etag"), str) or not service["etag"]:
+        raise Failed("reading the service: the answer holds no etag. Without it a change made by someone else "
+                     "between the read and the write would be overwritten; nothing was written.")
     body = {key: copy.deepcopy(value) for key, value in service.items() if key not in OUTPUT_ONLY}
     body["name"] = cfg["name"]
     # A revision name the service fixes is the one that exists: Cloud Run
@@ -593,11 +611,16 @@ def deploy(args):
             container = {"image": cfg["image"]}
             if cfg["container"]:
                 container["name"] = cfg["container"]
-            status, started = run.call(what, "POST", f"/v2/{cfg['parent']}/services?serviceId={quote(cfg['service'])}",
-                                       body={"template": {"containers": [container]}})
+            method, address, body = "POST", f"/v2/{cfg['parent']}/services?serviceId={quote(cfg['service'])}", \
+                {"template": {"containers": [container]}}
         else:
             index, what = container_of(service, cfg), "changing the service"
-            status, started = run.call(what, "PATCH", target, body=changed(service, cfg))
+            method, address, body = "PATCH", target, changed(service, cfg)
+        try:
+            status, started = run.call(what, method, address, body=body)
+        except Unsure:
+            print("sent=maybe", flush=True)
+            raise
         if status == 404 and service is not None:
             raise Failed(f"{what}: Cloud Run answered 404. The service was there a moment ago: something "
                          "deleted it. Nothing was written.")

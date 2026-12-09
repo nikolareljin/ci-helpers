@@ -226,6 +226,9 @@ deploy() {
     output "deployed=false"
     output "url="
     output "revision="
+    if grep -qx 'sent=maybe' "$api_home/stdout"; then
+      fail "the deploy failed (above): the change got no clear answer and may have been taken. Read the service in Cloud Run before the deploy runs again."
+    fi
     if grep -qx 'sent=true' "$api_home/stdout"; then
       fail "the deploy failed (above) after Cloud Run took the change. Read the service in Cloud Run: the revision may still roll out, or the service keeps the revision it served before."
     fi

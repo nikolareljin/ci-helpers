@@ -48,6 +48,7 @@ it changes:
     not_ready      true: a change makes a revision that never gets ready
     race           true: the service gets another etag after it is read
     gone           true: the service is deleted after it is read
+    no_etag        true: a read of the service answers without its etag
     fail           {kind: [status, times]}: answer that status for the first
                    `times` requests of that kind since CONF_FILE last changed
     redirect       {kind: url}: answer 307 there
@@ -284,7 +285,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         service = STATE["services"].get(got[2])
         if service is None:
             return self.send(404, error(404, "NOT_FOUND", f"Resource '{got[2]}' of kind 'SERVICE' does not exist."))
-        text = json.dumps(service)
+        text = json.dumps({k: v for k, v in service.items() if k != "etag" or not conf.get("no_etag")})
         if conf.get("race"):
             service["etag"] = '"stand-in-raced"'
         if conf.get("gone"):

@@ -1138,7 +1138,7 @@ Inputs:
 - `image` (string, required) - the image, named by digest: `<location>-docker.pkg.dev/<project>/<repository>/<image>@sha256:<digest>`. A tag is refused
 - `container` (string, default `""`) - the container that gets the image. Empty takes the one container of the service; a service with sidecars names one
 - `audience` (string, default `""`) - the audience of the OIDC token. Empty is `https://iam.googleapis.com/<workload_identity_provider>`, which a provider takes when it lists no audience of its own
-- `create` (boolean, default `false`) - `true` creates the service when there is none, with this image in one container and Cloud Run's defaults. `false` fails
+- `create` (boolean, default `false`) - `true` creates the service when there is none, with this image in one container and Cloud Run's defaults: it runs as the Compute Engine default service account, takes traffic from the internet (ingress all) and has no IAM policy, so only callers with `run.invoker` reach it. `false` fails
 - `wait_seconds` (number, default `900`) - how long the rollout is watched, from 30 to 3000. After that the job fails and Cloud Run goes on
 - `dry_run` (boolean, default `false`) - check the settings; the step that asks for the OIDC token is skipped and neither GitHub's OIDC provider nor Google is contacted
 - `environment` (string, default `""`) - a GitHub Environment for the job; not used by a dry run
@@ -1218,7 +1218,9 @@ address is the ID of the operation, and only when it is the name of an
 operation in `region`. TLS certificates are checked against the system's
 trust store.
 
-A request that gets no answer, a 429 or a 5xx is tried four times. The
+A read that gets no answer, a 429 or a 5xx is tried four times. A write
+(the `PATCH` or the create) is tried again on a 429 only: after no answer or
+a 5xx Cloud Run may have taken it, so the job fails and says so instead. The
 access token is not renewed.
 
 ### What changes in the service
@@ -1231,6 +1233,8 @@ not read or write.
 
 | Case | Effect |
 |---|---|
+| The read of the service holds no etag | The job fails before the write |
+| The write gets no answer or a 5xx | It is not sent again. The job fails and says Cloud Run may have taken the change |
 | The service changed between the read and the write | The write carries the etag that was read, Cloud Run answers 409 and nothing is written. Run the deploy again |
 | The service has several containers and `container` is empty | The job fails before the write and lists the container names |
 | The template fixes a revision name | The name is left out of the write, and Cloud Run names the new revision |

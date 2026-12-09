@@ -341,7 +341,7 @@ if body != want:
     errs.append(f"changed() made {json.dumps(body, sort_keys=True)}")
 if service != before:
     errs.append("changed() wrote to the service it was given")
-two = {"template": {"containers": [{"name": "app", "image": "x"}, {"name": "proxy", "image": "y"}]}}
+two = {"etag": "\"e2\"", "template": {"containers": [{"name": "app", "image": "x"}, {"name": "proxy", "image": "y"}]}}
 try:
     g.changed(two, cfg)
 except g.Failed as exc:
@@ -892,6 +892,16 @@ conf "$services, \"fail\": {\"patch\": [400, 1]}"
 deploy d14d
 failed d14d "a write Cloud Run finds invalid fails with its message" "oidc sts iam get patch" "changing the service: Cloud Run answered 400: STAND_IN" \
   "The service was not changed"
+# A write that gets a 5xx or no answer may have been taken: it is not sent
+# again, and the step does not say the service was not changed.
+for kind in patch create; do
+  if [[ "$kind" == patch ]]; then conf "$services, \"fail\": {\"patch\": [503, 1]}"; deploy d14e
+  else conf "\"services\": {}, \"fail\": {\"create\": [503, 1]}"; deploy d14e DEPLOY_CREATE=true; fi
+  failed d14e "a $kind that gets a 503 is not sent again" "oidc sts iam get $kind" "It is not sent again" "may have been taken"
+done
+conf "$services, \"no_etag\": true"
+deploy d14f
+failed d14f "a service read without an etag is not written" "oidc sts iam get" "the answer holds no etag" "The service was not changed"
 run u1 "$script" publish
 if [[ "$rc" != 2 ]]; then bad "an unknown mode: exit $rc; expected 2"; else echo "ok   an unknown mode is a usage error"; fi
 run u2 "$script" stage
