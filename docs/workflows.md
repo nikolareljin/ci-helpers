@@ -1756,7 +1756,8 @@ a private `HOME` removed on exit.
 | A read gets no answer, a 429 or a 5xx | It is tried four times |
 | The image update gets no answer or a 5xx | It is tried again: it names its value. When the last try gets no clear answer, the service is read, and a source that names the image counts |
 | Starting the deployment gets no answer, a 5xx or a redirect | It is not sent again. The job fails and says Railway may have started one |
-| Railway answers a GraphQL error | The job fails with Railway's message |
+| Railway answers a GraphQL error | The job fails with Railway's message. On starting the deployment it also says Railway may have started one: Railway answers an internal error the same way |
+| Railway starts a deployment on the image update by itself | Not seen: setting the source does not deploy. If it did, the deployment this job starts replaces it and is the one watched |
 | The deployment ends `FAILED`, `CRASHED`, `REMOVED`, `REMOVING` or `SKIPPED` | The job fails and names the deployment |
 | The deployment takes longer than `wait_seconds` | The job fails. Railway goes on with it |
 | The service names the image already | No update is sent; the service is deployed again |

@@ -489,6 +489,9 @@ python3 -c 'import json, sys, urllib.request; n = json.loads(urllib.request.urlo
   || bad "the stand-in did not start exactly one deployment in d15"
 conf "$inst" '"faults": {"deploy": [502]}'
 deploy d16; failed d16 "a deployment answered 502 is not started again" "read update read deploy" "Railway may have started one"
+conf "$inst" '"faults": {"deploy": ["error"]}'
+deploy d16b; failed d16b "a deployment answered a GraphQL error is not reported as one never started" "read update read deploy" "Railway may have started one"
+if grep -q "No deployment was started" "$work/d16b.log"; then bad "a deployment answered a GraphQL error is reported as never started"; fi
 conf "$inst" '"faults": {"deploy": [429, "ok"]}'
 deploy d17
 if [[ "$rc" != 0 || "$(ops)" != "read update read deploy deploy status" ]]; then bad "a deployment answered 429: exit $rc, $(ops)"; show d17

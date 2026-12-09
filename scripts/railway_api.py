@@ -42,8 +42,8 @@ API is cut to printable ASCII and the token is blanked in it.
 A read is tried again on no answer, a 429 or a 5xx. The image update names
 its value, so it is tried again the same way; when its last try gets no
 clear answer the service is read, and a source that names the image counts
-as the update. The deployment is not tried again after no answer, a 5xx or
-a redirect: Railway may have started it, and the process prints
+as the update. The deployment is not tried again after no answer, a 5xx, a
+GraphQL error or a redirect: Railway may have started it, and the process prints
 unsure=deploy. It prints sent=true once Railway answered the deployment's
 ID, then deployment=<id>, url=<the service's URL or empty> and state=done
 on stdout; progress goes to stderr. Exit 0 done, 1 refused or failed, 2
@@ -234,7 +234,7 @@ class Api:
         a 5xx. A write without retry is tried again on a 429 only. A write
         whose last try got no clear answer (no answer, a 5xx, a redirect, an
         answer that is too long or not JSON) raises Unsure. A GraphQL error
-        is Railway's refusal and raises Failed.
+        raises Failed, or Unsure for a write without retry.
         """
         body = json.dumps({"query": query, "variables": variables}, separators=(",", ":")).encode("utf-8")
         maybe = " Railway may have taken it"
@@ -286,6 +286,10 @@ class Api:
                 raise Unsure(f"{what}: Railway answered {status} and no JSON object.{maybe}")
             raise Failed(f"{what}: Railway answered {status} and no JSON object")
         if value.get("errors"):
+            # Railway answers an internal error as a GraphQL error too. A write
+            # that is not sent again cannot tell it from a refusal.
+            if write and not retry:
+                raise Unsure(f"{what}: Railway answered an error{errors(value)}.{maybe}")
             raise Failed(f"{what}: Railway refused it{errors(value)}")
         if status != 200 or not isinstance(value.get("data"), dict):
             if write:
