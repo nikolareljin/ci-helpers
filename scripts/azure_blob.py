@@ -51,10 +51,13 @@ Plain http is taken for 127.0.0.1 only, where the tests run a stand-in.
 Nothing secret is printed: a message of a service is cut to printable
 ASCII and every token is blanked in it.
 
-A read that gets no answer, a 429 or a 5xx is tried again. An upload or a
-delete is tried again after a 429, or when no connection could be made;
-after a 5xx or a lost answer Azure may have taken it, so it is not sent
-again: the deploy stops and prints state=unsure.
+A request that gets no answer, a 429 or a 5xx is tried again, an upload
+and a delete too: each names its blob, so the second try leaves what the
+first would. A delete that finds the blob gone after a try with no clear
+answer is a delete. When the last try of an upload or a delete gets no
+clear answer either (no answer, a 5xx, a redirect, an answer that is too
+long or a 2xx that is not the one of that request), Azure may have taken
+it: the message says so and unsure=<upload|delete> is printed.
 
 Nothing is deleted before every file is uploaded, nothing when the listing
 cannot be read whole or lacks a file this run uploaded, and nothing when
@@ -63,8 +66,9 @@ unless whole=true: the deletes would reach every blob of the container. An
 empty payload is refused before any request, so it cannot empty the
 container.
 
-Prints uploaded=<n>, deleted=<n> and state=done on stdout; progress goes to
-stderr. Exit 0 done, 1 refused or failed, 2 usage.
+Prints uploaded=<n> and deleted=<n>, the writes Azure answered, also when
+the deploy fails; then state=done on stdout; progress goes to stderr. Exit 0
+done, 1 refused or failed, 2 usage.
 Runs on the macOS system Python (3.9).
 """
 import http.client
@@ -137,7 +141,7 @@ class Failed(Exception):
 
 
 class Unsure(Failed):
-    """An upload or a delete got no answer or a 5xx: Azure may have taken it."""
+    """The last try of an upload or a delete got no clear answer: Azure may have taken it."""
 
 
 class Unsent(Exception):
@@ -338,6 +342,7 @@ class Origin:
         self.path = parts.path
         self.query = parts.query
         self.conn = None
+        self.unclear = False
 
     def connect(self):
         if self.plain:
@@ -372,69 +377,83 @@ class Origin:
         """One request, tried again when it gets no answer, a 429 or a 5xx.
 
         make_headers() is called for each try. body is bytes; source is a
-        file path to send instead. Returns (status, data). A redirect
-        raises Failed. A write is tried again on a 429, or when no
-        connection could be made: after a lost answer or a 5xx it may have
-        been taken, so it raises Unsure.
+        file path to send instead. Returns (status, data). write is for a
+        request that changes something: it names its blob, so a second try
+        leaves what the first would. When no try of it is refused and the
+        last gets no answer, a 5xx, a redirect or an answer that is too
+        long, it raises Unsure. self.unclear then says whether a try
+        before the one that was answered got no clear answer.
         """
+        maybe = ". Azure may have taken it" if write else ""
+        self.unclear = False
         attempt = 0
         while True:
             attempt += 1
             wait = min(2 ** (attempt - 1), 8)
-            if write:  # a fresh connection: a kept one the server dropped would make it Unsure unsent
-                self.close()
-            handle = None
+            # After a try that got no clear answer, a write that fails is unsure.
+            gave_up = Unsure if write and self.unclear else Failed
+            handle = sent = None
             if source is not None:
                 try:
                     handle = open_file(source)
                 except OSError:
-                    raise Failed(f"{what}: the file is not a regular file that can be read")
+                    raise gave_up(f"{what}: the file is not a regular file that can be read"
+                                  f"{maybe if self.unclear else ''}")
+            started = False
             try:
                 headers = dict(make_headers())
                 headers["User-Agent"] = AGENT
                 if handle is not None:
                     headers["Content-Length"] = str(os.fstat(handle.fileno()).st_size)
+                    sent = Source(handle)
                 elif body is not None:
                     headers["Content-Length"] = str(len(body))
                 elif write:
                     headers["Content-Length"] = "0"
-                sent = Source(handle) if handle is not None else None
+                started = True
                 status, data = self.once(method, target, headers, sent if sent is not None else body)
             except Unsent as exc:
                 self.close()
                 if attempt >= TRIES:
-                    raise Failed(f"{what}: no connection to {self.host} ({exc}). Nothing was sent.")
+                    raise gave_up(f"{what}: no connection to {self.host} ({exc}). The last try sent nothing"
+                                  f"{maybe if self.unclear else ''}")
                 note(f"{what}: no connection, trying again")
                 time.sleep(wait)
                 continue
             except (OSError, http.client.HTTPException) as exc:
                 self.close()
-                if handle is not None and sent.failed:
-                    raise Failed(f"{what}: the file could not be read to its end ({clean(type(exc).__name__)}). "
-                                 "The upload was cut off, so Azure did not take it.")
-                if write:
-                    raise Unsure(f"{what}: no answer ({clean(type(exc).__name__)}: {clean(exc)}). It is not sent "
-                                 "again: Azure may have taken it")
+                if sent is not None and sent.failed:
+                    raise gave_up(f"{what}: the file could not be read to its end ({clean(type(exc).__name__)}). "
+                                  f"This upload was cut off{maybe if self.unclear else ''}")
+                self.unclear = True
                 if attempt >= TRIES:
-                    raise Failed(f"{what}: no answer ({clean(type(exc).__name__)}: {clean(exc)})")
+                    raise (Unsure if write else Failed)(
+                        f"{what}: no answer ({clean(type(exc).__name__)}: {clean(exc)}){maybe}")
                 note(f"{what}: no answer, trying again")
                 time.sleep(wait)
                 continue
+            except Failed as exc:
+                # An answer that is too long, or a token too old for this try.
+                if write and (started or self.unclear):
+                    raise Unsure(f"{str(exc).rstrip('.')}{maybe}")
+                raise
             finally:
                 if handle is not None:
                     handle.close()
             if status >= 500 or status == 429:
                 self.close()
-                if write and status != 429:
-                    raise Unsure(f"{what}: answered {status}{message(data)}. It is not sent again: Azure may have "
-                                 "taken it")
+                if status != 429:
+                    self.unclear = True
                 if attempt >= TRIES:
-                    raise Failed(f"{what}: answered {status}{message(data)}")
+                    raise (Unsure if write and self.unclear else Failed)(
+                        f"{what}: answered {status}{message(data)}{maybe if self.unclear else ''}")
                 note(f"{what}: answered {status}, trying again")
                 time.sleep(wait)
                 continue
             if 300 <= status < 400:
                 self.close()
+                if write:
+                    raise Unsure(f"{what}: answered a redirect ({status}). It is not followed{maybe}")
                 raise Failed(f"{what}: answered a redirect ({status}). It is not followed.")
             return status, data
 
@@ -593,7 +612,7 @@ class Blob:
             raise
         except Failed as exc:
             if "no connection to" in str(exc):
-                raise Failed(f"{exc} A storage account that does not exist has no such host: check storage_account.")
+                raise Failed(f"{exc}. A storage account that does not exist has no such host: check storage_account.")
             raise
 
     def close(self):
@@ -623,8 +642,10 @@ def upload(blob, cfg, files, counts):
         status, data = blob.call(what, "PUT", key, source=path,
                                  extra={"x-ms-blob-type": "BlockBlob", "x-ms-blob-content-type": ctype,
                                         "Content-Type": ctype})
-        if status != 201:
+        if status >= 300:
             raise refused(status, data, what, cfg)
+        if status != 201:
+            raise Unsure(f"{what}: Azure Storage answered {status}, not 201. Azure may have taken it")
         counts["uploaded"] += 1
     note(f"Uploaded {len(order)} file(s) to {cfg['account']}/{CONTAINER}/{cfg['prefix']}")
 
@@ -701,8 +722,13 @@ def remove(blob, cfg, files, counts):
     for key in gone:
         what = f"deleting '{clean(key)}'"
         status, data = blob.call(what, "DELETE", key)
-        if status != 202:
+        if status == 404 and blob.origin.unclear and "BlobNotFound" in message(data):
+            # The try before this one got no clear answer and Azure took it.
+            note(f"{what}: the blob is gone after a try that got no clear answer")
+        elif status >= 300:
             raise refused(status, data, what, cfg)
+        elif status != 202:
+            raise Unsure(f"{what}: Azure Storage answered {status}, not 202. Azure may have taken it")
         counts["deleted"] += 1
         note(f"Deleted {clean(key)}")
 
@@ -719,18 +745,21 @@ def deploy(args):
     note(f"Signed in as {cfg['client']} for {creds['life']} seconds.")
     blob = Blob(cfg, creds)
     counts = {"uploaded": 0, "deleted": 0}
+    step = "upload"
     try:
-        upload(blob, cfg, files, counts)
-        if cfg["delete"]:
-            remove(blob, cfg, files, counts)
+        try:
+            upload(blob, cfg, files, counts)
+            if cfg["delete"]:
+                step = "delete"
+                remove(blob, cfg, files, counts)
+        finally:
+            blob.close()
+            # The writes Azure answered, when the deploy fails too.
+            print(f"uploaded={counts['uploaded']}", flush=True)
+            print(f"deleted={counts['deleted']}", flush=True)
     except Unsure:
-        print("state=unsure", flush=True)
+        print(f"unsure={step}", flush=True)
         raise
-    finally:
-        blob.close()
-        # What was done, when the deploy stops half way too.
-        print(f"uploaded={counts['uploaded']}", flush=True)
-        print(f"deleted={counts['deleted']}", flush=True)
     print("state=done")
     return 0
 

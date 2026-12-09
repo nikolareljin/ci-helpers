@@ -307,9 +307,11 @@ deploy() {
   output "deleted=$deleted"
   if [[ "$rc" != 0 ]] || ! grep -qx 'state=done' "$api_home/stdout"; then
     output "deployed=false"
-    if grep -qx 'state=unsure' "$api_home/stdout"; then
-      fail "the deploy stopped (above) on an upload or a delete that got no answer or a 5xx: Azure may have taken that one. It was not sent again. $uploaded of $files file(s) were uploaded and $deleted blob(s) deleted before it; run the deploy again."
-    fi
+    # unsure=<step>: the last try of a write got no clear answer.
+    case "$(sed -n 's/^unsure=//p' "$api_home/stdout" | tail -n 1)" in
+      upload) fail "the deploy failed (above): $uploaded of $files file(s) were uploaded, and one more upload got no clear answer, so that blob may hold the new file too. Nothing was deleted." ;;
+      delete) fail "the deploy failed (above) after every file was uploaded: $deleted blob(s) were deleted, and one more delete got no clear answer, so that blob may be gone too" ;;
+    esac
     if [[ "$uploaded" == "$files" ]]; then
       fail "the deploy failed (above) after every file was uploaded: the container holds the new files, and $deleted blob(s) were deleted before it failed"
     fi

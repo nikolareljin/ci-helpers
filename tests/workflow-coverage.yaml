@@ -334,9 +334,11 @@ notes:
     failed upload, a listing with no `NextMarker`, one that names its own
     page as the next or one that lacks a file of the run, directory entries
     left alone, names the listing percent-encodes, a redirect not followed,
-    a read tried again after a 5xx, an upload and a delete tried again
-    after a 429 or when no connection is made and stopped as unsure after a
-    5xx or a lost answer, a token past its life, the emptied environment,
+    a request tried again after no answer, a 429 or a 5xx, an upload and a
+    delete too, a delete that finds its blob gone after a try with no
+    answer, the last try of an upload or a delete with no clear answer
+    reported as one Azure may have taken, a page of 1000 blobs with every
+    property, a token past its life, the emptied environment,
     the empty PATH, the private HOME and the refusals. The host a storage
     account makes is checked on the function that builds it, since the
     stand-in listens on 127.0.0.1. `tests/azure_deploy_oidc_live.sh`, in a
@@ -352,8 +354,8 @@ notes:
     account (its `NextMarker`, its `Encoded` names, the directory entries
     of an account with a hierarchical namespace), a blob with snapshots,
     versions, soft delete or a lease, Azure Storage answering 503
-    ServerBusy under load (an upload then stops as unsure), a deploy longer
-    than the token lives, an account behind a firewall or with a DNS zone
+    ServerBusy under load, the size of a real page of a listing, a deploy
+    longer than the token lives, an account behind a firewall or with a DNS zone
     endpoint, TLS to the Azure hosts from the system Python of a macOS
     runner, the `environment` input with a real GitHub Environment and its
     `sub` claim, a caller that does not grant `id-token: write`, this

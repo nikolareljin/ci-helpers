@@ -21,9 +21,9 @@
 #              the blobs under the prefix that are not files and no other;
 #              nothing is deleted when an upload failed, the listing is cut
 #              short or lacks a file of this run; a redirect is not
-#              followed; a read is tried again after a 5xx, an upload or a
-#              delete only after a 429 or when no connection was made, and
-#              one that got a 5xx or no answer stops the deploy as unsure;
+#              followed; a request is tried again after no answer, a 429 or
+#              a 5xx, an upload and a delete too, and one whose last try
+#              got no clear answer is reported as one Azure may have taken;
 #              the process with the token gets an emptied environment, a
 #              PATH with no program and a private HOME that is gone
 #              afterwards.
@@ -911,54 +911,80 @@ if [[ "$rc" != 1 ]] || ! grep -q "Azure Storage answered 403: StandIn - \*\*\* i
 else
   echo "ok   deploy: an access token in an answer of Azure is blanked in the message that is printed"
 fi
-# Reads are tried again after a 5xx, an upload or a delete after a 429 only.
-conf '"objects": ["old.html"], "fail": {"oidc": [500, 1], "login": [503, 1], "put": [429, 2], "list": [503, 2], "delete": [429, 1]}'
+# A request that gets a 5xx, a 429 or no answer is tried again, an upload and
+# a delete too: each names its blob.
+conf '"objects": ["old.html"], "fail": {"oidc": [500, 1], "login": [503, 1], "put": [503, 2], "list": [503, 2], "delete": [429, 1]}, "fail_code": "ServerBusy"'
 deploy d12 DEPLOY_SYNC_DELETE=true
 if [[ "$rc" != 0 || "$(out d12 deployed)" != true || "$(api count oidc)" != 2 || "$(api count login)" != 2 || "$(api count put)" != 8 \
       || "$(api count list)" != 3 || "$(api count delete)" != 2 || "$(objects)" != "$(expected "$payload")" ]]; then
-  bad "a read answered 5xx, an upload and a delete answered 429: exit $rc, requests: $(api kinds)"; show d12
+  bad "requests answered 5xx and 429: exit $rc, requests: $(api kinds)"; show d12
 else
-  echo "ok   deploy: a read that is answered 5xx is tried again, and so is an upload or a delete that is answered 429"
+  echo "ok   deploy: a request that is answered 5xx or 429 is tried again, an upload answered 503 ServerBusy too"
+fi
+conf '"objects": ["old.html"], "drop": {"put": 2, "delete": 1, "list": 1}'
+deploy d12a DEPLOY_SYNC_DELETE=true
+if [[ "$rc" != 0 || "$(out d12a deployed)" != true || "$(api count put)" != 8 || "$(api count delete)" != 2 || "$(objects)" != "$(expected "$payload")" ]]; then
+  bad "requests that got no answer: exit $rc, requests: $(api kinds)"; show d12a
+else
+  echo "ok   deploy: a request that gets no answer is tried again"
+fi
+# A delete Azure took without answering: the second try finds the blob gone.
+conf '"objects": ["old-1.html", "old-2.html"], "drop": {"delete": 1}, "drop_stores": true'
+deploy d12a2 DEPLOY_SYNC_DELETE=true
+if [[ "$rc" != 0 || "$(out d12a2 deleted)" != 2 || "$(api count delete)" != 3 || "$(objects)" != "$(expected "$payload")" ]] \
+   || ! grep -q "the blob is gone after a try that got no clear answer" "$work/d12a2.log"; then
+  bad "a delete that was taken and not answered: exit $rc, deleted '$(out d12a2 deleted)', $(api count delete) delete(s) sent"; show d12a2
+else
+  echo "ok   deploy: a delete that finds the blob gone after a try with no answer counts as that delete"
+fi
+# A blob that is gone at the first try was not deleted by this run.
+conf '"objects": ["old-1.html"], "fail": {"delete": [404, 1]}, "fail_code": "BlobNotFound"'
+deploy d12a3 DEPLOY_SYNC_DELETE=true
+if [[ "$rc" != 1 || "$(out d12a3 deleted)" != 0 ]] || ! grep -q "Azure Storage answered 404: BlobNotFound" "$work/d12a3.log" || grep -q "may have taken\|no clear answer" "$work/d12a3.log"; then
+  bad "a delete answered 404 at its first try: exit $rc, deleted '$(out d12a3 deleted)'"; show d12a3
+else
+  echo "ok   deploy: a delete answered 404 at its first try fails, and is not reported as unsure"
 fi
 conf '"fail": {"put": [429, 100000]}'
 deploy d12b
-if [[ "$rc" != 1 || "$(api count put)" != 4 ]] || ! grep -q "answered 429" "$work/d12b.log" || grep -q "may have taken it" "$work/d12b.log"; then
+if [[ "$rc" != 1 || "$(api count put)" != 4 ]] || ! grep -q "answered 429" "$work/d12b.log" || grep -q "may have taken\|no clear answer" "$work/d12b.log" \
+   || ! grep -q "0 of 6 file(s) were uploaded before it failed" "$work/d12b.log"; then
   bad "an upload answered 429 for good: exit $rc, $(api count put) upload request(s); expected 4 and no word of an unsure write"; show d12b
 else
-  echo "ok   deploy: a 429 that does not end fails the deploy after four tries"
+  echo "ok   deploy: a 429 that does not end fails the deploy after four tries, as an upload Azure did not take"
 fi
-# An upload or a delete that got a 5xx or no answer may have been taken: it
-# is not sent again, and the step says so.
-unsure() {  # <case> <label> <uploads sent> <deletes sent> <uploaded> <deleted>
+# The last try of an upload or a delete with no clear answer: Azure may have
+# taken it, and the step says so.
+unsure() {  # <case> <label> <uploads sent> <deletes sent> <uploaded> <deleted> <upload|delete>
+  local msg="$5 of 6 file(s) were uploaded, and one more upload got no clear answer, so that blob may hold the new file too. Nothing was deleted."
+  [[ "$7" == upload ]] || msg="after every file was uploaded: $6 blob(s) were deleted, and one more delete got no clear answer, so that blob may be gone too"
   if [[ "$rc" != 1 || "$(api count put)" != "$3" || "$(api count delete)" != "$4" || "$(out "$1" deployed)" != false \
         || "$(out "$1" uploaded)" != "$5" || "$(out "$1" deleted)" != "$6" ]] \
-     || ! grep -q "It is not sent again: Azure may have taken it" "$work/$1.log" \
-     || ! grep -q "Azure may have taken that one. It was not sent again. $5 of 6 file(s) were uploaded and $6 blob(s) deleted before it" "$work/$1.log"; then
+     || ! grep -q "Azure may have taken it" "$work/$1.log" || ! grep -q -F "$msg" "$work/$1.log"; then
     bad "$2: exit $rc, $(api count put) upload(s) and $(api count delete) delete(s) sent, uploaded '$(out "$1" uploaded)', deleted '$(out "$1" deleted)'"; show "$1"
   else
-    echo "ok   deploy: $2 is not sent again, and the step reports $5 uploaded and $6 deleted before it"
+    echo "ok   deploy: $2 is reported as one Azure may have taken, with $5 uploaded and $6 deleted before it"
   fi
 }
-conf '"fail": {"put": [500, 1]}'
-deploy d12c DEPLOY_SYNC_DELETE=true; unsure d12c "an upload answered 500" 1 0 0 0
-conf '"fail": {"put": [503, 1]}, "fail_code": "ServerBusy"'
-deploy d12d; unsure d12d "an upload answered 503 ServerBusy" 1 0 0 0
-conf '"drop": {"put": 1}, "drop_stores": true'
-deploy d12e DEPLOY_SYNC_DELETE=true; unsure d12e "an upload that got no answer" 1 0 0 0
+conf '"fail": {"put": [500, 100000]}'
+deploy d12c DEPLOY_SYNC_DELETE=true; unsure d12c "an upload answered 500 four times" 4 0 0 0 upload
+conf '"drop": {"put": 100000}, "drop_stores": true'
+deploy d12e DEPLOY_SYNC_DELETE=true; unsure d12e "an upload that got no answer four times" 4 0 0 0 upload
 if [[ "$(keys)" != ".well-known/security.txt" ]]; then bad "the stand-in took the upload it did not answer, so the container should hold it: $(keys)"; fi
-conf '"objects": ["old-1.html", "old-2.html", "old-3.html"], "fail": {"delete": [502, 1]}'
-deploy d12f DEPLOY_SYNC_DELETE=true; unsure d12f "a delete answered 502" 6 1 6 0
-conf '"objects": ["old-1.html", "old-2.html", "old-3.html"], "drop": {"delete": 1}, "drop_stores": true'
-deploy d12g DEPLOY_SYNC_DELETE=true; unsure d12g "a delete that got no answer" 6 1 6 0
-if [[ "$(keys)" == *old-1.html* || "$(keys)" != *"old-2.html old-3.html"* ]]; then bad "after a delete that got no answer the container holds: $(keys)"; fi
-# No connection at all: nothing was sent, so it is tried again and is not unsure.
+conf '"fail": {"put": [500, 3]}, "put_status": 200'
+deploy d12e2; unsure d12e2 "an upload answered 200 in place of 201" 4 0 0 0 upload
+conf '"objects": ["old-1.html", "old-2.html", "old-3.html"], "fail": {"delete": [502, 100000]}'
+deploy d12f DEPLOY_SYNC_DELETE=true; unsure d12f "a delete answered 502 four times" 6 4 6 0 delete
+conf '"objects": ["old-1.html", "old-2.html", "old-3.html"], "delete_status": 200'
+deploy d12g DEPLOY_SYNC_DELETE=true; unsure d12g "a delete answered 200 in place of 202" 6 1 6 0 delete
+# No connection at any try: nothing was sent, so it is not unsure.
 closed_port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
 mkdir "$work/lib-closed"; cp "$lib/azure_deploy.sh" "$work/lib-closed/"
 sed -e "s#^BLOB_ORIGIN = .*#BLOB_ORIGIN = \"http://127.0.0.1:$closed_port\"#" "$lib/azure_blob.py" > "$work/lib-closed/azure_blob.py"
 conf
 run d12h "$work/lib-closed/azure_deploy.sh" deploy PAYLOAD_DIR="$payload" "${settings[@]}" "${deploy_env[@]}"
 if [[ "$rc" != 1 || "$(api kinds)" != "oidc login" || "$(grep -c "no connection, trying again" "$work/d12h.log")" != 3 ]] \
-   || ! grep -q "no connection to 127.0.0.1" "$work/d12h.log" || ! grep -q "Nothing was sent. A storage account that does not exist has no such host" "$work/d12h.log" \
+   || ! grep -q "no connection to 127.0.0.1" "$work/d12h.log" || ! grep -q "The last try sent nothing. A storage account that does not exist has no such host" "$work/d12h.log" \
    || grep -q "may have taken" "$work/d12h.log"; then
   bad "an upload with no connection to the Blob service: exit $rc"; show d12h
 else
@@ -970,8 +996,16 @@ for kind in oidc login put list delete; do
   if [[ "$rc" != 1 || -s "$work/other.api" || "$(api count "$kind")" != 1 ]] || ! grep -q "answered a redirect (307)" "$work/d13.log"; then
     bad "a redirect on $kind: exit $rc, requests: $(api kinds), followed: $(wc -l < "$work/other.api")"; show d13
   fi
+  case "$kind" in
+    put|delete)
+      if ! grep -q "It is not followed. Azure may have taken it" "$work/d13.log" || ! grep -q "got no clear answer" "$work/d13.log"; then
+        bad "a redirect on $kind is not reported as a write Azure may have taken"; show d13
+      fi ;;
+    *)
+      if grep -q "may have taken" "$work/d13.log"; then bad "a redirect on $kind, a read, is reported as a write Azure may have taken"; show d13; fi ;;
+  esac
 done
-echo "ok   deploy: a redirect is an error at each service, and no token is sent where it points"
+echo "ok   deploy: a redirect is an error at each service, no token is sent where it points, and one on an upload or a delete is reported as unsure"
 conf
 deploy d14 DEPLOY_CLIENT_ID=bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee
 if [[ "$rc" != 1 || "$(api kinds)" != "oidc login" ]] || ! grep -q "Microsoft Entra answered 400: unauthorized_client - AADSTS700016: Application was not found in the directory" "$work/d14.log" \
@@ -1153,6 +1187,34 @@ if [[ "$rc" != 1 || "$(api kinds)" != "oidc login" || "$(keys)" != "old.html" ]]
 else
   echo "ok   azure_blob.py: a token past its life is sent nowhere, and the message says it is not renewed"
 fi
+# A file that cannot be read to its end is a failed upload, not one Azure
+# may have taken: the request was cut off.
+conf
+: > "$work/stub.api"
+if ! /usr/bin/python3 -I -B - "$lib" "$payload/index.html" > "$work/a8c.log" 2>&1 <<'PY'
+import io, sys
+sys.path.insert(0, sys.argv[1])
+import azure_blob as a
+
+class Broken(io.FileIO):
+    def read(self, size=-1):
+        raise OSError(5, "Input/output error")
+
+a.open_file = lambda path: Broken(path, "rb")
+origin = a.Origin(a.BLOB_ORIGIN)
+try:
+    origin.call("uploading 'index.html'", "PUT", "/$web/index.html", dict, source=sys.argv[2], write=True)
+except a.Unsure as exc:
+    sys.exit(f"reported as unsure: {exc}")
+except a.Failed as exc:
+    if "could not be read to its end" not in str(exc) or "may have taken" in str(exc):
+        sys.exit(f"the message is: {exc}")
+else:
+    sys.exit("no failure")
+PY
+then bad "an upload of a file that cannot be read: $(tr '\n' ' ' < "$work/a8c.log")"
+elif [[ "$(api count put)" -gt 1 ]]; then bad "an upload of a file that cannot be read was sent $(api count put) times"
+else echo "ok   azure_blob.py: a file that cannot be read to its end fails the upload at once, and is not reported as one Azure may have taken"; fi
 # An answer with a document type declaration is not parsed.
 if ! python3 -I -B - "$root/scripts" > "$work/a9.log" 2>&1 <<'PY'
 import sys

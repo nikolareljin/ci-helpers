@@ -43,6 +43,8 @@ changes:
                    kind and close the connection with no answer
     drop_stores    true: an upload or a delete that is dropped is done first
     redirect       {kind: url}: answer 307 there
+    put_status     what an upload that is stored is answered (default 201)
+    delete_status  what a delete that is done is answered (default 202)
     list_extra     a name added to each page of a listing as it is
     list_cut       true: a page holds no NextMarker element
     list_loop      true: a page names its own marker as the next one
@@ -265,7 +267,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.headers.get("x-ms-blob-type") != "BlockBlob":
             return self.send(400, xml_error("MissingRequiredHeader", "x-ms-blob-type"))
         self.store("put", path, body)
-        return self.send(201, "", headers=[("etag", '"stand-in"')])
+        return self.send(conf.get("put_status", 201), "", headers=[("etag", '"stand-in"')])
 
     def on_delete(self, conf, path, query, body):
         got = self.gate(conf, path)
@@ -274,7 +276,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if got[1] not in STATE["objects"]:
             return self.send(404, xml_error("BlobNotFound", "The specified blob does not exist."))
         self.store("delete", path, body)
-        return self.send(202)
+        return self.send(conf.get("delete_status", 202))
 
     def on_list(self, conf, path, query, body):
         got = self.gate(conf, path)
@@ -342,6 +344,11 @@ class Dump(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
+class Server(http.server.ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        """A client that hangs up in the middle of a request is a test, not a fault: no traceback."""
+
+
 def main(argv):
     if len(argv) != 5:
         print("usage: azure_api_stub.py PORT_FILE LOG_FILE CONF_FILE CREDS_FILE", file=sys.stderr)
@@ -350,7 +357,7 @@ def main(argv):
     ports = []
     for name in ("oidc", "login", "blob", "dump"):
         handler = Dump if name == "dump" else type(f"{name.title()}Handler", (Handler,), {"service": name})
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        server = Server(("127.0.0.1", 0), handler)
         ports.append(str(server.server_address[1]))
         threading.Thread(target=server.serve_forever, daemon=True).start()
     with open(argv[1], "w", encoding="utf-8") as handle:

@@ -1447,8 +1447,8 @@ permissions:
 Outputs: `deployed` (`true` when this run uploaded every file and deleted
 what `sync_delete` names), `files` (the number of files in the payload),
 `uploaded` (the number of files this run uploaded), `deleted` (the number
-of blobs this run deleted). `uploaded` and `deleted` count what was done
-when a run fails half way too.
+of blobs this run deleted). `uploaded` and `deleted` count the writes Azure
+answered, in a run that fails too.
 
 `tenant_id`, `client_id` and `storage_account` are identifiers, not
 credentials. Keep them in repository or Environment variables (`vars`).
@@ -1489,13 +1489,15 @@ the request token goes to the runner's address only, the OIDC token to
 `login.microsoftonline.com` only, and the access token to the account's
 Blob service only.
 
-A read (the two token requests and the listing) that gets no answer, a 429
-or a 5xx is tried four times. An upload or a delete is tried again after a
-429, or when no connection could be made. After a 5xx or an answer that is
-lost Azure may have taken it, so it is not sent again: the job fails, says
-that one blob is unsure and how many were uploaded and deleted before it,
-and a second run sends every file again. Azure Storage answers `503
-ServerBusy` when it throttles, so a throttled upload ends a run this way.
+A request that gets no answer, a 429 or a 5xx is tried four times; Azure
+Storage answers `503 ServerBusy` when it throttles. An upload and a delete
+are tried again too: a `Put Blob` and a `Delete Blob` name their blob, so
+the second try leaves what the first would, and a delete that finds the
+blob gone after a try with no answer counts as that delete. When the fourth
+try of an upload or a delete gets no clear answer either (no answer, a 5xx,
+a redirect, or a 2xx that is not the answer of that request), the job fails
+and says the blob may hold the new file or may be gone. `uploaded` and
+`deleted` count the writes Azure answered, in a job that fails too.
 
 The access token lives as long as Entra says, usually an hour, and is not
 renewed: a deploy that is still uploading a minute before its end fails
