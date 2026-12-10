@@ -14,7 +14,9 @@
 #              resource ids, a hex versionCode); an .aab, a link, a text
 #              manifest, no manifest, an entry twice, a path outside the
 #              package, a first element other than <manifest> and a
-#              versionCode that is not an integer are refused.
+#              versionCode that is not an integer are refused, and a
+#              string pool of 200000 offsets to one long string and a zip
+#              of 2000000 entries are refused within 700 MB.
 #              plan: an APK whose sha256, package or versionCode is not the
 #              pack job's, and a bad app_id, are refused; no host is asked.
 #              publish against tests/amazon_appstore_stub.py: token, edit,
@@ -25,7 +27,8 @@
 #              made is deleted again; a 429 is waited out; a 500, a
 #              redirect, an oversized or a deeply nested answer to the
 #              replace, and a 500 to the commit, are unsure and sent once;
-#              a wrong secret; the secrets in no argv, log or output, and
+#              a wrong secret; a secret echoed URL-encoded is blanked;
+#              the secrets in no argv, log or output, and
 #              the client's environment holds them and nothing else of the
 #              step's; a host other than Amazon's is refused.
 #              No real Amazon host is contacted.
@@ -383,5 +386,62 @@ sys.exit(1 if {"AMAZON_CLIENT_ID", "AMAZON_CLIENT_SECRET"} & set(os.environ) els
 else
   bad "publish: a secret is still in the client's environment after it was read"
 fi
+
+# A 401 that echoes the token request holds the secret URL-encoded: it is
+# blanked in that form too.
+if python3 -I -c '
+import sys, urllib.parse
+sys.path.insert(0, sys.argv[1])
+import amazon_appstore as a
+import os
+os.environ.update(AMAZON_CLIENT_ID="id-x", AMAZON_CLIENT_SECRET="S3cr+t/Va=l")
+a.take_creds()
+echo = "body: " + urllib.parse.urlencode({"client_id": "id-x", "client_secret": "S3cr+t/Va=l"})
+got = a.clean(echo) + a.clean(urllib.parse.quote("S3cr+t/Va=l", safe=""))
+sys.exit(1 if "S3cr" in got else 0)
+' "$root/scripts"; then
+  echo "ok   publish: a secret echoed URL-encoded is blanked"
+else
+  bad "publish: a secret echoed URL-encoded is printed"
+fi
+
+# Hostile manifests and zips: refused within a memory cap, before the
+# amplification. ulimit -v bounds the address space of the client only.
+python3 -I - "$work/amp.apk" "$work/many.apk" <<'PY'
+import struct, sys, zipfile
+# 200000 string offsets that all name one 50000-character UTF-16 string.
+count, n = 200000, 50000
+offs = struct.pack(f"<{count}I", *([0] * count))
+s = struct.pack("<HH", 0x8000 | (n >> 16), n & 0xFFFF) + b"a\x00" * n + b"\0\0"
+body = offs + s
+pool = struct.pack("<HHIIIIII", 1, 28, 28 + len(body), count, 0, 0, 28 + len(offs), 0) + body
+el = struct.pack("<HHIII", 0x0102, 16, 16 + 20 + 20, 0, 0xFFFFFFFF) + struct.pack("<IIHHHHHH", 0xFFFFFFFF, 0, 20, 20, 1, 0, 0, 0) \
+    + struct.pack("<IIIHBBI", 0xFFFFFFFF, 1, 1, 8, 0, 3, 1)
+axml = struct.pack("<HHI", 3, 8, 8 + len(pool) + len(el)) + pool + el
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
+    z.writestr("AndroidManifest.xml", axml)
+# 2000000 central directory entries, all naming one local entry (zip64).
+N = 2000000
+local = struct.pack("<IHHHHHIIIHH", 0x04034b50, 20, 0, 0, 0, 0, 0, 0, 0, 1, 0) + b"x"
+cd = b"".join(struct.pack("<IHHHHHHIIIHHHHHII", 0x02014b50, 20, 20, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0)
+              + b"%07d" % i for i in range(N))
+off = len(local)
+tail = struct.pack("<IQHHIIQQQQ", 0x06064b50, 44, 45, 45, 0, 0, N, N, len(cd), off) \
+    + struct.pack("<IIQI", 0x07064b50, 0, off + len(cd), 1) \
+    + struct.pack("<IHHHHIIH", 0x06054b50, 0, 0, 0xFFFF, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0)
+open(sys.argv[2], "wb").write(local + cd + tail)
+PY
+hostile() {  # hostile <label> <apk> <message>
+  local rc=0
+  ( ulimit -v 700000; exec timeout 60 python3 -I "$root/scripts/amazon_appstore.py" info "$2" ) > "$work/h.log" 2>&1 || rc=$?
+  if [[ "$rc" == 1 ]] && grep -q -F -- "$3" "$work/h.log"; then
+    echo "ok   stage: $1 is refused within 700 MB"
+  else
+    bad "stage: $1: exit $rc"; show h
+  fi
+}
+hostile "a string pool of 200000 offsets to one long string" "$work/amp.apk" "over 4096 characters"
+hostile "a zip of 2000000 central directory entries" "$work/many.apk" "more than 65535 entries"
+rm -f "$work/amp.apk" "$work/many.apk"
 
 exit "$fail"

@@ -13,9 +13,11 @@ info     Prints `package<TAB>versionCode<TAB>versionName` from the binary
          replace call), an entry name that is absolute, has a drive
          letter, a backslash or a `..` segment, an entry twice (also by
          case), no AndroidManifest.xml or one over 1 MiB, a manifest that
-         is not binary XML, a first element other than <manifest>, no
-         package or one that is not a Java package name, and a versionCode
-         that is not an integer from 1 to 2100000000.
+         is not binary XML, a first element other than <manifest> or one
+         with over 1024 attributes, a string over 4096 characters for
+         package, versionCode or versionName, no package or one that is
+         not a Java package name, and a versionCode that is not an
+         integer from 1 to 2100000000.
 publish  Replaces the APK of an app that is already in the Appstore and
          submits it, over the App Submission API v1
          (https://developer.amazon.com/docs/app-submission-api/flows.html
@@ -125,7 +127,7 @@ def refuse(msg: str, code: int = 1) -> None:
 def clean(text) -> str:
     """Printable ASCII, every credential blanked, at most 300 characters."""
     s = "".join(c if 32 <= ord(c) < 127 else "?" for c in str(text))
-    for secret in SECRETS:
+    for secret in sorted(SECRETS, key=len, reverse=True):
         if secret:
             s = s.replace(secret, "***")
     return s[:300]
@@ -161,16 +163,33 @@ ATTR_VERSION_NAME = 0x0101021C
 NO_INDEX = 0xFFFFFFFF
 
 
-def string_pool(data: bytes, off: int, size: int) -> list:
-    count, _styles, flags, start, _ = struct.unpack_from("<IIIII", data, off + 8)
-    if count > 200000:
-        raise ValueError("too many strings")
-    utf8 = bool(flags & 0x100)
-    out = []
-    for i in range(count):
-        (rel,) = struct.unpack_from("<I", data, off + 28 + 4 * i)
-        p = off + start + rel
-        if utf8:
+MAX_STRING = 4096
+MAX_ATTRS = 1024
+WANTED = ("package", "versionCode", "versionName")
+
+
+class StringPool:
+    """The strings of a pool, each read when asked for and at most
+    MAX_STRING characters: a pool of 200000 offsets that all name one long
+    string would otherwise decode it 200000 times."""
+
+    def __init__(self, data: bytes, off: int, size: int):
+        count, _styles, flags, start, _ = struct.unpack_from("<IIIII", data, off + 8)
+        if count > 200000 or off + 28 + 4 * count > off + size:
+            raise ValueError("the string pool's offsets run past it")
+        self.data, self.off, self.end = data, off, off + size
+        self.count, self.start, self.utf8 = count, start, bool(flags & 0x100)
+
+    def __len__(self) -> int:
+        return self.count
+
+    def __getitem__(self, i: int) -> str:
+        if not 0 <= i < self.count:
+            raise IndexError("a string index outside the pool")
+        data = self.data
+        (rel,) = struct.unpack_from("<I", data, self.off + 28 + 4 * i)
+        p = self.off + self.start + rel
+        if self.utf8:
             n = data[p]
             p += 2 if n & 0x80 else 1
             n = data[p]
@@ -178,10 +197,7 @@ def string_pool(data: bytes, off: int, size: int) -> list:
                 n = ((n & 0x7F) << 8) | data[p + 1]
                 p += 1
             p += 1
-            raw = data[p:p + n]
-            if len(raw) != n or p + n > off + size:
-                raise ValueError("a string runs past its pool")
-            out.append(raw.decode("utf-8", "replace"))
+            width = 1
         else:
             (n,) = struct.unpack_from("<H", data, p)
             p += 2
@@ -189,52 +205,65 @@ def string_pool(data: bytes, off: int, size: int) -> list:
                 (lo,) = struct.unpack_from("<H", data, p)
                 n = ((n & 0x7FFF) << 16) | lo
                 p += 2
-            raw = data[p:p + 2 * n]
-            if len(raw) != 2 * n or p + 2 * n > off + size:
-                raise ValueError("a string runs past its pool")
-            out.append(raw.decode("utf-16-le", "replace"))
-    return out
+            width = 2
+        if p + width * n > self.end:
+            raise ValueError("a string runs past its pool")
+        if n > MAX_STRING:
+            raise ValueError(f"a string the manifest uses is over {MAX_STRING} characters")
+        raw = data[p:p + width * n]
+        return raw.decode("utf-8" if width == 1 else "utf-16-le", "replace")
 
 
 def manifest_attrs(data: bytes) -> dict:
-    """name -> (dataType, data, raw string) of the first element, which
-    must be <manifest>; versionCode and versionName are also found by
-    resource id, for a manifest whose attribute names were stripped."""
+    """name -> (dataType, data, raw string) of package, versionCode and
+    versionName on the first element, which must be <manifest>;
+    versionCode and versionName are also found by resource id, for a
+    manifest whose attribute names were stripped."""
     typ, head, total = struct.unpack_from("<HHI", data, 0)
     if typ != RES_XML or head != 8 or total > len(data):
         raise ValueError("not Android binary XML")
-    strings: list = []
-    resmap: list = []
+    strings = None
+    resmap: tuple = ()
     off = head
     while off + 8 <= total:
         ctyp, chead, csize = struct.unpack_from("<HHI", data, off)
-        if csize < 8 or off + csize > total:
+        if csize < 8 or chead < 8 or chead > csize or off + csize > total:
             raise ValueError("a chunk runs past the file")
-        if ctyp == RES_STRING_POOL and not strings:
-            strings = string_pool(data, off, csize)
+        if ctyp == RES_STRING_POOL and strings is None:
+            strings = StringPool(data, off, csize)
         elif ctyp == RES_RESOURCE_MAP:
-            resmap = list(struct.unpack_from(f"<{(csize - chead) // 4}I", data, off + chead))
+            resmap = struct.unpack_from(f"<{(csize - chead) // 4}I", data, off + chead)
         elif ctyp == RES_START_ELEMENT:
+            if strings is None:
+                raise ValueError("an element before the string pool")
             _ns, name, astart, asize, acount = struct.unpack_from("<IIHHH", data, off + chead)
             if name >= len(strings) or strings[name] != "manifest":
                 raise ValueError("the first element is not <manifest>")
             if asize < 20:
                 raise ValueError("an attribute is under 20 bytes")
+            if acount > MAX_ATTRS:
+                raise ValueError(f"<manifest> has over {MAX_ATTRS} attributes")
             found = {}
             for i in range(acount):
                 a = off + chead + astart + i * asize
                 if a + 20 > off + csize:
                     raise ValueError("an attribute runs past its element")
                 _ans, aname, raw, _sz, _res0, dtype, value = struct.unpack_from("<IIIHBBI", data, a)
-                key = strings[aname] if aname < len(strings) else ""
                 rid = resmap[aname] if aname < len(resmap) else 0
                 if rid == ATTR_VERSION_CODE:
                     key = "versionCode"
                 elif rid == ATTR_VERSION_NAME:
                     key = "versionName"
-                rawstr = strings[raw] if raw != NO_INDEX and raw < len(strings) else None
+                else:
+                    try:
+                        key = strings[aname] if aname < len(strings) else ""
+                    except ValueError:  # a long name is none of the three
+                        continue
+                if key not in WANTED:
+                    continue
                 if key in found:
                     raise ValueError(f"<manifest> names {key} twice")
+                rawstr = strings[raw] if raw != NO_INDEX and raw < len(strings) else None
                 found[key] = (dtype, value, rawstr)
             return found
         off += csize
@@ -242,6 +271,10 @@ def manifest_attrs(data: bytes) -> dict:
 
 
 def apk_info(data: bytes) -> tuple[str, int, str]:
+    # Every central directory entry starts with this signature: counted
+    # before zipfile builds an object for each one.
+    if data.count(b"PK\x01\x02") > MAX_FILES:
+        refuse(f"the APK holds more than {MAX_FILES} entries")
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
         members = zf.infolist()
@@ -392,7 +425,11 @@ def take_creds() -> tuple[str, str]:
         v = os.environ.pop(var, "")
         if not v or re.search(r"[\s\x00-\x1f\x7f]", v) or not v.isascii():
             refuse(f"{var} is empty, not ASCII or holds whitespace")
-        SECRETS.append(v)
+        # Also as a form or a URL carries it: a 401 that echoes the token
+        # request holds the secret URL-encoded.
+        for form in (v, urllib.parse.quote_plus(v, safe=""), urllib.parse.quote(v, safe="")):
+            if form not in SECRETS:
+                SECRETS.append(form)
         values.append(v)
     return values[0], values[1]
 
