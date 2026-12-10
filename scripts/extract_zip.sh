@@ -5,7 +5,8 @@
 #              when it is on PATH, else Python's zipfile, else a bsdtar
 #              (Windows' own tar.exe reads zip). Every entry name is
 #              checked first: an absolute path, a drive letter, a
-#              backslash or a .. segment refuses the whole archive.
+#              backslash or a .. segment refuses the whole archive, and
+#              so does a symlink that points out of the destination.
 #              Verify the archive's digest before calling this.
 # USAGE: bash scripts/extract_zip.sh member <zip> <entry> <out-file>
 #        bash scripts/extract_zip.sh tree   <zip> <dest-dir>
@@ -32,7 +33,7 @@ set +f; unset -v fn
 shopt -u inherit_errexit 2>/dev/null || :
 set -euo pipefail
 
-unset -v mode zip entry out dest tool py cand names name bsdtar_bin py_prog
+unset -v mode zip entry out dest tool py cand names name bsdtar_bin py_prog dest_sh link rel target part depth
 
 die() { echo "::error::extract_zip: $*" >&2; exit "${2:-1}"; }
 
@@ -41,15 +42,16 @@ case "$mode" in
   member) [[ $# -eq 4 ]] || die "usage: member <zip> <entry> <out-file>" 2
           zip="$2"; entry="$3"; out="$4" ;;
   tree)   [[ $# -eq 3 ]] || die "usage: tree <zip> <dest-dir>" 2
-          zip="$2"; dest="$3" ;;
+          zip="$2"; dest="$3"; dest_sh="$3" ;;
   list)   [[ $# -eq 2 ]] || die "usage: list <zip>" 2
           zip="$2" ;;
   *) die "usage: extract_zip.sh member|tree|list <zip> ..." 2 ;;
 esac
 [[ -f "$zip" ]] || die "$zip is not a file" 2
 if [[ "$mode" == member ]]; then
-  # Plain characters only: unzip and bsdtar read a name as a pattern.
-  [[ "$entry" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ && "/$entry/" != */../* && "/$entry/" != */./* ]] \
+  # Plain characters only: unzip and bsdtar read a name as a pattern, and
+  # one starting with "-" as an option.
+  [[ "$entry" =~ ^[A-Za-z0-9._][A-Za-z0-9._-]*(/[A-Za-z0-9._-]+)*$ && "/$entry/" != */../* && "/$entry/" != */./* ]] \
     || die "entry '$entry' is not a plain relative path" 2
 fi
 
@@ -137,5 +139,19 @@ case "$mode" in
       bsdtar) native "$bsdtar_bin" -xf "$zip" -C "$dest" ;;
       python) native "$py" -I "$py_prog" tree "$zip" "$dest" ;;
     esac || die "$tool could not extract $zip"
+    # unzip and bsdtar make any symlink the archive holds: each must stay
+    # inside <dest-dir>, read without following it.
+    while IFS= read -r link; do
+      [[ -n "$link" ]] || continue
+      rel="${link#"$dest_sh"/}"; target="$(readlink -- "$link")"
+      depth=0; part="${rel%/*}"; [[ "$part" == "$rel" ]] || depth=$(( $(tr -cd / <<< "$part/" | wc -c) ))
+      [[ "$target" != /* && "$target" != [A-Za-z]:* ]] || depth=-1
+      [[ "$depth" -lt 0 ]] || while IFS= read -r part; do
+        case "$part" in ''|.) ;; ..) depth=$((depth - 1)) ;; *) depth=$((depth + 1)) ;; esac
+        [[ "$depth" -ge 0 ]] || break
+      done <<< "$(tr / '\n' <<< "$target")"
+      # Exit 1: every caller then stops, and none reuses <dest-dir>.
+      [[ "$depth" -ge 0 ]] || die "symlink $rel in $zip points outside the destination"
+    done <<< "$(find "$dest_sh" -type l)"
     ;;
 esac

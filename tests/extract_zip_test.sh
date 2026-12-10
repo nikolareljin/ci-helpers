@@ -5,8 +5,8 @@
 #              writes only gitleaks.exe, and still refuses a wrong digest.
 #              scripts/extract_zip.sh, with each reader found here, extracts
 #              one entry or a tree, and refuses a traversing entry name, a
-#              pattern as an entry, a missing entry, and a symlink out of the
-#              destination. With no reader at all it fails with a message.
+#              pattern or a leading "-" as an entry, a missing entry, and a
+#              symlink out of the destination. With no reader at all it fails with a message.
 #              curl and uname are stubs; nothing is downloaded.
 # USAGE: bash tests/extract_zip_test.sh
 # ----------------------------------------------------
@@ -57,6 +57,8 @@ with zipfile.ZipFile(os.path.join(w, "abs.zip"), "w") as z:
     add(z, "/tmp/evil", "x\n")
 with zipfile.ZipFile(os.path.join(w, "badlink.zip"), "w") as z:
     add(z, "out", "../../outside", 0o777, link=True)
+with zipfile.ZipFile(os.path.join(w, "abslink.zip"), "w") as z:
+    add(z, "d/out", "/etc", 0o777, link=True)
 PY
 
 # install_gitleaks.sh on a stub Windows runner, no unzip on PATH.
@@ -106,9 +108,10 @@ for tool in "${readers[@]}"; do
   [[ ! -e "$work/evil" && ! -e "$d/evil" ]] || bad "$tool: a file landed outside the destination"
   if EXTRACT_ZIP_TOOL="$tool" bash "$ez" member "$work/gitleaks.zip" 'gitleaks*' "$d/p" 2>/dev/null; then bad "$tool: a pattern was taken as an entry"; else ok "$tool: a pattern as entry is refused"; fi
   if EXTRACT_ZIP_TOOL="$tool" bash "$ez" member "$work/gitleaks.zip" missing.exe "$d/m" 2>/dev/null; then bad "$tool: a missing entry passed"; else ok "$tool: a missing entry fails"; fi
+  if EXTRACT_ZIP_TOOL="$tool" bash "$ez" tree "$work/badlink.zip" "$work/bl-$tool/in" 2>/dev/null; then bad "$tool: a symlink out of the destination passed"; else ok "$tool: a symlink out of the destination is refused"; fi
+  if EXTRACT_ZIP_TOOL="$tool" bash "$ez" tree "$work/abslink.zip" "$work/al-$tool/in" 2>/dev/null; then bad "$tool: an absolute symlink passed"; else ok "$tool: an absolute symlink is refused"; fi
+  if EXTRACT_ZIP_TOOL="$tool" bash "$ez" member "$work/gitleaks.zip" -x "$d/dash" 2>/dev/null; then bad "$tool: an entry starting with - passed"; else ok "$tool: an entry starting with - is refused"; fi
 done
-tool=python
-if EXTRACT_ZIP_TOOL="$tool" bash "$ez" tree "$work/badlink.zip" "$work/bl/in" 2>/dev/null; then bad "python: a symlink out of the destination was made"; else ok "python: a symlink out of the destination is refused"; fi
 
 # The fallback order, and no reader at all.
 mkdir -p "$work/fb"
