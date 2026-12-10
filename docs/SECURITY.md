@@ -164,7 +164,7 @@ that holds a token, password or licence (`github_release.sh`,
 `fly_deploy.sh`, `vercel_deploy.sh`, `netlify_deploy.sh`,
 `aws_deploy.sh`, `gcp_deploy.sh`, `azure_deploy.sh`,
 `alicloud_deploy.sh`, `render_deploy.sh`, `railway_deploy.sh`,
-`npm_publish.sh`) sources
+`npm_publish.sh`, `artifactory_publish.sh`) sources
 `lib_path.sh secret` instead:
 its `PATH` is the links, `/usr/bin` and `/bin` only, and the step's `PATH`
 is dropped.
@@ -329,6 +329,9 @@ the caller's, with the Render API key in one step and no CLI),
 `npm-publish.yml` (`pack`, then `publish` with `id-token: write` and the
 optional npm token in one step, which publishes the packed tarball with
 `--ignore-scripts` after a sha256 check),
+`artifactory-publish.yml` (`pack`, then `publish` with the Artifactory
+token or password in one step, which uploads the collected files after a
+manifest check, with no CLI),
 `ppa-deb.yml` (`build`, then `ppa` with the GPG and Launchpad keys) and
 `manifest-version.yml` (`version`, then `tag-and-dispatch` with the write
 token), `docker-multiarch.yml` (`build` to an OCI layout, then `push`

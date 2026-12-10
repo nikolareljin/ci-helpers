@@ -1,3 +1,9 @@
+## Unreleased
+
+### Added
+
+- **`artifactory-publish.yml`**: upload built files to a JFrog Artifactory repository, with no JFrog CLI (https://github.com/nikolareljin/ci-helpers/issues/129). `pack` (`contents: read`, no secret) runs `build_command`, copies the files `source_pattern` matches and records a sha256 manifest; `publish` (`contents: read`) checks out nothing of the caller's, checks the files against the manifest and the settings, refuses a file that already exists at the target unless `allow_overwrite`, and uploads each file in the one step that reads `artifactory_token` or `artifactory_user` and `artifactory_password`. `scripts/artifactory_api.py` (Python standard library) talks to `artifactory_url` only, verifies TLS, follows no redirect and caps answer and file size; each upload is a checksum deploy (`X-Checksum-Sha256`, `X-Checksum-Sha1`), with the bytes only when Artifactory lacks them, and is read back. Only a 429 is retried: an upload that gets no answer, a 5xx, a redirect or a non-JSON answer is sent once and reported as unsure, since the target may have changed. `dry_run` skips the secret step. Build-info is not published. `scripts/artifactory_publish.sh` (stage, plan, publish); `tests/artifactory_publish_verdicts.sh` runs it and the workflow's steps against a stand-in Artifactory on 127.0.0.1; three self-test (engine) legs.
+
 ## 2026-12-09 — v1.2.0
 
 ### Added

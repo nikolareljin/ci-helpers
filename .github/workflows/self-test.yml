@@ -3444,6 +3444,63 @@ jobs:
         shell: bash
         run: bash tests/npm_publish_verdicts.sh
 
+  # artifactory-publish end to end as far as a run without a credential
+  # goes: the fixture built, the file collected and handed to the publish
+  # job, the manifest check, the settings check, and a real Artifactory
+  # (releases.jfrog.io, read anonymously) asked whether the file exists in a
+  # repository key it does not have. dry_run skips the one step that reads
+  # the secrets; none is passed.
+  artifactory-publish-dry-run-uploads-nothing:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/artifactory-publish.yml
+    with:
+      working_directory: tests/fixtures/artifactory-publish
+      build_command: |
+        mkdir -p dist
+        echo 7 > dist/fixture-0.0.1.txt
+      source_pattern: dist/*.txt
+      artifactory_url: https://releases.jfrog.io/artifactory
+      repository: ci-helpers-fixture-local
+      target_path: selftest/0.0.1
+      dry_run: true
+
+  # What the leg above reported. A run that collected nothing would be green
+  # too.
+  artifactory-publish-reports-the-dry-run:
+    needs: artifactory-publish-dry-run-uploads-nothing
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: One file, a manifest sha256, nothing uploaded
+        shell: bash
+        env:
+          FILES: ${{ needs.artifactory-publish-dry-run-uploads-nothing.outputs.files }}
+          SHA256: ${{ needs.artifactory-publish-dry-run-uploads-nothing.outputs.manifest_sha256 }}
+          PUBLISHED: ${{ needs.artifactory-publish-dry-run-uploads-nothing.outputs.published }}
+          UPLOADED: ${{ needs.artifactory-publish-dry-run-uploads-nothing.outputs.uploaded }}
+        run: |
+          set -euo pipefail
+          if [[ "$FILES" != "1" || ! "$SHA256" =~ ^[0-9a-f]{64}$ || "$PUBLISHED" != "false" || "$UPLOADED" != "0" ]]; then
+            echo "::error::outputs: files '${FILES}', sha256 '${SHA256}', published '${PUBLISHED}', uploaded '${UPLOADED}'"
+            exit 1
+          fi
+          echo "one file was collected and checked; nothing was uploaded"
+
+  # The failing direction and the step with the secrets, which `uses:`
+  # cannot express: the workflow's own steps and the scripts against a
+  # stand-in Artifactory on 127.0.0.1.
+  artifactory-publish-real-verdicts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: The files, the refusals, the unsure writes and an upload
+        shell: bash
+        run: bash tests/artifactory_publish_verdicts.sh
+
   # A correct caller passes, with a missing concurrency group made an error.
   # tests/check_caller_workflows_test.sh covers the callers it must refuse.
   workflow-lint-passes-a-correct-caller:
@@ -3469,6 +3526,9 @@ jobs:
       - npm-publish-dry-run-publishes-nothing
       - npm-publish-reports-the-dry-run
       - npm-publish-real-verdicts
+      - artifactory-publish-dry-run-uploads-nothing
+      - artifactory-publish-reports-the-dry-run
+      - artifactory-publish-real-verdicts
       - workflow-coverage-is-declared
       - docs-cover-the-tree
       - engine-inputs-gate-refuses-a-dropped-forward
