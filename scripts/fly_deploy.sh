@@ -71,13 +71,14 @@ set +f; unset -v fn
 shopt -u inherit_errexit 2>/dev/null || :
 set -euo pipefail
 set +xv
-export LC_ALL=C
 
 # This script's own variables first: one the caller exported under the same
 # name would stay exported, a `local` included, and hand its value to every
 # child: `token` to the version check and the agent stop.
 unset -v here nl cr token cleanup_dir fly_home flyctl config payload app image strategy files
 unset -v rest seg src root out tree found list item excludes got want tmp rc args
+unset -v LC_ALL
+export LC_ALL=C
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fail() { echo "::error::fly_deploy: $*" >&2; exit 1; }

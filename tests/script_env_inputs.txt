@@ -1,0 +1,36 @@
+# Upper-case names a script in scripts/ assigns but must not unset, because
+# it reads the caller's value first: a workflow `env:` entry, a secret, a
+# runner variable (PATH, HOME, TMPDIR, LANG, CI) or a shell variable (IFS).
+# tests/deploy_script_env.py fails for any other upper-case name a script
+# assigns and does not unset, for an input a script unsets, and for an input
+# listed here that the script never assigns.
+#
+# <script>.sh NAME [NAME...]   # where the caller's value comes from
+alicloud_deploy.sh ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL HOME LANG PATH TMPDIR  # runner OIDC
+aws_deploy.sh ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL HOME LANG PATH TMPDIR  # runner OIDC
+azure_deploy.sh ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL HOME LANG PATH TMPDIR  # runner OIDC
+gcp_deploy.sh ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL HOME LANG PATH TMPDIR  # runner OIDC
+netlify_deploy.sh HOME LANG NETLIFY_AUTH_TOKEN PATH TMPDIR  # netlify-deploy.yml secret
+railway_deploy.sh HOME LANG PATH RAILWAY_TOKEN TMPDIR  # railway-deploy.yml secret
+render_deploy.sh HOME LANG PATH RENDER_API_KEY TMPDIR  # render-deploy.yml secret
+vercel_deploy.sh CI HOME LANG NO_COLOR PATH TMPDIR VERCEL_TOKEN XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME  # vercel-deploy.yml secret
+wrangler_run.sh CI CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_API_TOKEN HOME LANG PATH XDG_CONFIG_HOME  # cloudflare-deploy.yml secrets
+check_release_tag.sh SCRIPT_HELPERS_DIR
+check_release_version.sh SCRIPT_HELPERS_DIR
+check_vendor_currency.sh SCRIPT_HELPERS_DIR
+create_production.sh SCRIPT_HELPERS_DIR
+docs_site.sh SCRIPT_HELPERS_DIR
+semver_compare.sh SCRIPT_HELPERS_DIR
+sync_script_helpers.sh SCRIPT_HELPERS_DIR
+version_bump.sh SCRIPT_HELPERS_DIR
+flutter_app_store_upload.sh MATCH_GIT_BASIC_AUTHORIZATION  # flutter-release.yml secret
+github_release.sh IFS
+setup_php.sh IFS
+setup_flutter.sh PATH PUB_CACHE  # a job's own PUB_CACHE is kept
+setup_godot.sh PATH
+setup_pnpm.sh PATH
+setup_ruby.sh PATH
+setup_rust.sh CARGO_HOME PATH  # a job's own CARGO_HOME is kept
+tauri_macos_sign.sh NOTARIZE PATH SIGN  # tauri-release.yml env
+tauri_updater_sign.sh TAURI_SIGNING_PRIVATE_KEY_PASSWORD  # tauri-release.yml secret
+unity_test.sh ARTIFACTS_PATH COVERAGE_ENABLED COVERAGE_OPTIONS CUSTOM_PARAMETERS PROJECT_PATH UNITY_ACTIVATION_RETRY_DELAY UNITY_SERIAL UNITY_VERSION  # unity.yml env

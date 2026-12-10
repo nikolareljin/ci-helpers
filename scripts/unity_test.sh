@@ -88,6 +88,7 @@ unset -v image image_file key left lic major marker mem_kb minor mode mounts nam
 unset -v pins plain_re platforms project_path pv rc real rel resources rest run script_dir seen serial step
 unset -v steps suffix tag temp_real test_mode unsupported value var version version_re walk work workspace
 unset -v ws_real
+unset -v COVERAGE_RESULTS_PATH TEST_PLATFORMS
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 pins="${TOOLCHAIN_PINS:-$script_dir/../toolchain-pins.env}"

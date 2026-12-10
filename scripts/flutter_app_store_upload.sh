@@ -44,6 +44,7 @@ set -euo pipefail
 # This script's own variables first: one the caller exported under the same
 # name would stay exported and hand its value to every child.
 unset -v apps archive got ipas kc_pw keychain name plist profile work
+unset -v MATCH_KEYCHAIN_PASSWORD
 
 fail() { echo "::error::$*" >&2; exit 1; }
 [[ -n "${LIB_SCRIPTS:-}" && -f "$LIB_SCRIPTS/fastlane_run.sh" && -f "$LIB_SCRIPTS/safe_untar.py" ]] || { echo "::error::LIB_SCRIPTS lacks fastlane_run.sh or safe_untar.py." >&2; exit 2; }

@@ -75,6 +75,7 @@ set -euo pipefail
 unset -v actual arch archive archive_dir archive_path base cache_key channel chosen chosen_arch dest dry_run
 unset -v entry expected file flutter_root keep key manifest_sha manifest_url official os pinned
 unset -v pinned_version pins pub_bin rest root script_dir sdk_dir url version
+unset -v FLUTTER_ROOT
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 pins="${TOOLCHAIN_PINS:-$script_dir/../toolchain-pins.env}"

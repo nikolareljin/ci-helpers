@@ -53,6 +53,7 @@ set -euo pipefail
 # This script's own variables first: one the caller exported under the same
 # name would stay exported and hand its value to every child.
 unset -v dir entry has_cfg listed mkdocs_bin mode out port py stray venv_dir venv_label venv_py
+unset -v ROOT_DIR
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"

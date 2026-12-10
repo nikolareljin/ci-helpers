@@ -42,6 +42,7 @@ set -euo pipefail
 # name would stay exported and hand its value to every child.
 unset -v bin bin_path dev_engines fields installed manager manager_version package_json spec version want
 unset -v workspace
+unset -v COREPACK_ENABLE_DOWNLOAD_PROMPT COREPACK_ENABLE_STRICT
 
 version="${PNPM_VERSION:-}"
 package_json="${PACKAGE_JSON_FILE:-package.json}"

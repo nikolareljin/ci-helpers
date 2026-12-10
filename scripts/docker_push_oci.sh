@@ -42,6 +42,7 @@ set -euo pipefail
 # This script's own variables first: one the caller exported under the same
 # name would stay exported and hand its value to every child.
 unset -v auth authfile bad blob dfile digest image layout name_re raw t tag_re tags
+unset -v LC_ALL
 
 export LC_ALL=C
 

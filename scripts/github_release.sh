@@ -51,6 +51,7 @@ set -euo pipefail
 unset -v a args b bad_tag body changes draft err existing f files i judged_draft judged_prerelease latest
 unset -v matched name oldifs other overwrite pa pattern patterns pb prerelease published repo stable_re state
 unset -v t tag unmatched_fails upload value x y
+unset -v LC_ALL
 
 fail() { echo "::error::github_release: $*" >&2; exit 1; }
 

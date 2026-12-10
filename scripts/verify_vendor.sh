@@ -37,6 +37,7 @@ set -euo pipefail
 # name would stay exported and hand its value to every child.
 unset -v contents_tmp excluded exec_diff failures fetched forbidden lock m modules pinned pinned_sha ref
 unset -v script skipped upstream upstream_tree
+unset -v FORBIDDEN_PATHS OFFLINE REF_LOCK ROOT_DIR SHA_LOCK UPSTREAM_REPO UPSTREAM_URL VENDOR_DIR
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VENDOR_DIR="$ROOT_DIR/vendor/script-helpers"
