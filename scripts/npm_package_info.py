@@ -6,7 +6,8 @@
 Prints `name<TAB>version`. Exit 1 with the reason on stderr for a tarball
 npm-publish.yml refuses: a member outside package/, a link or other special
 file, no package/package.json, `private: true`, a version with build
-metadata, or a name or version npm would not publish. The tarball is only read; nothing is extracted.
+metadata, or a name or version npm would not publish. The tarball is only
+read; nothing is extracted.
 """
 import json, re, sys, tarfile
 path = sys.argv[1]
