@@ -52,6 +52,8 @@ it changes:
     drop           {kind: times}: take the first `times` requests of that
                    kind as usual, then close the connection with no answer
     redirect       {kind: url}: answer 307 there
+    deep           [kind, ...]: answer 200 with a body nested 100000 deep:
+                   JSON for oidc, XML for the others
     list_extra     a key added to each page of a listing as it is
     list_cut       true: a page says it is truncated and names no next page
     audience       the `aud` to put in the JWT in place of the one asked for
@@ -214,6 +216,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.send(404, xml_error("NotFound", "the stand-in has no such call on this port"))
             if kind in (conf.get("redirect") or {}):
                 return self.send(307, xml_error("TemporaryRedirect", "elsewhere"), headers=[("location", conf["redirect"][kind])])
+            if kind in (conf.get("deep") or []):
+                if kind == "oidc":
+                    return self.send(200, "[" * 100000 + "]" * 100000, "application/json")
+                return self.send(200, "<a>" * 100000 + "</a>" * 100000)
             status, times, skip = ((conf.get("fail") or {}).get(kind, [0, 0]) + [0])[:3]
             seen = STATE["failed"].get(f"seen {kind}", 0)
             STATE["failed"][f"seen {kind}"] = seen + 1

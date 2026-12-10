@@ -67,6 +67,9 @@ POLL_MAX = 10           # seconds between two reads of it
 MIN_WAIT, MAX_WAIT = 30, 3600
 NAMES = ("service", "image", "commit", "clear_cache", "wait")
 
+# An ASCII host name or IPv4 address and an optional port. http.client would
+# IDNA-encode a look-alike such as U+FF45 into another, real host name.
+NETLOC_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}(:[0-9]{1,5})?")
 SERVICE_RE = re.compile(r"srv-[a-z0-9]{8,40}")
 DEPLOY_RE = re.compile(r"dep-[a-z0-9]{8,40}")
 COMMIT_RE = re.compile(r"[0-9a-f]{40}")
@@ -186,7 +189,8 @@ class Origin:
         except ValueError:
             raise Failed("an address is not https://<host>")
         plain = parts.scheme == "http" and parts.hostname == "127.0.0.1"
-        if (parts.scheme != "https" and not plain) or not parts.hostname or parts.username or parts.password \
+        if (parts.scheme != "https" and not plain) or not parts.hostname or not NETLOC_RE.fullmatch(parts.netloc) \
+                or port == 0 or parts.username or parts.password \
                 or parts.fragment or parts.query or parts.path not in ("", "/"):
             raise Failed("an address is not https://<host>")
         self.plain = plain

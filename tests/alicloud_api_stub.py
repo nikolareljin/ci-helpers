@@ -56,6 +56,8 @@ it changes:
     expires_in     seconds from now the STS key ends (default 3600)
     expiration     the Expiration string to answer, as it is
     fail_code      the error code of a `fail` answer (default StandIn)
+    deep           {kind: status}: answer that status with a body nested
+                   100000 deep: JSON for oidc and sts, XML for the rest
     echo           true: the message of a `fail` answer holds the security
                    token the request carried
 
@@ -185,6 +187,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if kind in (conf.get("redirect") or {}):
                 return self.send(307, xml_error("TemporaryRedirect", "elsewhere"),
                                  headers=[("location", conf["redirect"][kind])])
+            if kind in (conf.get("deep") or {}):
+                if kind in ("oidc", "sts"):
+                    return self.send(conf["deep"][kind], "[" * 100000 + "]" * 100000, "application/json")
+                return self.send(conf["deep"][kind], "<a>" * 100000 + "</a>" * 100000)
             status, times = (conf.get("fail") or {}).get(kind, [0, 0])
             if status and STATE["failed"].get(kind, 0) < times:
                 STATE["failed"][kind] = STATE["failed"].get(kind, 0) + 1

@@ -60,6 +60,8 @@ it changes:
     echo           true: the message of a `fail` answer holds the token the
                    request carried
     operation      the name a change answers for its operation, as it is
+    deep           {kind: status}: answer that status with JSON nested 100000
+                   deep
 
 Kinds: oidc, sts, iam, get, patch, create, operation. Runs until it is killed.
 """
@@ -191,6 +193,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.send(404, error(404, "NOT_FOUND", "the stand-in has no such call on this port"))
             if kind in (conf.get("redirect") or {}):
                 return self.send(307, error(307, "REDIRECT", "elsewhere"), headers=[("location", conf["redirect"][kind])])
+            if kind in (conf.get("deep") or {}):
+                return self.send(conf["deep"][kind], "[" * 100000 + "]" * 100000)
             status, times = (conf.get("fail") or {}).get(kind, [0, 0])
             if status and STATE["failed"].get(kind, 0) < times:
                 STATE["failed"][kind] = STATE["failed"].get(kind, 0) + 1

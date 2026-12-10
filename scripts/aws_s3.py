@@ -99,6 +99,9 @@ EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
 NAMES = ("payload", "bucket", "prefix", "region", "role", "distribution", "paths", "delete", "whole", "max")
 MAX_DELETES = 1000000   # the most max_deletes takes
 
+# An ASCII host name or IPv4 address and an optional port. http.client would
+# IDNA-encode a look-alike such as U+FF45 into another, real host name.
+NETLOC_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}(:[0-9]{1,5})?")
 BAD_CHARS = re.compile(r"[\x00-\x1f\x7f\\]")
 BUCKET_RE = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
 PREFIX_RE = re.compile(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*/?")
@@ -337,7 +340,8 @@ class Origin:
         except ValueError:
             raise Failed("an address is not https://<host>")
         plain = parts.scheme == "http" and parts.hostname == "127.0.0.1"
-        if (parts.scheme != "https" and not plain) or not parts.hostname or parts.username or parts.password \
+        if (parts.scheme != "https" and not plain) or not parts.hostname or not NETLOC_RE.fullmatch(parts.netloc) \
+                or port == 0 or parts.username or parts.password \
                 or parts.fragment:
             raise Failed("an address is not https://<host>")
         self.plain = plain
@@ -566,7 +570,7 @@ def web_identity_token(url, request_token):
                      "must grant `id-token: write`.")
     try:
         value = json.loads(data.decode("utf-8")).get("value")
-    except (ValueError, UnicodeDecodeError, AttributeError):
+    except (ValueError, UnicodeDecodeError, AttributeError, RecursionError):
         value = None
     if not isinstance(value, str) or not JWT_RE.fullmatch(value):
         raise Failed("asking GitHub for the OIDC token: the answer holds no token")

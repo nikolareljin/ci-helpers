@@ -772,13 +772,24 @@ deploy d4b DEPLOY_REGION="cn-hangzhou.evil.example"; refused d4b "a region plan 
 deploy d5 ACTIONS_ID_TOKEN_REQUEST_TOKEN= ACTIONS_RUNTIME_TOKEN="$rtoken" ALIBABA_CLOUD_OIDC_TOKEN="$rtoken"
 refused d5 "a token under a name the runner does not use for it" "the job has no OIDC request token"
 for origin in "http://192.0.2.1/token?x=1" "http://localhost:$oidc_port/token?x=1" "https://user:pw$(printf '\100')127.0.0.1/token" \
-    "ftp://127.0.0.1/token" "127.0.0.1:$oidc_port/token" "https://127.0.0.1:port/token" "https://[127"; do
+    "ftp://127.0.0.1/token" "127.0.0.1:$oidc_port/token" "https://127.0.0.1:port/token" "https://[127" \
+    "https://127.0.0.1:0/token" "https://127.0.0.1:65536/token"; do
   deploy d5b ACTIONS_ID_TOKEN_REQUEST_URL="$origin"
   if [[ "$rc" != 1 || -s "$work/stub.api" || -s "$work/other.api" ]] || ! grep -q "an address is not https://<host>" "$work/d5b.log"; then
     bad "the request token would go to $origin: exit $rc"; show d5b
   fi
 done
-echo "ok   refused: an address for the OIDC token that is not https, or plain http anywhere but 127.0.0.1, or holds a login"
+echo "ok   refused: an address for the OIDC token that is not https, or plain http anywhere but 127.0.0.1, holds a login or a port outside 1-65535"
+# alicloud_oss.Origin by itself: the shell refuses a non-ASCII address first.
+for origin in "https://$(printf '\357\275\205')xample.com/token" "https://127.0.0.1:0/token" "https://127.0.0.1:65536/token"; do
+  rc=0; env -i /usr/bin/python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import alicloud_oss as m
+try:
+    m.Origin(sys.argv[2])
+except m.Failed as exc:
+    print(exc); sys.exit(1)' "$lib" "$origin" > "$work/o1.log" 2>&1 || rc=$?
+  if [[ "$rc" != 1 ]] || ! grep -q "an address is not https://<host>" "$work/o1.log"; then bad "alicloud_oss.Origin takes $origin: exit $rc"; show o1; fi
+done
+echo "ok   alicloud_oss.Origin: a host that is not ASCII, or a port outside 1-65535, is refused"
 
 conf '"objects": ["keep/me.txt", "old.html", "assets/old.css"]'
 deploy d6 ACTIONS_ID_TOKEN_REQUEST_TOKEN="$rtoken"$'\r\n'
@@ -1030,6 +1041,19 @@ conf '"objects": ["old-1.html", "old-2.html", "old-3.html"], "fail": {"delete": 
 deploy d12f DEPLOY_SYNC_DELETE=true; unsure d12f "a delete answered 502 four times" 6 4 6 0 delete
 conf '"objects": ["old-1.html", "old-2.html", "old-3.html"], "delete_status": 200'
 deploy d12g DEPLOY_SYNC_DELETE=true; unsure d12g "a delete answered 200 in place of 204" 6 1 6 0 delete
+# An answer nested 100000 deep is not JSON or XML: an upload answered 500
+# with one is still one OSS may have taken; a read fails cleanly.
+conf '"deep": {"put": 500}'
+deploy d12i DEPLOY_SYNC_DELETE=true; unsure d12i "an upload answered 500 with a body nested 100000 deep" 4 0 0 0 upload
+if grep -q -E 'Traceback|stopped on' "$work/d12i.log"; then bad "an upload answered with a deep body: a traceback"; show d12i; fi
+for kind in oidc list; do
+  conf "\"deep\": {\"$kind\": 200}"
+  deploy d12j DEPLOY_SYNC_DELETE=true
+  if [[ "$rc" != 1 || "$(api count delete)" != 0 ]] || grep -q -E 'Traceback|stopped on' "$work/d12j.log" || ! grep -q '::error::' "$work/d12j.log"; then
+    bad "a $kind answered with a body nested 100000 deep: exit $rc, requests: $(api kinds)"; show d12j
+  fi
+done
+echo "ok   deploy: a read answered with a body nested 100000 deep fails cleanly, before any delete"
 # No connection at any try: nothing was sent, so it is not unsure.
 closed_port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
 mkdir "$work/lib-closed"; cp "$lib/alicloud_deploy.sh" "$work/lib-closed/"
@@ -1223,7 +1247,7 @@ fi
 # A name that is not UTF-8: refused before any request, not a traceback.
 rm -rf "$work/latin"; mkdir "$work/latin"; echo x > "$work/latin/index.html"; echo y > "$work/latin/$(printf 'caf\351.html')"
 rc=0; env -i ACTIONS_ID_TOKEN_REQUEST_TOKEN="$rtoken" ACTIONS_ID_TOKEN_REQUEST_URL="$oidc_url" LANG=C.UTF-8 /usr/bin/python3 -I "$lib/alicloud_oss.py" deploy "payload=$work/latin" "${args[@]:1}" > "$work/a8.log" 2>&1 || rc=$?
-if [[ "$rc" != 1 || -s "$work/stub.api" ]] || grep -q Traceback "$work/a8.log" || ! grep -q "is not UTF-8" "$work/a8.log"; then
+if [[ "$rc" != 1 || -s "$work/stub.api" ]] || grep -q -E 'Traceback|stopped on' "$work/a8.log" || ! grep -q "is not UTF-8" "$work/a8.log"; then
   bad "alicloud_oss.py on a name that is not UTF-8: exit $rc, requests: $(api kinds)"; show a8
 else
   echo "ok   alicloud_oss.py: a name that is not UTF-8 is refused before any request"

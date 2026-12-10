@@ -91,6 +91,9 @@ MIN_WAIT, MAX_WAIT = 30, 3000
 NAMES = ("provider", "account", "project", "region", "service", "image", "container", "audience", "create", "wait")
 
 PROJECT = r"[a-z][a-z0-9-]{4,28}[a-z0-9]"
+# An ASCII host name or IPv4 address and an optional port. http.client would
+# IDNA-encode a look-alike such as U+FF45 into another, real host name.
+NETLOC_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}(:[0-9]{1,5})?")
 PROVIDER_RE = re.compile(r"projects/[0-9]{1,20}/locations/global/workloadIdentityPools/[a-z0-9-]{4,32}"
                          r"/providers/[a-z0-9-]{4,32}")
 ACCOUNT_RE = re.compile(rf"[a-z][a-z0-9-]{{4,28}}[a-z0-9]@{PROJECT}\.iam\.gserviceaccount\.com")
@@ -264,7 +267,8 @@ class Origin:
         except ValueError:
             raise Failed("an address is not https://<host>")
         plain = parts.scheme == "http" and parts.hostname == "127.0.0.1"
-        if (parts.scheme != "https" and not plain) or not parts.hostname or parts.username or parts.password \
+        if (parts.scheme != "https" and not plain) or not parts.hostname or not NETLOC_RE.fullmatch(parts.netloc) \
+                or port == 0 or parts.username or parts.password \
                 or parts.fragment:
             raise Failed("an address is not https://<host>")
         self.plain = plain

@@ -30,6 +30,9 @@ each request:
                       `times` such requests as usual, then close the
                       connection with no answer
     redirect          {"create"|"poll"|"upload": url}: answer 307 there
+    deep              ["create"|"poll"|...]: answer 200 with JSON nested
+                      100000 deep
+    retry_after       the Retry-After header of a 429 (default 0)
     token             the token to accept; any other is answered 401
     ssl_url           the site URL to report (default the fixture's)
     extra_required    digests to ask for beside the ones the deploy lists
@@ -87,6 +90,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("content-length", str(len(data)))
         for key, value in headers:
             self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def raw(self, status, data):
+        self.send_response(status)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
 
@@ -158,11 +168,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.send(401, {"code": 401, "message": "Access Denied"})
             if kind in (conf.get("redirect") or {}):
                 return self.send(307, {}, [("location", conf["redirect"][kind])])
+            if kind in (conf.get("deep") or []):
+                return self.raw(200, b"[" * 100000 + b"]" * 100000)
             status, times = (conf.get("fail") or {}).get(kind, [0, 0])
             if status and self.failed.get(kind, 0) < times:
                 self.failed[kind] = self.failed.get(kind, 0) + 1
                 return self.send(status, {"code": status, "message": f"the stand-in answers {status}"},
-                                 [("retry-after", "0")] if status == 429 else ())
+                                 [("retry-after", conf.get("retry_after", "0"))] if status == 429 else ())
             if self.failed.get(f"drop {kind}", 0) < int((conf.get("drop") or {}).get(kind, 0)):
                 self.failed[f"drop {kind}"] = self.failed.get(f"drop {kind}", 0) + 1
                 self.dropping = True

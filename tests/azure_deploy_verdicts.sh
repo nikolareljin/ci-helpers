@@ -312,6 +312,14 @@ cfg = a.settings(args)
 blob = a.Blob(cfg, {"token": "t", "until": 0, "life": 120})
 if (blob.origin.host, blob.origin.port, blob.origin.plain) != ("cihelpersfixture.blob.core.windows.net", None, False):
     errs.append(f"the Blob service of the account is {blob.origin.name}")
+# An ASCII host and a port of 1-65535 only: http.client would IDNA-encode a
+# look-alike into another host. The shell refuses these first.
+for bad in ("https://login.microsoftonlin\uff45.com", "https://127.0.0.1:0", "https://127.0.0.1:65536"):
+    try:
+        a.Origin(bad)
+        errs.append(f"Origin takes {bad!a}")
+    except a.Failed:
+        pass
 login = a.Origin(a.LOGIN_ORIGIN)
 if (login.host, login.port, login.plain) != ("login.microsoftonline.com", None, False):
     errs.append(f"the token address is {login.name}")
@@ -746,13 +754,14 @@ deploy d4 DEPLOY_STORAGE_ACCOUNT=--help; refused d4 "a setting plan refuses, in 
 deploy d5 ACTIONS_ID_TOKEN_REQUEST_TOKEN= ACTIONS_RUNTIME_TOKEN="$rtoken" AZURE_FEDERATED_TOKEN="$rtoken"
 refused d5 "a token under a name the runner does not use for it" "the job has no OIDC request token"
 for origin in "http://192.0.2.1/token?x=1" "http://localhost:$oidc_port/token?x=1" "https://user:pw$(printf '\100')127.0.0.1/token" \
-    "ftp://127.0.0.1/token" "127.0.0.1:$oidc_port/token" "https://127.0.0.1:port/token" "https://[127"; do
+    "ftp://127.0.0.1/token" "127.0.0.1:$oidc_port/token" "https://127.0.0.1:port/token" "https://[127" \
+    "https://127.0.0.1:0/token" "https://127.0.0.1:65536/token"; do
   deploy d5b ACTIONS_ID_TOKEN_REQUEST_URL="$origin"
   if [[ "$rc" != 1 || -s "$work/stub.api" || -s "$work/other.api" ]] || ! grep -q "an address is not https://<host>" "$work/d5b.log"; then
     bad "the request token would go to $origin: exit $rc"; show d5b
   fi
 done
-echo "ok   refused: an address for the OIDC token that is not https, or plain http anywhere but 127.0.0.1, or holds a login"
+echo "ok   refused: an address for the OIDC token that is not https, or plain http anywhere but 127.0.0.1, holds a login or a port outside 1-65535"
 
 conf '"objects": ["keep/me.txt", "old.html", "assets/old.css"]'
 deploy d6 ACTIONS_ID_TOKEN_REQUEST_TOKEN="$rtoken"$'\r\n'
@@ -973,6 +982,19 @@ deploy d12e DEPLOY_SYNC_DELETE=true; unsure d12e "an upload that got no answer f
 if [[ "$(keys)" != ".well-known/security.txt" ]]; then bad "the stand-in took the upload it did not answer, so the container should hold it: $(keys)"; fi
 conf '"fail": {"put": [500, 3]}, "put_status": 200'
 deploy d12e2; unsure d12e2 "an upload answered 200 in place of 201" 4 0 0 0 upload
+conf '"deep": ["put"]'
+deploy d12e3; unsure d12e3 "an upload answered 200 with XML nested 100000 deep" 1 0 0 0 upload
+if grep -q -E 'Traceback|stopped on' "$work/d12e3.log"; then bad "an upload answered nested 100000 deep is a crash"; show d12e3; fi
+# A read answered nested 100000 deep is no answer: the step fails cleanly,
+# not with a traceback or the catch-all "stopped on RecursionError".
+for kind in oidc login list; do
+  conf "\"objects\": [\"old-1.html\"], \"deep\": [\"$kind\"]"
+  deploy d12e4 DEPLOY_SYNC_DELETE=true
+  if [[ "$rc" != 1 || "$(api count delete)" != 0 ]] || grep -q -E 'Traceback|stopped on' "$work/d12e4.log" || ! grep -q '::error::' "$work/d12e4.log"; then
+    bad "a $kind read answered nested 100000 deep: exit $rc"; show d12e4
+  fi
+done
+echo "ok   deploy: a token, login or listing read answered nested 100000 deep fails cleanly"
 conf '"objects": ["old-1.html", "old-2.html", "old-3.html"], "fail": {"delete": [502, 100000]}'
 deploy d12f DEPLOY_SYNC_DELETE=true; unsure d12f "a delete answered 502 four times" 6 4 6 0 delete
 conf '"objects": ["old-1.html", "old-2.html", "old-3.html"], "delete_status": 200'

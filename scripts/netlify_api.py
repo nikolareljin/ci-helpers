@@ -52,6 +52,9 @@ import time
 import urllib.parse
 
 AGENT = "ci-helpers-netlify-deploy"
+# An ASCII host name or IPv4 address and an optional port. http.client would
+# IDNA-encode a look-alike such as U+FF45 into another, real host name.
+NETLOC_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}(:[0-9]{1,5})?")
 SITE_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 ID_RE = re.compile(r"[A-Za-z0-9]{1,64}")
 SHA_RE = re.compile(r"[0-9a-f]{40}")
@@ -107,7 +110,8 @@ class Api:
         except ValueError:
             raise Failed("the API origin is not https://<host>")
         plain = parts.scheme == "http" and parts.hostname == "127.0.0.1"
-        if (parts.scheme != "https" and not plain) or not parts.hostname or parts.path not in ("", "/") \
+        if (parts.scheme != "https" and not plain) or not parts.hostname or not NETLOC_RE.fullmatch(parts.netloc) \
+                or port == 0 or parts.path not in ("", "/") \
                 or parts.query or parts.fragment or parts.username or parts.password:
             raise Failed("the API origin is not https://<host>")
         self.plain = plain
@@ -154,8 +158,9 @@ class Api:
             raise Failed(f"the API answered {method} with more than {LIMIT} bytes")
         retry = answer.getheader("Retry-After") or ""
         reset = answer.getheader("X-RateLimit-Reset") or ""
-        if not retry.isdigit() and reset.isdigit():
-            retry = str(max(1, int(reset) - int(time.time())))
+        # [0-9] and a length cap, not isdigit(): int() refuses '\u00b2' and more than 4300 digits.
+        if not re.fullmatch(r"[0-9]{1,6}", retry):
+            retry = str(max(1, int(reset) - int(time.time()))) if re.fullmatch(r"[0-9]{1,12}", reset) else ""
         return answer.status, retry, data
 
     def call(self, method, path, body=None, ctype="application/json", source=None, tries=1, write=False):
@@ -219,7 +224,7 @@ class Api:
                 limited += 1
                 if limited > RATE_WAITS:
                     raise Failed(f"{what}: the API still answers 429 (rate limited){message(data)}")
-                wait = min(int(retry), 60) if retry.isdigit() else 15
+                wait = min(int(retry), 60) if retry else 15
                 note(f"{what}: the API answered 429 (rate limited), waiting {wait} s")
                 time.sleep(wait)
                 attempt -= 1
@@ -235,7 +240,7 @@ class Api:
                 continue
             try:
                 parsed = json.loads(data.decode("utf-8")) if data.strip() else None
-            except (ValueError, UnicodeDecodeError):
+            except (ValueError, UnicodeDecodeError, RecursionError):
                 parsed = None
             return status, parsed
 
@@ -245,7 +250,7 @@ def message(data):
     if isinstance(data, (bytes, bytearray)):
         try:
             data = json.loads(data.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, UnicodeDecodeError, RecursionError):
             return ""
     if isinstance(data, dict):
         for key in ("message", "error_message", "error"):

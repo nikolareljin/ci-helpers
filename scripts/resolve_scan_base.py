@@ -129,7 +129,7 @@ def main():
     if not SHA.match(merge_base):
         raise ValueError("merge base is not a commit sha")
     count = git(root, "rev-list", "--count", merge_base + ".." + head)
-    if count.returncode or not count.stdout.strip().isdigit() or int(count.stdout) == 0:
+    if count.returncode or not re.fullmatch(r"[0-9]{1,9}", count.stdout.strip()) or int(count.stdout) == 0:
         raise ValueError("nothing to review: HEAD is the base or behind it")
     # Re-rendered from its integer value: the one line written is hex of the
     # sha's length and nothing that came from the arguments or the event.

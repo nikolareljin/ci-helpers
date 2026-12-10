@@ -27,6 +27,7 @@ it changes:
     drop       {kind: times}: take the first `times` requests of that kind,
                then close the connection with no answer
     redirect   {kind: url}: answer 307 there
+    deep       [kind, ...]: answer 200 with JSON nested 100000 deep
     start_body the JSON object a start answers, in place of a deploy
     other_sha  true: the deploy names another commit and another image
     echo       true: the message of a `fail` answer holds the key the
@@ -89,6 +90,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             auth = self.headers.get("Authorization", "")
             if kind in c.get("redirect", {}):
                 return self.answer(307, {}, [("Location", c["redirect"][kind])])
+            if kind in c.get("deep", []):
+                data = b"[" * 100000 + b"]" * 100000
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return None
             if n <= c.get("drop", {}).get(kind, 0):
                 if kind == "start":
                     state["deploys"]["taken"] = body

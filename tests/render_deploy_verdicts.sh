@@ -553,6 +553,36 @@ for kind_case in "drop:no answer" "fail500:a 500" "fail502:a 502" "redirect:a re
     echo "ok   deploy: starting it with $label is not sent again and is reported as unsure"
   fi
 done
+# JSON nested too deep to parse is not JSON: not a traceback. On the start
+# Render may have taken it; on a read the step fails.
+conf '"deep": ["start"]'
+deploy dd1
+if [[ "$rc" != 1 || "$(api kinds)" != "service start" ]] || ! grep -q "may have" "$work/dd1.log" || grep -q -E 'Traceback|stopped on' "$work/dd1.log" \
+   || [[ "$(out dd1 deployed)" != false ]]; then
+  bad "a start answered with JSON nested 100000 deep: exit $rc, requests $(api kinds); expected one start and an unsure verdict"; show dd1
+else echo "ok   deploy: a start answered with JSON nested 100000 deep is not sent again and is reported as unsure"; fi
+conf '"deep": ["read"]'
+deploy dd2
+if [[ "$rc" != 1 || "$(out dd2 deployed)" == true ]] || grep -q -E 'Traceback|stopped on' "$work/dd2.log" || ! grep -q '::error::' "$work/dd2.log"; then
+  bad "a read answered with JSON nested 100000 deep: exit $rc, requests $(api kinds)"; show dd2
+else echo "ok   deploy: a read answered with JSON nested 100000 deep fails cleanly"; fi
+# An address with a look-alike host or a port out of range is refused
+# before any connection.
+for origin in "https://api.rende$(printf '\357\275\222').com" "https://api.render.com:0" "https://api.render.com:65536"; do
+  rc=0; env -i /usr/bin/python3 -I -B -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+import render_api
+try:
+    render_api.Origin(sys.argv[2])
+except render_api.Failed as exc:
+    print(exc)
+    sys.exit(1)' "$lib" "$origin" > "$work/a0.log" 2>&1 || rc=$?
+  if [[ "$rc" != 1 ]] || ! grep -q "an address is not https://<host>" "$work/a0.log"; then
+    bad "render_api.py takes the address $origin: exit $rc"; show a0
+  fi
+done
+echo "ok   render_api.py: an address with a host that is not ASCII or a port outside 1-65535 is refused"
 # A 202 is Render's "queued" answer, with no body: the deploy was taken.
 conf '"queued": true'
 deploy dq

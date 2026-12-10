@@ -502,6 +502,16 @@ deploy d16; failed d16 "a deployment answered 502 is not started again" "read up
 conf "$inst" '"faults": {"deploy": ["error"]}'
 deploy d16b; failed d16b "a deployment answered a GraphQL error is not reported as one never started" "read update read deploy" "Railway may have started one"
 if grep -q "No deployment was started" "$work/d16b.log"; then bad "a deployment answered a GraphQL error is reported as never started"; fi
+# JSON nested too deep to parse is not JSON: not a traceback. On the
+# deployment Railway may have started one; on a status read the step fails.
+conf "$inst" '"faults": {"deploy": ["deep"]}'
+deploy d16c; failed d16c "a deployment answered with JSON nested 100000 deep is unsure" "read update read deploy" "Railway may have started one"
+if grep -q -E 'Traceback|stopped on' "$work/d16c.log"; then bad "a deployment answered with JSON nested 100000 deep is a traceback"; show d16c; fi
+conf "$inst" '"faults": {"status": ["deep", "deep", "deep", "deep", "deep", "deep"]}'
+deploy d16d
+if [[ "$rc" != 1 || "$(out d16d deployed)" == true ]] || grep -q -E 'Traceback|stopped on' "$work/d16d.log" || ! grep -q '::error::' "$work/d16d.log"; then
+  bad "a status read answered with JSON nested 100000 deep: exit $rc, requests: $(ops)"; show d16d
+else echo "ok   deploy: a status read answered with JSON nested 100000 deep fails cleanly"; fi
 conf "$inst" '"faults": {"deploy": [429, "ok"]}'
 deploy d17
 if [[ "$rc" != 0 || "$(ops)" != "read update read deploy deploy status" ]]; then bad "a deployment answered 429: exit $rc, $(ops)"; show d17
@@ -519,6 +529,24 @@ deploy d21 RAILWAY_TOKEN=
 refused d21 "deploy with no token" "there is no Railway token"
 deploy d22 RAILWAY_TOKEN="rw token"
 refused d22 "deploy with a token that holds a space" "the token holds white space"
+# An address with a look-alike host or a port out of range is refused
+# before any connection.
+for origin in "https://backboard.railwa$(printf '\357\275\231').com" "https://backboard.railway.com:0" "https://backboard.railway.com:65536"; do
+  rc=0; env -i /usr/bin/python3 -I -B -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+import railway_api
+railway_api.API_ORIGIN = sys.argv[2]
+try:
+    railway_api.Api("project")
+except railway_api.Failed as exc:
+    print(exc)
+    sys.exit(1)' "$lib" "$origin" > "$work/a0.log" 2>&1 || rc=$?
+  if [[ "$rc" != 1 ]] || ! grep -q "the address is not https://<host>" "$work/a0.log"; then
+    bad "railway_api.py takes the address $origin: exit $rc"; show a0
+  fi
+done
+echo "ok   railway_api.py: an address with a host that is not ASCII or a port outside 1-65535 is refused"
 # The rollout outlasts wait: POLL_FIRST longer than wait stops at once.
 conf "$inst" '"statuses": ["BUILDING"]'
 : > "$work/stub.api"
