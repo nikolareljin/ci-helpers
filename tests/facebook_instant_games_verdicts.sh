@@ -336,6 +336,16 @@ upload u29 1013 "EAA$sec"; refused u29 "an upload 401 that echoes the token" "HT
 push q13 1013 "$bid"; refused q13 "a bundle list 401 that echoes the app secret" "HTTP 401"
 grep -q -F '***' "$work/u29.log" && grep -q -F '***' "$work/q13.log" \
   && echo "ok   a credential Meta echoes is blanked" || { bad "an echoed credential was not blanked"; show u29; show q13; }
+# Echoed URL-encoded: a credential with `+`, `/` and `|` is blanked in
+# every form, not only the raw one.
+enc="S3cr+t/$sec"
+rc=0; run u32 upload "${one[@]}" APP_ID=1018 FB_UPLOAD_TOKEN="EAA$enc"; refused u32 "an upload 401 that echoes the token URL-encoded" "HTTP 401"
+run q15 push "${urls[@]}" APP_ID=1018 BUNDLE_INSTANCE_ID=1 FB_APP_SECRET="$enc"; refused q15 "a list 401 that echoes the app secret URL-encoded" "HTTP 401"
+if grep -q -F -e 'S3cr%2B' -e 'S3cr+t' -e "$sec" "$work/u32.log" "$work/q15.log"; then
+  bad "an URL-encoded credential was not blanked"; show u32; show q15
+else
+  echo "ok   a credential echoed URL-encoded is blanked"
+fi
 
 # The client drops the credential from its environment once read.
 rc=0; env -i PATH=/usr/bin:/bin FB_UPLOAD_TOKEN="EAA$sec" FB_APP_SECRET="x" python3 -I -c '

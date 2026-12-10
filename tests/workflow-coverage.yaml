@@ -481,6 +481,19 @@ notes:
     with its REST client against a stand-in Google OAuth, Chrome Web Store,
     AMO and Edge Add-ons on 127.0.0.1: a publish to each, a 429, async
     upload and signing, and writes with no clear answer.
+  distribute-amazon-appstore.yml: >-
+    Driven as a dry run on `tests/fixtures/distribute-amazon-appstore`: the
+    gate (a dry run with neither secret), a build command that writes the
+    fixture APK and a test command, the APK recorded with its sha256,
+    package, versionCode and versionName, handed to the `publish` job and
+    checked against that sha256, with the outputs asserted (package,
+    versionCode, versionName, a sha256, nothing submitted). The step that
+    reads the secrets is skipped there. `tests/amazon_appstore_verdicts.sh`
+    runs the gate step as written for each mix of secrets, and
+    `scripts/amazon_appstore.sh` with its REST client against a stand-in
+    token service and App Submission API on 127.0.0.1: a commit, an open
+    edit left by nocommit, the refusals (versionCode, 412, two APKs, 403),
+    a 429, and writes with no clear answer. No real Amazon host is asked.
   distribute-facebook-instant-games.yml: >-
     Driven as a dry run on `tests/fixtures/distribute-facebook-instant-games`:
     the gate (a dry run needs no secret), a build and a test command, the zip

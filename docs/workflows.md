@@ -3317,6 +3317,83 @@ jobs:
       edge_api_key: ${{ secrets.EDGE_API_KEY }}
 ```
 
+## distribute-amazon-appstore.yml
+
+Workflow: `.github/workflows/distribute-amazon-appstore.yml`
+
+Purpose: Submit a new APK of an Android app that is already in the Amazon
+Appstore (Fire tablets, Fire TV). The `pack` job (`contents: read`, no
+secret) checks out the caller, runs `build_command` and `test_command`, and
+records the APK at `apk_path`: its sha256, and the package, versionCode and
+versionName read from its binary `AndroidManifest.xml` with the Python
+standard library. The `publish` job (`contents: read`) checks out nothing of
+the caller's and runs none of its code: it checks the APK against that
+sha256, and then one step, the only one that reads the secrets, submits it
+with `scripts/amazon_appstore.py` over the App Submission API. Which
+platforms can be published to this way, and why, is in
+[Distributing to app platforms](distribute.md).
+
+The client takes a token from `https://api.amazon.com/auth/o2/token`
+(client credentials, scope `appstore::apps:readwrite`), then, under
+`https://developer.amazon.com/api/appstore/v1/applications/<app_id>`:
+
+1. refuses an edit that is already open (it may hold someone's changes);
+2. creates an edit; HTTP 412 is an app in review, refused;
+3. lists the edit's APKs: an app with more than one is refused, and a
+   versionCode not above the listed one (the live one: a new edit is a copy
+   of the live version) is refused;
+4. replaces the APK, with `If-Match` set to the APK's ETag;
+5. with `commit` (the default), commits the edit, with `If-Match` set to the
+   edit's ETag. HTTP 403 is a validation failure, refused.
+
+An edit the run created is deleted again when the run refuses after creating
+it. Only those two hosts are contacted, over https with TLS verified; no
+redirect is followed, and an answer over 4 MiB and an APK over 300 MiB are
+refused. Only a 429 is tried again. A write that gets no answer, a 5xx, a
+redirect or an answer that is not JSON is not sent again, the edit is left as
+it is, and the job says the Appstore may have taken it.
+
+The commit submits the version to Amazon's review; publication takes hours
+and is outside the API. Content rating, availability, pricing and DRM stay
+in the Developer Console. The first version of an app, an Android App Bundle
+and an app with several APKs are not handled.
+
+Whether the run submits is decided by the `gate` job (no permissions, no
+checkout), which reads each secret only as `secrets.<name> != ''`, since a
+job-level `if:` cannot read `secrets`. Neither secret is a notice, and fails
+without `dry_run`; only one of the two fails.
+
+Inputs:
+- `app_id` (string, required) -- the Appstore app id (`amzn1.devportal.mobileapp.<hex>`) or the package name
+- `working_directory` (string, default `"."`) -- where the commands run, for a monorepo
+- `build_command` (string, default `./gradlew --no-daemon assembleRelease`) -- the hosted Ubuntu runner has a JDK and the Android SDK; nothing is installed for it
+- `test_command` (string, default `""`) -- run after `build_command`; empty for none
+- `apk_path` (string, default `app/build/outputs/apk/release/app-release.apk`) -- the signed APK, relative to `working_directory`
+- `commit` (boolean, default `true`) -- `false` replaces the APK and leaves the edit open in the Developer Console
+- `dry_run` (boolean, default `false`) -- build and check the APK; the step with the secrets is skipped and Amazon is not contacted
+- `create_release` (boolean, default `false`) -- after a commit, run `create-github-release.yml` for the tag `<versionName>` (X.Y.Z), which must exist
+- `environment` (string, default `""`) -- GitHub Environment for the publish job, not used by a dry run
+- `runner`, `publish_runner` (string, default `ubuntu-latest`)
+- `fetch_depth` (number, default `1`), `submodules` (string, default `"false"`)
+- `concurrency_key` (string, default `""`, which keys on `app_id`)
+- `timeout_minutes` (number, default `30`)
+
+Secrets (both or neither):
+- `amazon_client_id` -- the client ID of a security profile with API access
+  (Developer Console, My Settings > API Access).
+- `amazon_client_secret` -- its client secret.
+
+Outputs: `package`, `version_code`, `version_name`, `apk_sha256`, `edit_id`
+and `published` (`true` after a commit, else `false`).
+
+The calling job must grant `contents: write`, with `create_release` or
+without: the `release` job declares it, and GitHub refuses a caller that
+grants less at startup. Only that job holds it. The secrets reach the publish
+step as environment, and the client as environment only, with nothing else
+of the step's; they are never an argument, a file or a log line.
+
+Declare both triggers in the caller, so a version can be submitted by hand
+when GitHub drops a push event:
 ## distribute-facebook-instant-games.yml
 
 Workflow: `.github/workflows/distribute-facebook-instant-games.yml`
@@ -3400,6 +3477,17 @@ on:
   workflow_dispatch:
 
 jobs:
+  amazon-appstore:
+    permissions:
+      contents: write
+    uses: nikolareljin/ci-helpers/.github/workflows/distribute-amazon-appstore.yml@production
+    with:
+      app_id: amzn1.devportal.mobileapp.0123456789abcdef0123456789abcdef
+      build_command: ./gradlew --no-daemon assembleRelease
+      create_release: true
+    secrets:
+      amazon_client_id: ${{ secrets.AMAZON_CLIENT_ID }}
+      amazon_client_secret: ${{ secrets.AMAZON_CLIENT_SECRET }}
   instant-game:
     permissions:
       contents: write

@@ -28,6 +28,7 @@ Modes, by app id:
   1013 a 401 that echoes the credential            1014 the list names the same cursor forever
   1015 the list answers 429 once, then lists it    1016 the list answers {"data": "x"}
   1017 the list answers 500 with JSON nested 100000 deep
+  1018 a 401 that echoes the credential URL-encoded (quote and quote_plus)
 Each request is one line in the log: method, path, and whether its
 credential was right. The port is written to the port file.
 """
@@ -78,6 +79,9 @@ class Handler(BaseHTTPRequestHandler):
             body = self.body()
             if m.group(1) == "1011":
                 time.sleep(2)
+            if m.group(1) == "1018":
+                t = auth[6:]
+                return self.reply(401, {"error": {"message": f"bad {urllib.parse.quote(t, safe='')} {urllib.parse.quote_plus(t)}"}})
             if m.group(1) == "1013":
                 return self.reply(401, {"error": {"message": f"bad token {auth[6:]}"}})
             if not ok:
@@ -149,6 +153,9 @@ class Handler(BaseHTTPRequestHandler):
         app = m.group(1)
         ok = self.assets_ok(app)
         self.note(ok)
+        if app == "1018":
+            a = self.headers.get("Authorization", "")[7:]
+            return self.reply(401, {"error": {"message": f"bad {urllib.parse.quote(a, safe='')} {urllib.parse.quote_plus(a)}"}})
         if app == "1013":
             return self.reply(401, {"error": {"message": f"bad {self.headers.get('Authorization')}"}})
         if not ok:

@@ -54,7 +54,8 @@ followed. An answer over 4 MiB is refused. Polls wait POLL_SECONDS (default
 
 The credentials are read from the environment and removed from it at once;
 they are never printed, and a Meta message is cut to printable ASCII with
-each credential blanked. Only a 429 is tried again, after its Retry-After.
+each credential blanked, raw and URL-encoded. Only a 429 is tried again,
+after its Retry-After.
 The upload and the push are each sent once: no answer, a 5xx, a redirect or
 an answer that names no result prints `unsure=upload` or `unsure=push`, as
 does an unexpected error after either is sent. Exit 0 done, 1 refused or
@@ -116,11 +117,15 @@ class Unsure(Exception):
 
 
 def clean(text) -> str:
-    """Printable ASCII, every credential blanked, at most 300 characters."""
+    """Printable ASCII, every credential blanked (raw, quote and quote_plus
+    forms, longest first: an echoed request body is URL-encoded), at most
+    300 characters."""
     s = "".join(c if 32 <= ord(c) < 127 else "?" for c in str(text))
-    for secret in SECRETS:
-        if secret:
-            s = s.replace(secret, "***")
+    forms = {f for secret in SECRETS if secret for f in
+             (secret, urllib.parse.quote(secret, safe=""), urllib.parse.quote(secret),
+              urllib.parse.quote_plus(secret))}
+    for form in sorted(forms, key=len, reverse=True):
+        s = s.replace(form, "***")
     return s[:300]
 
 

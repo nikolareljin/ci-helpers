@@ -6,6 +6,9 @@ own gate: a review, a draft, or a manual "push to production". This page
 records, per platform, whether such a workflow can run headless in CI, and
 lists the manual steps where it cannot.
 
+Workflows: [`distribute-amazon-appstore.yml`](workflows.md#distribute-amazon-appstoreyml).
+The verdicts below are the input for building the others
+(https://github.com/nikolareljin/ci-helpers/issues/130).
 The verdicts below are the input for building the `distribute-*` workflows
 (https://github.com/nikolareljin/ci-helpers/issues/130). Built so far:
 [`distribute-facebook-instant-games.yml`](workflows.md#distribute-facebook-instant-gamesyml).
@@ -23,13 +26,14 @@ again before relying on a verdict.
 
 ## Amazon Appstore
 
-Verdict: buildable as a workflow.
+Verdict: buildable as a workflow; built as
+[`distribute-amazon-appstore.yml`](workflows.md#distribute-amazon-appstoreyml).
 
 - API: the App Submission API, a REST API for apps that already exist in the
   Appstore. The first version of an app is submitted in the Developer Console.
   Calls go to `https://developer.amazon.com/api/appstore/v1/...`. That base
-  comes from Amazon's Python example; the prose pages do not state a host, and
-  the OpenAPI reference renders only in a browser.
+  comes from Amazon's Python example and the OpenAPI reference
+  (`host` and `basePath`); the prose pages do not state a host.
 - Auth: OAuth 2.0 client credentials. `POST https://api.amazon.com/auth/o2/token`
   with `grant_type=client_credentials`, the client ID and secret of a security
   profile, and scope `appstore::apps:readwrite`. Tokens last 3600 s.
@@ -37,7 +41,9 @@ Verdict: buildable as a workflow.
   Console (My Settings > API Access); the token call needs no login.
 - Vendor binary: none.
 - Flow: create an edit, replace the APK, commit the edit. Only one open edit
-  per app; an app in review returns HTTP 412.
+  per app; an app in review returns HTTP 412. Replace and commit take
+  `If-Match` with the ETag of the APK and of the edit; each APK in an edit
+  carries its `versionCode`.
 - Limits: APK only (no Android App Bundle), no web apps, no LAT versions.
   Content rating, availability, pricing and DRM stay in the Developer Console.
 - Ends at: the commit submits the version to the Appstore. Publication takes
@@ -49,6 +55,7 @@ Sources:
 - https://developer.amazon.com/docs/app-submission-api/auth.html
 - https://developer.amazon.com/docs/app-submission-api/flows.html
 - https://developer.amazon.com/docs/app-submission-api/python-example.html
+- https://amzndevresources.com/appsubapi/swagger-en/oas-en.yml (the OpenAPI reference)
 
 ## Facebook Instant Games
 

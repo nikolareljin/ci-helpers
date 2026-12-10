@@ -3629,6 +3629,56 @@ jobs:
         shell: bash
         run: bash tests/browser_extension_publish_verdicts.sh
 
+  # distribute-amazon-appstore end to end as far as a run without a secret
+  # goes: the gate (a dry run with neither secret checks the APK only), a
+  # build that writes the fixture APK and a test command, the APK recorded
+  # (sha256, package, versionCode, versionName from its binary manifest),
+  # handed to the publish job and checked against that sha256. dry_run
+  # skips the step that reads the secrets; none is passed, and no Amazon
+  # host is asked. distribute-amazon-appstore-real-verdicts covers the
+  # submission against a stand-in.
+  distribute-amazon-appstore-dry-run-submits-nothing:
+    permissions:
+      contents: write
+    uses: ./.github/workflows/distribute-amazon-appstore.yml
+    with:
+      working_directory: tests/fixtures/distribute-amazon-appstore
+      build_command: mkdir -p build && python3 make_apk.py build/app-release.apk com.example.cihelpers.fixture 3 0.0.3
+      test_command: test -s build/app-release.apk
+      apk_path: build/app-release.apk
+      app_id: com.example.cihelpers.fixture
+      dry_run: true
+
+  # What the leg above reported. A run that recorded nothing would be green
+  # too.
+  distribute-amazon-appstore-reports-the-dry-run:
+    needs: distribute-amazon-appstore-dry-run-submits-nothing
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: The fixture's package and versionCode, a sha256, nothing submitted
+        shell: bash
+        env:
+          PACKAGE: ${{ needs.distribute-amazon-appstore-dry-run-submits-nothing.outputs.package }}
+          VERSION_CODE: ${{ needs.distribute-amazon-appstore-dry-run-submits-nothing.outputs.version_code }}
+          VERSION_NAME: ${{ needs.distribute-amazon-appstore-dry-run-submits-nothing.outputs.version_name }}
+          SHA256: ${{ needs.distribute-amazon-appstore-dry-run-submits-nothing.outputs.apk_sha256 }}
+          PUBLISHED: ${{ needs.distribute-amazon-appstore-dry-run-submits-nothing.outputs.published }}
+          EDIT_ID: ${{ needs.distribute-amazon-appstore-dry-run-submits-nothing.outputs.edit_id }}
+        run: |
+          set -euo pipefail
+          if [[ "$PACKAGE" != "com.example.cihelpers.fixture" || "$VERSION_CODE" != "3" || "$VERSION_NAME" != "0.0.3" \
+                || ! "$SHA256" =~ ^[0-9a-f]{64}$ || "$PUBLISHED" != "false" || -n "$EDIT_ID" ]]; then
+            echo "::error::outputs: package '${PACKAGE}', versionCode '${VERSION_CODE}', versionName '${VERSION_NAME}', sha256 '${SHA256}', published '${PUBLISHED}', edit '${EDIT_ID}'"
+            exit 1
+          fi
+          echo "the fixture APK was recorded as ${PACKAGE} ${VERSION_CODE} and checked; nothing was submitted"
+
+  # The failing direction, the gate's decisions and the step with the
+  # secrets, which `uses:` cannot express: the gate step as written and
+  # scripts/amazon_appstore.sh and its REST client against a stand-in
+  # Amazon token service and App Submission API on 127.0.0.1.
+  distribute-amazon-appstore-real-verdicts:
   # distribute-facebook-instant-games end to end as far as a run without a
   # secret goes: the gate, the fixture built, tested and zipped, the zip
   # handed to the publish job, the sha256 check and the settings. dry_run
@@ -3678,6 +3728,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
         with:
           persist-credentials: false
+      - name: The gate, the APK, the refusals and a submission
+        shell: bash
+        run: bash tests/amazon_appstore_verdicts.sh
       - name: The gate, the zip, the refusals, an upload and a push
         shell: bash
         run: bash tests/facebook_instant_games_verdicts.sh
@@ -3716,6 +3769,9 @@ jobs:
       - browser-extension-publish-dry-run-publishes-nothing
       - browser-extension-publish-reports-the-dry-run
       - browser-extension-publish-real-verdicts
+      - distribute-amazon-appstore-dry-run-submits-nothing
+      - distribute-amazon-appstore-reports-the-dry-run
+      - distribute-amazon-appstore-real-verdicts
       - distribute-facebook-instant-games-dry-run-uploads-nothing
       - distribute-facebook-instant-games-reports-the-dry-run
       - distribute-facebook-instant-games-real-verdicts
