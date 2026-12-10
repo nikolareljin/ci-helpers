@@ -239,6 +239,8 @@ with tarfile.open(path, "w:gz") as tf:
         pkg["private"] = True
     if kind == "badversion":
         pkg["version"] = "1.0"
+    if kind == "buildmeta":
+        pkg["version"] = "1.0.0+build.1"
     add("package/package.json", json.dumps(pkg).encode())
     if kind == "escape":
         add("package/../evil.js", b"x")
@@ -246,11 +248,12 @@ with tarfile.open(path, "w:gz") as tf:
         ti = tarfile.TarInfo("package/link"); ti.type = tarfile.SYMTYPE; ti.linkname = "/etc/passwd"; tf.addfile(ti)
 PY
 }
-for kind in private escape link badversion; do mk "$work/bad-$kind" "$kind"; done
+for kind in private escape link badversion buildmeta; do mk "$work/bad-$kind" "$kind"; done
 run s4 stage OUT_DIR="$work/bad-private"; refused s4 "a private package" "private: true"
 run s5 stage OUT_DIR="$work/bad-escape"; refused s5 "a member outside package/" "outside package/"
 run s6 stage OUT_DIR="$work/bad-link"; refused s6 "a link in the tarball" "not a file or a directory"
 run s7 stage OUT_DIR="$work/bad-badversion"; refused s7 "a version that is not semver" "is not a semantic version"
+run s8 stage OUT_DIR="$work/bad-buildmeta"; refused s8 "a version with build metadata" "build metadata"
 
 # ---------------------------------------------------------------------- plan
 good=(TARBALL="$tarball" EXPECT_SHA256="$sum" EXPECT_NAME=@ci-helpers-fixture/npm-publish-fixture EXPECT_VERSION=0.0.1

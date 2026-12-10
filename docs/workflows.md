@@ -3035,7 +3035,7 @@ Inputs:
 - `working_directory` (string, default `"."`) -- the package directory, for a monorepo
 - `node_version` (string, default `"24"`) -- Node for both jobs; 24 bundles npm 11
 - `build_command` (string, default `""`) -- run before `npm pack`, e.g. `npm ci && npm run build`
-- `registry_url` (string, default `"https://registry.npmjs.org/"`) -- https only
+- `registry_url` (string, default `"https://registry.npmjs.org/"`) -- https only (http on 127.0.0.1 or localhost)
 - `dist_tag` (string, default `latest`) -- a prerelease version (`1.2.0-rc.1`) needs another tag, such as `next`
 - `access` (string, default `""`) -- `public`, `restricted`, or npm's default
 - `provenance` (boolean, default `true`) -- attach a provenance statement; registry.npmjs.org only
@@ -3060,10 +3060,11 @@ an argument or a file: npm reads it from its environment through a private
 npmrc holding the text `${NPM_TOKEN}`.
 
 Refused before anything is sent: a tarball whose sha256, name or version is
-not the `pack` job's, a package marked `private`, a version the registry
-already has, a prerelease under `latest`, a `dist_tag` that reads as a
-version, plain http to anything but 127.0.0.1, and `provenance` on another
-registry. A registry that lists nothing without a credential (a private
+not the `pack` job's, a package marked `private`, a version with build
+metadata (`1.0.0+b`, which the registry stores as `1.0.0`), a version the
+registry already has, a prerelease under `latest`, a `dist_tag` that reads as
+a version, plain http to anything but 127.0.0.1 or localhost, and
+`provenance` on another registry. A registry that lists nothing without a credential (a private
 registry, a restricted package) is asked again by the publish step, with the
 token. After the publish, the registry's integrity for the version must match
 the tarball.

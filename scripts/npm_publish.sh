@@ -7,8 +7,9 @@
 #   stage    Read the one *.tgz in OUT_DIR: its package/package.json gives
 #            the name and the version. Refused: no tarball or more than one,
 #            a member outside package/, a link, a package marked private,
-#            and a name or version npm would not publish. Writes name,
-#            version, tarball and sha256 to GITHUB_OUTPUT.
+#            a version with build metadata (+...), and a name or version
+#            npm would not publish. Writes name, version, tarball and
+#            sha256 to GITHUB_OUTPUT.
 #   plan     Check TARBALL against EXPECT_SHA256, EXPECT_NAME and
 #            EXPECT_VERSION, then the settings, then ask the registry
 #            whether the version exists. No secret is read. With DRY_RUN

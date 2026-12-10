@@ -5,8 +5,8 @@
 
 Prints `name<TAB>version`. Exit 1 with the reason on stderr for a tarball
 npm-publish.yml refuses: a member outside package/, a link or other special
-file, no package/package.json, `private: true`, or a name or version npm
-would not publish. The tarball is only read; nothing is extracted.
+file, no package/package.json, `private: true`, a version with build
+metadata, or a name or version npm would not publish. The tarball is only read; nothing is extracted.
 """
 import json, re, sys, tarfile
 path = sys.argv[1]
@@ -39,4 +39,7 @@ if not isinstance(name, str) or len(name) > 214 or not re.fullmatch(r"(@[a-z0-9]
     print(f"package name {name!r} is not one npm publishes", file=sys.stderr); sys.exit(1)
 if not isinstance(version, str) or not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?", version):
     print(f"version {version!r} is not a semantic version", file=sys.stderr); sys.exit(1)
+if "+" in version:
+    # The registry drops it: 1.0.0+b is stored, and later asked for, as 1.0.0.
+    print(f"version {version!r} has build metadata; the registry drops it, so publish {version.split('+')[0]!r}", file=sys.stderr); sys.exit(1)
 print(f"{name}\t{version}")
