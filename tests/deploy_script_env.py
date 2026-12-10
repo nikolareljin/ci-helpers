@@ -8,7 +8,7 @@ Prints the script's own variable names, one per line: every assignment,
 `local`, `declare`, `for`, `read`, `printf -v`, `mapfile`, `getopts`,
 `${name:=}` and `(( name = ))` in it. An upper-case name counts when the
 script keeps it (`NAME=x`, `export NAME=x`, `local NAME`), not when it is
-set for one command only (`NAME=x cmd`). Exit 1,
+set for one command only (`NAME=x cmd`) or listed as an input. Exit 1,
 with a FAIL line on stderr for each, unless the script:
 
 - starts by unsetting every function it inherited. A function the caller
@@ -164,7 +164,7 @@ def check(label: str, text: str, inputs: set[str] | None = None) -> tuple[list[s
     if inputs - upper:
         errs.append(f"{label} lists {sorted(inputs - upper)} as an input in tests/script_env_inputs.txt "
                     "but never assigns it: take it off the list")
-    own |= upper
+    own |= upper - inputs
     if unset - own:
         errs.append(f"{label} unsets {sorted(unset - own)}, which it never assigns")
     return sorted(own), errs
