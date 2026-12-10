@@ -314,6 +314,10 @@ jobs:
         shell: bash
         run: bash tests/gitleaks_pinned_digest_test.sh
 
+      - name: install_gitleaks.sh and extract_zip.sh read a zip without unzip
+        shell: bash
+        run: bash tests/extract_zip_test.sh
+
       - name: foxguard-scan checks a digest held here, not the release's own
         shell: bash
         run: bash tests/foxguard_pinned_digest_test.sh
@@ -339,6 +343,10 @@ jobs:
           set -euo pipefail
           bash tests/pre_push_foxguard_test.sh
           bash tests/foxguard_parse_test.sh
+
+      - name: The pre-push lint matches CI and fails on a missing tool
+        shell: bash
+        run: bash tests/lint_parity_test.sh
 
       - name: The diff actions review only what a branch adds, and fail closed
         shell: bash

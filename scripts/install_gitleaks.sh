@@ -118,8 +118,10 @@ fi
 echo "Verified ${archive} (sha256 ${actual})"
 
 if [ "${ext}" = "zip" ]; then
-  unzip -q "${work}/${archive}" -d "${work}/bin"
+  # Only the binary, and without unzip: windows-11-arm has none.
+  mkdir -p "${work}/bin"
   GL_BIN="${work}/bin/gitleaks.exe"
+  bash "${script_dir}/extract_zip.sh" member "${work}/${archive}" gitleaks.exe "${GL_BIN}"
 else
   mkdir -p "${work}/bin"
   tar -xzf "${work}/${archive}" -C "${work}/bin" gitleaks
