@@ -11,4 +11,13 @@ umask 077
 scratch="$(mktemp -d)" || exit 1
 trap 'rm -rf "$scratch"' EXIT
 cat > "$scratch/refs" || exit 1
-sec_pre_push "$scratch/refs" "${1:-}" "${2:-}"
+sec_pre_push "$scratch/refs" "${1:-}" "${2:-}" || exit $?
+# The lint CI runs, at CI's severity, on each commit pushed (not the working
+# tree). A missing tool fails the push. A deleted ref has nothing to lint.
+while read -r _ sha _; do
+  [[ "$sha" =~ ^0+$ ]] && continue
+  printf '%s\n' "$sha"
+done < "$scratch/refs" | sort -u > "$scratch/shas" || exit 1
+while read -r sha; do
+  "$root/scripts/lint_shell_and_workflows.sh" --rev "$sha" < /dev/null || exit $?
+done < "$scratch/shas"
