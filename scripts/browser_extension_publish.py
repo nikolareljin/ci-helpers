@@ -154,12 +154,22 @@ def refuse(msg: str, code: int = 1) -> None:
     sys.exit(code)
 
 
+def secret_forms(value):
+    """value raw, URL-encoded and form-encoded, in upper and lower hex.
+
+    An error answer may echo the request: a 401 to a form can hold
+    key=S3cr%2Bt, which a raw replace misses.
+    """
+    forms = {value, urllib.parse.quote(value), urllib.parse.quote(value, safe=""),
+             urllib.parse.quote_plus(value, safe="")}
+    return forms | {re.sub(r"%[0-9A-F]{2}", lambda m: m.group().lower(), f) for f in forms}
+
+
 def clean(text) -> str:
     """Printable ASCII, every credential blanked, at most 300 characters."""
     s = "".join(c if 32 <= ord(c) < 127 else "?" for c in str(text))
-    for secret in SECRETS:
-        if secret:
-            s = s.replace(secret, "***")
+    for secret in sorted({f for v in SECRETS if v for f in secret_forms(v)}, key=len, reverse=True):
+        s = s.replace(secret, "***")
     return s[:300]
 
 
@@ -489,7 +499,10 @@ def jwt(key: str, secret: str) -> str:
     claims = b64(json.dumps({"iss": key, "jti": secrets.token_hex(16), "iat": now, "exp": now + 60},
                             separators=(",", ":")).encode())
     sig = hmac.new(secret.encode(), f"{head}.{claims}".encode(), hashlib.sha256).digest()
-    return f"{head}.{claims}.{b64(sig)}"
+    token = f"{head}.{claims}.{b64(sig)}"
+    # A bearer for 60 s: blanked like the key if an answer echoes the header.
+    SECRETS.append(token)
+    return token
 
 
 def amo_version_path(gecko: str, version: str) -> str:

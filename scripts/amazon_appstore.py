@@ -124,12 +124,22 @@ def refuse(msg: str, code: int = 1) -> None:
     sys.exit(code)
 
 
+def secret_forms(value):
+    """value raw, URL-encoded and form-encoded, in upper and lower hex.
+
+    An error answer may echo the request: a 401 to a form can hold
+    key=S3cr%2Bt, which a raw replace misses.
+    """
+    forms = {value, urllib.parse.quote(value), urllib.parse.quote(value, safe=""),
+             urllib.parse.quote_plus(value, safe="")}
+    return forms | {re.sub(r"%[0-9A-F]{2}", lambda m: m.group().lower(), f) for f in forms}
+
+
 def clean(text) -> str:
     """Printable ASCII, every credential blanked, at most 300 characters."""
     s = "".join(c if 32 <= ord(c) < 127 else "?" for c in str(text))
-    for secret in sorted(SECRETS, key=len, reverse=True):
-        if secret:
-            s = s.replace(secret, "***")
+    for secret in sorted({f for v in SECRETS if v for f in secret_forms(v)}, key=len, reverse=True):
+        s = s.replace(secret, "***")
     return s[:300]
 
 
@@ -425,11 +435,7 @@ def take_creds() -> tuple[str, str]:
         v = os.environ.pop(var, "")
         if not v or re.search(r"[\s\x00-\x1f\x7f]", v) or not v.isascii():
             refuse(f"{var} is empty, not ASCII or holds whitespace")
-        # Also as a form or a URL carries it: a 401 that echoes the token
-        # request holds the secret URL-encoded.
-        for form in (v, urllib.parse.quote_plus(v, safe=""), urllib.parse.quote(v, safe="")):
-            if form not in SECRETS:
-                SECRETS.append(form)
+        SECRETS.append(v)
         values.append(v)
     return values[0], values[1]
 

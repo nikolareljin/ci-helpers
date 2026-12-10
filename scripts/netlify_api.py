@@ -94,11 +94,22 @@ def open_file(path):
     return os.fdopen(fd, "rb")
 
 
+def secret_forms(value):
+    """value raw, URL-encoded and form-encoded, in upper and lower hex.
+
+    An error answer may echo the request: a 401 to a form can hold
+    key=S3cr%2Bt, which a raw replace misses.
+    """
+    forms = {value, urllib.parse.quote(value), urllib.parse.quote(value, safe=""),
+             urllib.parse.quote_plus(value, safe="")}
+    return forms | {re.sub(r"%[0-9A-F]{2}", lambda m: m.group().lower(), f) for f in forms}
+
+
 def clean(text):
     """Text of the API for a message: no token, printable ASCII, cut short."""
     text = str(text)
-    if token:
-        text = text.replace(token, "***")
+    for s in sorted({f for v in (token,) if v for f in secret_forms(v)}, key=len, reverse=True):
+        text = text.replace(s, "***")
     return re.sub(r"[^\x20-\x7e]", "?", text)[:300]
 
 
