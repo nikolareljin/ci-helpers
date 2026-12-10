@@ -25,6 +25,7 @@ set -euo pipefail
 # This script's own variables first: one the caller exported under the same
 # name would stay exported and hand its value to every child.
 unset -v a a1 a2 a3 b b1 b2 b3 r v x y
+unset -v LC_ALL ROOT_DIR
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT_HELPERS_DIR="${SCRIPT_HELPERS_DIR:-${ROOT_DIR}/vendor/script-helpers}"

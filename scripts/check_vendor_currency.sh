@@ -53,6 +53,7 @@ set -euo pipefail
 # name would stay exported and hand its value to every child.
 unset -v answer count git_dir latest_tag newer now pinned_ref pinned_sha prod_out prod_sha prod_tag ref_file
 unset -v sha_file sorted_tags stamp target then_ts
+unset -v FORCE MAX_AGE_HOURS OFFER QUIET REPO_URL ROOT_DIR STRICT
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT_HELPERS_DIR="${SCRIPT_HELPERS_DIR:-${ROOT_DIR}/vendor/script-helpers}"

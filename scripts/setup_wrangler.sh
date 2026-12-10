@@ -35,6 +35,7 @@ set -euo pipefail
 # This script's own variables first: one the caller exported under the same
 # name would stay exported and hand its value to every child.
 unset -v digest got got512 here installed integrity js lock major node prefix registry version want_url
+unset -v LC_ALL
 
 export LC_ALL=C
 

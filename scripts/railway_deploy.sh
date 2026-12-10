@@ -54,6 +54,7 @@ export LC_ALL=C
 # starts railway_api.py from an emptied environment.
 unset -v here token api_script api_home py project environment service image kind wait_seconds target
 unset -v cleanup_dir here_v checked args item tmp rc url deployment
+unset -v LC_ALL
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fail() { echo "::error::railway_deploy: $*" >&2; exit 1; }

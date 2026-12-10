@@ -57,6 +57,7 @@ export LC_ALL=C
 # starts render_api.py from an emptied environment.
 unset -v here nl cr api_key api_script api_home py service image commit clear_cache wait_seconds target
 unset -v cleanup_dir here_v checked args item tmp rc url deploy_id status
+unset -v LC_ALL
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fail() { echo "::error::render_deploy: $*" >&2; exit 1; }

@@ -81,6 +81,7 @@ export LC_ALL=C
 unset -v nl cr cleanup_dir excludes payload remote_path port sync_delete post_shell files home_check
 unset -v list item src root out tree found seg rest host user known tmp target rtarget rc q opts rsync_opts
 unset -v missing sudo
+unset -v LC_ALL
 
 fail() { echo "::error::ssh_deploy: $*" >&2; exit 1; }
 output() { if [[ -n "${GITHUB_OUTPUT:-}" ]]; then echo "$1" >> "$GITHUB_OUTPUT"; fi; }

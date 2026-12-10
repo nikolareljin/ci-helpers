@@ -32,6 +32,7 @@ set -euo pipefail
 # name would stay exported and hand its value to every child.
 unset -v alias alias_list apt_packages artifact_dir bin_name install_deps linux_gnu_aliases out_name src_path
 unset -v target target_list targets valid_name
+unset -v CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER LC_ALL
 
 bin_name=""
 artifact_dir="artifacts"

@@ -3,6 +3,9 @@
 # DESCRIPTION: Every file in scripts/*.sh that is started as a program
 #              unsets the functions and the variable names it inherited
 #              (tests/deploy_script_env.py), so a new script cannot miss it.
+#              An upper-case name it keeps is unset too, unless
+#              tests/script_env_inputs.txt lists it as an input the caller
+#              passes in (PATH, a workflow `env:` entry, a secret).
 #              The only files left out are the ones a script sources:
 #              unsetting functions there would remove the caller's own.
 #              Then the opening lines of each script run with a function
@@ -84,6 +87,48 @@ refused "with a name assigned only in a one-line function body" '' 'f2() { zz=1;
 refused "with a name assigned only by getopts" '' 'getopts ab zz'
 refused 'with a name assigned only by ${name:=}' '' ': "${zz:=1}"'
 refused "with a name assigned only in (( ))" '' '(( zz += 1 ))'
+
+# Upper-case names: one the script keeps must be unset or listed as an input
+# in tests/script_env_inputs.txt; an input must not be unset. A name set for
+# one command only, or only exported, needs neither.
+judged() {  # judged <ok|refused> <label> <inputs line> <sed expression> [line to append]
+  printf '%s\n' "$3" > "$work/inputs.txt"
+  { sed -e "$4" "$sample"; [[ $# -lt 5 ]] || printf '%s\n' "$5"; } > "$work/sample.sh"
+  if python3 "$checker" --inputs "$work/inputs.txt" "$work/sample.sh" > /dev/null 2> "$work/judged.err"; then
+    got=ok
+  else
+    got=refused
+  fi
+  if [[ "$got" == "$1" ]]; then
+    echo "ok   the static check: $1 ${sample##*/} $2"
+  else
+    bad "the static check: $got, not $1, ${sample##*/} $2: $(cat "$work/judged.err")"
+  fi
+}
+judged refused "with an upper-case name it keeps and neither unsets nor lists" '' '' 'ZZ_NAME=1'
+judged refused "with an upper-case name it exports and neither unsets nor lists" '' '' 'export ZZ_NAME=1'
+judged refused "with an upper-case local it neither unsets nor lists" '' '' 'f2() { local ZZ_NAME; }'
+judged refused "with an upper-case name kept by a chain of assignments" '' '' 'zz=1 ZZ_NAME=2'
+judged refused "with an upper-case name assigned only by read" '' '' 'read -r ZZ_NAME < /dev/null || :'
+judged refused 'with an upper-case name assigned only by ${NAME:=}' '' '' ': "${ZZ_NAME:=1}"'
+judged refused "with an upper-case name assigned only by for" '' '' 'for ZZ_NAME in a; do :; done'
+judged refused "with an input it unsets" 'sample.sh ZZ_NAME' \
+  's/^unset -v actual /unset -v actual ZZ_NAME /' 'ZZ_NAME="${ZZ_NAME:-1}"'
+judged refused "with an input listed that it never assigns" 'sample.sh ZZ_NAME' ''
+judged refused "with a lower-case name in the inputs list" 'sample.sh zz_name' '' 'zz_name=1'
+judged ok "with an upper-case name it unsets first" '' \
+  's/^unset -v actual /unset -v actual ZZ_NAME /' 'ZZ_NAME=1'
+judged ok "with an upper-case input it lists and keeps" 'sample.sh ZZ_NAME' '' 'ZZ_NAME="${ZZ_NAME:-1}"'
+judged ok "with PATH listed as an input and extended" 'sample.sh PATH' '' 'PATH="/opt/bin:$PATH"'
+judged ok "with an upper-case name set for one command only" '' '' 'ZZ_NAME=1 true'
+judged ok "with an upper-case name only exported" '' '' 'export ZZ_NAME'
+judged ok "with an upper-case name only in a quoted string" '' '' 'echo "kept (ZZ_NAME=1)"'
+
+# Every script the inputs list names is one this gate checks.
+while read -r listed _; do
+  [[ -z "$listed" || "$listed" == '#'* ]] && continue
+  [[ " ${started[*]##*/} " == *" $listed "* ]] || bad "tests/script_env_inputs.txt lists $listed, which is not a started script in scripts/"
+done < "$root/tests/script_env_inputs.txt"
 
 # The opening lines of each script, as written in it, then a probe.
 fn_env=()  # fn_setup fills it

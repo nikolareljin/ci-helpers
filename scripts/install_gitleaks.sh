@@ -38,6 +38,7 @@ set -euo pipefail
 # This script's own variables first: one the caller exported under the same
 # name would stay exported and hand its value to every child.
 unset -v actual arch archive base_url expected ext os pinned pins raw_os script_dir tag ver work
+unset -v GL_BIN
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 pins="$script_dir/../scanner-pins.env"

@@ -45,6 +45,8 @@ set -euo pipefail
 # name would stay exported and hand its value to every child.
 unset -v bsha bsum bversion empty gemfile got lock lock_dir pins remotes script_dir sections sha256 specs
 unset -v summed sums version want_gemfile
+unset -v BUNDLE_APP_CONFIG BUNDLE_DEPLOYMENT BUNDLE_DISABLE_CHECKSUM_VALIDATION BUNDLE_FROZEN BUNDLE_GEMFILE
+unset -v BUNDLE_IGNORE_MESSAGES BUNDLE_PATH GEM_HOME GEM_PATH LC_ALL
 
 export LC_ALL=C
 

@@ -78,6 +78,7 @@ export LC_ALL=C
 # child: `token` to the version check and the agent stop.
 unset -v here nl cr token cleanup_dir fly_home flyctl config payload app image strategy files
 unset -v rest seg src root out tree found list item excludes got want tmp rc args
+unset -v LC_ALL
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fail() { echo "::error::fly_deploy: $*" >&2; exit 1; }

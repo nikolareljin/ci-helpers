@@ -84,6 +84,7 @@ export LC_ALL=C
 unset -v here nl cr oidc_token oidc_url api_script api_home py payload bucket prefix region role delete distribution
 unset -v paths target files bytes cleanup_dir here_v src root out tree found list item pypath checked excludes args
 unset -v tmp rc uploaded deleted invalidation note whole max_deletes
+unset -v LC_ALL
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fail() { echo "::error::aws_deploy: $*" >&2; exit 1; }

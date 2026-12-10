@@ -29,6 +29,7 @@ set -euo pipefail
 # name would stay exported and hand its value to every child.
 unset -v actual_version branch expected_version option print_version release_branch_pattern repo_dir value
 unset -v version_file
+unset -v ROOT_DIR
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT_HELPERS_DIR="${SCRIPT_HELPERS_DIR:-${ROOT_DIR}/vendor/script-helpers}"

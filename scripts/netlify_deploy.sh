@@ -74,6 +74,7 @@ export LC_ALL=C
 # run_api starts netlify_api.py from an emptied environment.
 unset -v here nl cr token api_origin api_script api_home py site_id production target payload files bytes cleanup_dir here_v
 unset -v candidate src root project out tree found list item pypath tomlpy checked excludes tmp rc url deploy_id uploaded
+unset -v LC_ALL
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fail() { echo "::error::netlify_deploy: $*" >&2; exit 1; }

@@ -44,6 +44,7 @@ set -euo pipefail
 # name would stay exported and hand its value to every child.
 unset -v big count d dir dirs first firsts have list n norm out part_bytes parts rc re sha size skip want
 unset -v whole
+unset -v LC_ALL
 
 export LC_ALL=C
 

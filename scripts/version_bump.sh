@@ -26,6 +26,7 @@ set -euo pipefail
 # name would stay exported and hand its value to every child.
 unset -v current_version f file new_tag next_version old_tag production_files repo_root tag_files
 unset -v version_file
+unset -v ROOT_DIR SCRIPT_DIR
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"

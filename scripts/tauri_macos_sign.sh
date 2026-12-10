@@ -50,6 +50,7 @@ set -euo pipefail
 # This script's own variables first: one the caller exported under the same
 # name would stay exported and hand its value to every child.
 unset -v app base dmg ent name notary plist updater version work
+unset -v LC_ALL
 
 export LC_ALL=C
 # spctl is in /usr/sbin, which a lib_path.sh secret PATH leaves out.

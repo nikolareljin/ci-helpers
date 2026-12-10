@@ -30,6 +30,8 @@ set -euo pipefail
 # name would stay exported and hand its value to every child.
 unset -v clone_rc current_ref current_sha excluded gate_args notes_file notes_gate notes_rc notes_src
 unset -v publication_gate
+unset -v COMMIT_HASH DEST_DIR REF REF_LABEL REF_WAS_EXPLICIT REPO_URL ROOT_DIR STAGE_DIR TMP_DIR
+unset -v VENDOR_EXCLUDES
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT_HELPERS_DIR="${SCRIPT_HELPERS_DIR:-${ROOT_DIR}/vendor/script-helpers}"

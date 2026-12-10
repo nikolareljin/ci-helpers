@@ -40,6 +40,7 @@ set -euo pipefail
 # This script's own variables first: one the caller exported under the same
 # name would stay exported and hand its value to every child.
 unset -v checked f failed file line ln lo ref_file sha sha_file tag vendored_sha vendored_tag
+unset -v REPO_DIR
 
 REPO_DIR="."
 while [[ $# -gt 0 ]]; do

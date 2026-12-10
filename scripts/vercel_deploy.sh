@@ -85,6 +85,7 @@ export LC_ALL=C
 # `vercel build`. run_cli starts the CLI from an emptied environment.
 unset -v here nl cr token vc want cli_home project_id org_id production target payload files local_config cleanup_dir here_v
 unset -v tmp got rc args src root out tree found list item py excludes checked url config
+unset -v LC_ALL NO_UPDATE_NOTIFIER VERCEL_ORG_ID VERCEL_PROJECT_ID VERCEL_TELEMETRY_DISABLED
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fail() { echo "::error::vercel_deploy: $*" >&2; exit 1; }

@@ -35,6 +35,7 @@ set -euo pipefail
 unset -v a a_pre allow_prerelease allow_rollback ap b b_pre base_branch base_sha bp current_sha
 unset -v current_version dry_run fetch_tags i observed_branch_sha prerelease_re prod_tag release_re remote
 unset -v remote_src_sha remote_tag_sha repo_dir t tag target_sha update_branch x y
+unset -v ROOT_DIR
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT_HELPERS_DIR="${SCRIPT_HELPERS_DIR:-${ROOT_DIR}/vendor/script-helpers}"

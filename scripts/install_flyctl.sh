@@ -36,6 +36,7 @@ export LC_ALL=C
 # This script's own variables first: one the caller exported under the same
 # name would stay exported and hand its value to every child.
 unset -v version os arch asset_os asset_arch key_os key_arch archive expected tool hash_cmd dest installed url actual flyctl
+unset -v LC_ALL
 
 fail() { echo "::error::install_flyctl: $*" >&2; exit 1; }
 refuse() { echo "::error::install_flyctl: $*" >&2; exit 2; }
