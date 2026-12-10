@@ -6,10 +6,10 @@
 #
 #   stage    Read the one *.tgz in OUT_DIR: its package/package.json gives
 #            the name and the version. Refused: no tarball or more than one,
-#            a member outside package/, a link, a package marked private,
-#            a version with build metadata (+...), and a name or version
-#            npm would not publish. Writes name, version, tarball and
-#            sha256 to GITHUB_OUTPUT.
+#            a member outside package/, a member twice, a link, a package
+#            marked private, a version with build metadata (+...), and a
+#            name or version npm would not publish. Writes name, version,
+#            tarball and sha256 to GITHUB_OUTPUT.
 #   plan     Check TARBALL against EXPECT_SHA256, EXPECT_NAME and
 #            EXPECT_VERSION, then the settings, then ask the registry
 #            whether the version exists. No secret is read. With DRY_RUN
@@ -111,7 +111,7 @@ stage() {
 # The settings and the tarball. Sets name, version, registry, tag, access,
 # provenance, node, npm_cli, npm_version.
 check_settings() {
-  local info a b
+  local info a b rc
   registry="${REGISTRY_URL:-https://registry.npmjs.org/}"
   tag="${DIST_TAG:-latest}"
   access="${ACCESS:-}"
@@ -126,7 +126,6 @@ check_settings() {
 
   # A tag npm could read as a version or a range is refused by npm too.
   [[ "$tag" =~ ^[A-Za-z][A-Za-z0-9._-]{0,63}$ ]] || fail "dist_tag '$tag' must start with a letter and hold only letters, digits, '.', '_' and '-'"
-  [[ ! "$tag" =~ ^[vV][0-9] && ! "$tag" =~ ^[xX]($|\.) ]] || fail "dist_tag '$tag' reads as a version or a range; npm refuses it"
   if [[ "${version%%+*}" == *-* && "$tag" == latest ]]; then
     fail "$version is a prerelease; publish it under another dist_tag (next, beta) so 'latest' does not move to it"
   fi
@@ -160,6 +159,16 @@ check_settings() {
   [[ -n "$npm_cli" ]] || fail "no npm next to $node"
   npm_version="$(npm_run --version)" || fail "npm --version failed"
   [[ "$npm_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] || fail "npm reports version '$npm_version'"
+  # npm refuses a tag that is a semver range (v1, vv1, x) only inside
+  # `npm publish`, so its own semver is asked here, before the secret step.
+  rc=0
+  "$node" -e 'const s = require(require.resolve("semver", {paths: [process.argv[1]]}));
+process.exit(s.validRange(process.argv[2]) === null ? 0 : 3)' "$(dirname "$npm_cli")" "$tag" || rc=$?
+  case "$rc" in
+    0) ;;
+    3) fail "dist_tag '$tag' reads as a version or a range; npm refuses it" ;;
+    *) fail "npm's semver next to $npm_cli cannot be loaded to check dist_tag" ;;
+  esac
 }
 
 # npm from the checked node, in the private directory, with no npmrc but

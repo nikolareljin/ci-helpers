@@ -9,10 +9,11 @@
 #              job, `--ignore-scripts` on the publish.
 #              stage: the name, version and sha256 of what `npm pack` made;
 #              no tarball, two, a private package, a member outside
-#              package/ and a link are refused.
+#              package/, a member twice and a link are refused.
 #              plan: a tarball whose sha256, name or version is not the pack
-#              job's, a bad dist_tag, a prerelease under latest, a bad
-#              access, a plain-http registry that is not loopback and
+#              job's, a bad dist_tag (npm's semver decides), a prerelease
+#              under latest, a bad access, a plain-http registry that is
+#              not loopback and
 #              provenance off npmjs are refused before the registry is
 #              asked; a version the registry has is refused.
 #              publish with a stand-in npm: the arguments, the token only in
@@ -244,16 +245,20 @@ with tarfile.open(path, "w:gz") as tf:
     add("package/package.json", json.dumps(pkg).encode())
     if kind == "escape":
         add("package/../evil.js", b"x")
+    if kind == "twice":
+        pkg["version"] = "9.9.9"
+        add("package/package.json", json.dumps(pkg).encode())
     if kind == "link":
         ti = tarfile.TarInfo("package/link"); ti.type = tarfile.SYMTYPE; ti.linkname = "/etc/passwd"; tf.addfile(ti)
 PY
 }
-for kind in private escape link badversion buildmeta; do mk "$work/bad-$kind" "$kind"; done
+for kind in private escape link badversion buildmeta twice; do mk "$work/bad-$kind" "$kind"; done
 run s4 stage OUT_DIR="$work/bad-private"; refused s4 "a private package" "private: true"
 run s5 stage OUT_DIR="$work/bad-escape"; refused s5 "a member outside package/" "outside package/"
 run s6 stage OUT_DIR="$work/bad-link"; refused s6 "a link in the tarball" "not a file or a directory"
 run s7 stage OUT_DIR="$work/bad-badversion"; refused s7 "a version that is not semver" "is not a semantic version"
 run s8 stage OUT_DIR="$work/bad-buildmeta"; refused s8 "a version with build metadata" "build metadata"
+run s9 stage OUT_DIR="$work/bad-twice"; refused s9 "a tarball with package.json twice" "package/package.json' twice"
 
 # ---------------------------------------------------------------------- plan
 good=(TARBALL="$tarball" EXPECT_SHA256="$sum" EXPECT_NAME=@ci-helpers-fixture/npm-publish-fixture EXPECT_VERSION=0.0.1
@@ -264,6 +269,7 @@ refused p1 "a tarball that is not the pack job's" "its sha256 differs"
 run p2 plan "${good[@]}" EXPECT_VERSION=0.0.2; refused p2 "a version the pack job did not report" "the pack job reported"
 run p3 plan "${good[@]}" DIST_TAG=v1; refused p3 "a dist_tag that reads as a version" "reads as a version"
 run p3b plan "${good[@]}" DIST_TAG=x; refused p3b "a dist_tag that reads as a range" "reads as a version or a range"
+run p3c plan "${good[@]}" DIST_TAG=vv1; refused p3c "a dist_tag npm's semver reads as a range" "reads as a version or a range"
 run p4 plan "${good[@]}" DIST_TAG="next tag"; refused p4 "a dist_tag with a space" "must start with a letter"
 run p5 plan "${good[@]}" ACCESS=everyone; refused p5 "an access npm does not know" "access must be public, restricted or empty"
 run p6 plan "${good[@]}" REGISTRY_URL=http://registry.example.test/; refused p6 "plain http off loopback" "must be https://"
@@ -301,6 +307,10 @@ if [[ "$rc" == 0 ]]; then echo "ok   a prerelease under next passes plan"; else 
 # A node directory whose npm records its arguments and its environment.
 fake="$work/fake"; mkdir -p "$fake/bin" "$fake/lib/node_modules/npm/bin"
 ln -s "$node_bin" "$fake/bin/node"
+# npm's semver, which the script asks about dist_tag, next to the stand-in.
+mkdir -p "$fake/lib/node_modules/npm/node_modules"
+ln -s "$(node -e 'const p = require("path"); console.log(p.dirname(require.resolve("semver/package.json", {paths: [process.argv[1]]})))' "$(dirname "$(readlink -f "$(command -v npm)")")")" \
+  "$fake/lib/node_modules/npm/node_modules/semver"
 cat > "$fake/lib/node_modules/npm/bin/npm-cli.js" <<'EOF'
 const fs = require("fs");
 const a = process.argv.slice(2);

@@ -3060,14 +3060,14 @@ an argument or a file: npm reads it from its environment through a private
 npmrc holding the text `${NPM_TOKEN}`.
 
 Refused before anything is sent: a tarball whose sha256, name or version is
-not the `pack` job's, a package marked `private`, a version with build
-metadata (`1.0.0+b`, which the registry stores as `1.0.0`), a version the
-registry already has, a prerelease under `latest`, a `dist_tag` that reads as
-a version, plain http to anything but 127.0.0.1 or localhost, and
-`provenance` on another registry. A registry that lists nothing without a credential (a private
-registry, a restricted package) is asked again by the publish step, with the
-token. After the publish, the registry's integrity for the version must match
-the tarball.
+not the `pack` job's, a package marked `private`, a member twice, a version
+with build metadata (`1.0.0+b`, which the registry stores as `1.0.0`), a
+version the registry already has, a prerelease under `latest`, a `dist_tag`
+that npm's own semver reads as a version or a range (`v1`, `x`), plain http to
+anything but 127.0.0.1 or localhost, and `provenance` on another registry. A
+registry that lists nothing without a credential (a private registry, a
+restricted package) is asked again by the publish step, with the token. After
+the publish, the registry's integrity for the version must match the tarball.
 
 Tagging and the GitHub Release stay with `auto-tag-release.yml` and
 `create-github-release.yml`. Declare both triggers in the caller, so a version

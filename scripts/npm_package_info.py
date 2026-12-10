@@ -4,10 +4,10 @@
     python3 -I scripts/npm_package_info.py <package.tgz>
 
 Prints `name<TAB>version`. Exit 1 with the reason on stderr for a tarball
-npm-publish.yml refuses: a member outside package/, a link or other special
-file, no package/package.json, `private: true`, a version with build
-metadata, or a name or version npm would not publish. The tarball is only
-read; nothing is extracted.
+npm-publish.yml refuses: a member outside package/, a member twice, a link
+or other special file, no package/package.json, `private: true`, a version
+with build metadata, or a name or version npm would not publish. The tarball
+is only read; nothing is extracted.
 """
 import json, re, sys, tarfile
 path = sys.argv[1]
@@ -17,8 +17,13 @@ try:
 except Exception as e:
     print(f"the tarball cannot be read: {e}", file=sys.stderr); sys.exit(1)
 manifest = None
+seen = set()
 for m in members:
     n = m.name
+    # Two members of one name: which one npm reads is not this script's choice.
+    if n.rstrip("/") in seen:
+        print(f"the tarball holds '{n}' twice", file=sys.stderr); sys.exit(1)
+    seen.add(n.rstrip("/"))
     if not (n == "package" or n.startswith("package/")) or ".." in n.split("/") or "\\" in n:
         print(f"the tarball holds '{n}', outside package/", file=sys.stderr); sys.exit(1)
     if not (m.isfile() or m.isdir()):
