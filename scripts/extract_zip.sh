@@ -64,21 +64,24 @@ for cand in python3 python; do
   fi
 done
 
-is_bsdtar() { "$1" --version 2>/dev/null | grep -q bsdtar; }
+# Whole output, then match: grep -q under pipefail can fail on SIGPIPE.
+is_bsdtar() { [[ "$("$1" --version 2>/dev/null)" == *bsdtar* ]]; }
+# Info-ZIP only: BusyBox unzip has no -Z1.
+has_unzip() { command -v unzip >/dev/null 2>&1 && [[ "$(unzip -v 2>/dev/null)" == *Info-ZIP* ]]; }
 tool="${EXTRACT_ZIP_TOOL:-}"
 bsdtar_bin=""
 for cand in bsdtar tar /c/Windows/System32/tar.exe; do
   if command -v "$cand" >/dev/null 2>&1 && is_bsdtar "$cand"; then bsdtar_bin="$cand"; break; fi
 done
 if [[ -z "$tool" ]]; then
-  if command -v unzip >/dev/null 2>&1; then tool=unzip
+  if has_unzip; then tool=unzip
   elif [[ -n "$py" ]]; then tool=python
   elif [[ -n "$bsdtar_bin" ]]; then tool=bsdtar
   else die "no zip reader on PATH: install unzip, a bsdtar, or Python 3" 2
   fi
 fi
 case "$tool" in
-  unzip)  command -v unzip >/dev/null 2>&1 || die "EXTRACT_ZIP_TOOL=unzip but unzip is not on PATH" 2 ;;
+  unzip)  has_unzip || die "EXTRACT_ZIP_TOOL=unzip but no Info-ZIP unzip is on PATH" 2 ;;
   bsdtar) [[ -n "$bsdtar_bin" ]] || die "EXTRACT_ZIP_TOOL=bsdtar but no bsdtar is on PATH" 2 ;;
   python) [[ -n "$py" ]] || die "EXTRACT_ZIP_TOOL=python but no Python 3 is on PATH" 2 ;;
   *) die "EXTRACT_ZIP_TOOL is '$tool', not unzip, bsdtar or python" 2 ;;

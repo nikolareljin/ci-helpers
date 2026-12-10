@@ -102,7 +102,7 @@ else bad "wrong digest failed for another reason:"; sed 's/^/     | /' "$work/in
 
 # extract_zip.sh with each reader this machine has.
 readers=(python)
-command -v unzip >/dev/null 2>&1 && readers+=(unzip)
+unzip -v 2>/dev/null | grep -q Info-ZIP && readers+=(unzip)
 for t in bsdtar tar; do
   if command -v "$t" >/dev/null 2>&1 && "$t" --version 2>/dev/null | grep -q bsdtar; then readers+=(bsdtar); break; fi
 done
@@ -129,6 +129,10 @@ done
 # The fallback order, and no reader at all.
 mkdir -p "$work/fb"
 if PATH="$work/nounzip" bash "$root/scripts/extract_zip.sh" member "$work/gitleaks.zip" gitleaks.exe "$work/fb/one" 2>/dev/null; then ok "no unzip: falls back"; else bad "no unzip: no fallback"; fi
+# An unzip that is not Info-ZIP (BusyBox has no -Z1) is passed over.
+mkdir -p "$work/bbunzip"; cp -P "$work"/nounzip/* "$work/bbunzip/"
+printf '#!/bin/sh\necho "BusyBox v1.36.1 multi-call binary."\nexit 1\n' > "$work/bbunzip/unzip"; chmod +x "$work/bbunzip/unzip"
+if PATH="$work/bbunzip" bash "$root/scripts/extract_zip.sh" member "$work/gitleaks.zip" gitleaks.exe "$work/fb/bb" 2>/dev/null && grep -q "fake gitleaks" "$work/fb/bb"; then ok "a BusyBox unzip: falls back"; else bad "a BusyBox unzip was used"; fi
 rc=0; PATH="$work/noreader" bash "$root/scripts/extract_zip.sh" list "$work/gitleaks.zip" > /dev/null 2> "$work/none.err" || rc=$?
 if [[ "$rc" == 2 ]] && grep -q "no zip reader" "$work/none.err"; then ok "no reader: exit 2 with a message"; else bad "no reader: rc=$rc $(cat "$work/none.err")"; fi
 
