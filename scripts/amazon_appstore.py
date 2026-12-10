@@ -124,12 +124,35 @@ def refuse(msg: str, code: int = 1) -> None:
     sys.exit(code)
 
 
+def blank(text, values):
+    """text with every value blanked, longest first, in each form a server
+    may echo it: each character other than A-Z, a-z, 0-9 raw, percent-encoded
+    in either hex case, JSON-escaped, or "+" for a space. A 401 to a form can
+    hold key=S3cr%2Bt%2f, which a plain replace misses.
+    """
+    alts = []
+    for value in sorted({v for v in values if v}, key=len, reverse=True):
+        parts = []
+        for c in value:
+            if c.isascii() and c.isalnum():
+                parts.append(c)
+                continue
+            forms = [re.escape(c), "".join(f"%(?i:{b:02x})" for b in c.encode())]
+            if ord(c) < 0x10000:
+                forms.append(f"\\\\u(?i:{ord(c):04x})")
+            if c in '/"\\':
+                forms.append("\\\\" + re.escape(c))
+            if c == " ":
+                forms.append("\\+")
+            parts.append("(?:" + "|".join(forms) + ")")
+        alts.append("".join(parts))
+    return re.sub("|".join(alts), "***", text) if alts else text
+
+
 def clean(text) -> str:
     """Printable ASCII, every credential blanked, at most 300 characters."""
     s = "".join(c if 32 <= ord(c) < 127 else "?" for c in str(text))
-    for secret in sorted(SECRETS, key=len, reverse=True):
-        if secret:
-            s = s.replace(secret, "***")
+    s = blank(s, SECRETS)
     return s[:300]
 
 
@@ -425,11 +448,7 @@ def take_creds() -> tuple[str, str]:
         v = os.environ.pop(var, "")
         if not v or re.search(r"[\s\x00-\x1f\x7f]", v) or not v.isascii():
             refuse(f"{var} is empty, not ASCII or holds whitespace")
-        # Also as a form or a URL carries it: a 401 that echoes the token
-        # request holds the secret URL-encoded.
-        for form in (v, urllib.parse.quote_plus(v, safe=""), urllib.parse.quote(v, safe="")):
-            if form not in SECRETS:
-                SECRETS.append(form)
+        SECRETS.append(v)
         values.append(v)
     return values[0], values[1]
 
