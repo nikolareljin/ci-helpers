@@ -65,12 +65,13 @@ set +f; unset -v fn
 shopt -u inherit_errexit 2>/dev/null || :
 set -euo pipefail
 set +xv
-export LC_ALL=C
 
 # This script's own variables first: one the caller exported under the same
 # name would stay exported, a `local` included, and hand its value to npm.
 unset -v here cleanup_dir found info name version sha registry tag access provenance npm_cli npm_version
 unset -v node home rc log a b want got i auth_key try args
+unset -v LC_ALL
+export LC_ALL=C
 
 fail() { echo "::error::npm_publish: $*" >&2; exit 1; }
 output() { if [[ -n "${GITHUB_OUTPUT:-}" ]]; then echo "$1" >> "$GITHUB_OUTPUT"; fi; }
