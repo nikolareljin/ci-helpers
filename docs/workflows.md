@@ -2943,7 +2943,7 @@ Inputs:
 - `release_tag` (string, default `""`): tag of the GitHub release whose assets are attested, e.g. the `release_tag` output of `go-release.yml` or `rust-release.yml`. `refs/tags/X` is read as `X`.
 - `files` (string, default `"*"`): one relative glob of the files to attest, matched against asset names or paths inside the artifact; letters, digits, `. _ + @ - / * ?`, no `..` segment; `*` also matches `/`. Files named `*.sigstore.json` are skipped, so a bundle attached by an earlier run is not attested.
 - `bundle_artifact_name` (string, default `provenance-bundle`): artifact that receives the Sigstore bundle as `provenance.sigstore.json`. Unique per run.
-- `cosign_image` (string, default `""`): image to sign, `registry/name` without tag or digest. Empty: no cosign job.
+- `cosign_image` (string, default `""`): image to sign, `registry/name` without tag or digest. The registry is a host with a dot or a port, or `localhost`: write `docker.io/owner/app`, not `owner/app`. Empty: no cosign job.
 - `cosign_digest` (string, default `""`): `sha256:<64 hex>`, e.g. `docker-multiarch.yml`'s `image_digest` output.
 - `registry_username` (string, default `""`): registry user for the cosign job.
 - `runner` (string, default `ubuntu-latest`): Linux or macOS, x86_64 or arm64.
@@ -2959,6 +2959,10 @@ Jobs:
 - `check` (no permissions) refuses no source, both sources, half a cosign image, and malformed values.
 - `attest` (`contents: read`, `id-token: write`, `attestations: write`) downloads the files, writes the sha256 of each into the step summary, and runs `actions/attest-build-provenance` on those digests. A symlink, a name outside the safe set, or a glob that matches nothing fails the job. It runs none of the caller's code.
 - `cosign` (`contents: read`, `id-token: write`) installs the cosign release pinned in `toolchain-pins.env` (`scripts/install_cosign.sh`, sha256 checked), logs in with `registry_token` and runs `cosign sign --yes <image>@<digest>`. The token needs write access to the image repository, e.g. a token with `write:packages` for GHCR.
+
+What the provenance says: the files with these digests were attested by this workflow run, at the caller's commit and workflow. It does not prove the run built them. With `artifact_id` from a job of the same run, the run did build them. With `release_tag`, the attest job signs whatever the release holds when it downloads it, including an asset uploaded by hand or by another run; attest a release only from the run that published it, and only before anyone else can upload to it.
+
+cosign is checked against the sha256 pinned in `toolchain-pins.env`, taken from the release's `cosign_checksums.txt`. The install does not verify cosign's own signature on the binary.
 
 The caller's job grants the permissions of the jobs that run. To attach the bundle to the release, add `release-upload.yml` with `bundle_artifact_id`; it holds `contents: write` and this workflow does not.
 
@@ -3006,9 +3010,12 @@ Verify a signed image:
 
 ```bash
 cosign verify ghcr.io/OWNER/APP@sha256:... \
-  --certificate-identity-regexp '^https://github.com/nikolareljin/ci-helpers/.github/workflows/sign-release.yml@' \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+  --certificate-identity-regexp '^https://github\.com/nikolareljin/ci-helpers/\.github/workflows/sign-release\.yml@refs/(heads|tags)/production$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-github-workflow-repository OWNER/REPO
 ```
+
+The certificate identity is the called workflow, which every caller shares, so `--certificate-github-workflow-repository` is what ties the signature to your repository. Pinned to a release tag instead of `production`, use `--certificate-identity https://github.com/nikolareljin/ci-helpers/.github/workflows/sign-release.yml@refs/tags/X.Y.Z`.
 
 ## release-upload.yml
 

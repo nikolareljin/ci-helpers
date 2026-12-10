@@ -14,9 +14,13 @@ name: sign-release
 #           Sigstore bundle is uploaded as a workflow artifact, so
 #           release-upload.yml can attach it to the release. It runs none of
 #           the caller's code.
+#           Provenance says this run attested the files, not that it built
+#           them: with release_tag it covers whatever the release holds,
+#           including an asset another run or a person uploaded.
 #   cosign  (contents: read, id-token: write) with `cosign_image`: installs
 #           the cosign release pinned in toolchain-pins.env
-#           (scripts/install_cosign.sh, sha256 checked), logs in to the
+#           (scripts/install_cosign.sh, sha256 checked; cosign's own
+#           signature on the binary is not verified), logs in to the
 #           registry with `registry_token`, and signs the image by digest,
 #           keyless (Fulcio certificate, Rekor entry).
 #
@@ -52,8 +56,9 @@ on:
       bundle_artifact_name:
         type: string
         default: provenance-bundle
-      # Image to sign with cosign, without tag or digest, e.g.
-      # ghcr.io/owner/app. Empty: no cosign job.
+      # Image to sign with cosign, without tag or digest, with its registry
+      # host, e.g. ghcr.io/owner/app or docker.io/owner/app. Empty: no
+      # cosign job.
       cosign_image:
         type: string
         default: ""
@@ -126,8 +131,11 @@ jobs:
           fi
           if [[ -n "$IMAGE" || -n "$DIGEST" ]]; then
             # registry/path, lower case, no tag and no digest: the digest is
-            # signed, never a tag that can move.
-            if [[ ! "$IMAGE" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?/[a-z0-9]+([._/-][a-z0-9]+)*$ ]]; then
+            # signed, never a tag that can move. The registry is a host with
+            # a dot or a port, or localhost: `owner/app` would log in to a
+            # registry named `owner`.
+            if [[ ! "$IMAGE" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?/[a-z0-9]+([._/-][a-z0-9]+)*$ ]] \
+              || [[ ! "${IMAGE%%/*}" =~ [.:] && "${IMAGE%%/*}" != localhost ]]; then
               err "cosign_image '${IMAGE}' must be registry/name, lower case, without tag or digest."
             fi
             if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then

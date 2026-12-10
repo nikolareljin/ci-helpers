@@ -67,6 +67,9 @@ check_case "a bundle name with a slash" 1 "bundle_artifact_name" ARTIFACT_ID=1 B
 check_case "an image with a tag" 1 "without tag or digest" IMAGE=ghcr.io/owner/app:1.0 DIGEST="$D64" REGISTRY_USERNAME=u
 check_case "an image with a digest" 1 "without tag or digest" IMAGE="ghcr.io/owner/app@$D64" DIGEST="$D64" REGISTRY_USERNAME=u
 check_case "an image with no registry" 1 "without tag or digest" IMAGE=app DIGEST="$D64" REGISTRY_USERNAME=u
+# Docker Hub short form: the login would go to a "registry" named owner.
+check_case "an image with no registry host" 1 "without tag or digest" IMAGE=owner/app DIGEST="$D64" REGISTRY_USERNAME=u
+check_case "a localhost registry" 0 "" IMAGE=localhost:5000/app DIGEST="$D64" REGISTRY_USERNAME=u
 check_case "an upper-case image" 1 "without tag or digest" IMAGE=ghcr.io/Owner/app DIGEST="$D64" REGISTRY_USERNAME=u
 check_case "a short digest" 1 "is not sha256" IMAGE=ghcr.io/owner/app DIGEST=sha256:abc REGISTRY_USERNAME=u
 check_case "a digest without an image" 1 "without tag or digest" ARTIFACT_ID=1 DIGEST="$D64"
