@@ -1,4 +1,4 @@
-![ci-helpers - shared GitHub Actions workflows for CI/CD. 104 reusable workflows, 28 stack presets, 14 actions.](docs/assets/hero.svg)
+![ci-helpers - shared GitHub Actions workflows for CI/CD. 105 reusable workflows, 28 stack presets, 14 actions.](docs/assets/hero.svg)
 
 [![Latest Release](https://img.shields.io/github/v/release/nikolareljin/ci-helpers?style=flat-square&logo=github&color=2ea44f&label=release)](https://github.com/nikolareljin/ci-helpers/releases/latest)
 [![License](https://img.shields.io/github/license/nikolareljin/ci-helpers?style=flat-square)](LICENSE)
@@ -149,6 +149,7 @@ jobs:
 - `.github/workflows/ppa-deb.yml`: reusable Debian source build + Launchpad PPA publish workflow
 - `.github/workflows/deb-build.yml`: reusable Debian package build workflow (artifacts only)
 - `.github/workflows/rpm-build.yml`: reusable RPM build workflow (artifacts, plus release outputs for `release-upload.yml`)
+- `.github/workflows/sign-release.yml`: SLSA build provenance for release files with `actions/attest-build-provenance`, and optional cosign keyless signing of an image
 - `.github/workflows/release-upload.yml`: attaches a workflow artifact's files to a GitHub release without changing its notes
 - `.github/workflows/homebrew-package.yml`: reusable Homebrew tarball/formula build + optional publish workflow
 - `.github/workflows/artifactory-publish.yml`: collect built files without secrets, then upload them to a JFrog Artifactory repository by checksum deploy with a read-back, no JFrog CLI; refuses a file that already exists unless `allow_overwrite` (`dry_run`)

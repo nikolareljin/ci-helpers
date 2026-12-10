@@ -2929,6 +2929,87 @@ jobs:
       files: "*.rpm"
 ```
 
+## sign-release.yml
+
+Workflow: `.github/workflows/sign-release.yml`
+
+Purpose: SLSA build provenance for release files, stored in the repository's attestations store, and optional cosign keyless signing of one container image.
+
+Add it as its own job after the job that built or published the files. It is not an input of `go-release.yml` or `rust-release.yml`: a called workflow holding a job that asks for `id-token` or `attestations` fails to load for a caller that does not grant them, even when that job is skipped. A caller that does not add this job grants nothing new.
+
+Inputs:
+
+- `artifact_id` (string, default `""`): workflow artifact holding the files, e.g. an `upload-artifact` `artifact-id` output. Give this or `release_tag`.
+- `release_tag` (string, default `""`): tag of the GitHub release whose assets are attested, e.g. the `release_tag` output of `go-release.yml` or `rust-release.yml`. `refs/tags/X` is read as `X`.
+- `files` (string, default `"*"`): one relative glob of the files to attest, matched against asset names or paths inside the artifact; letters, digits, `. _ + @ - / * ?`, no `..` segment.
+- `bundle_artifact_name` (string, default `provenance-bundle`): artifact that receives the Sigstore bundle as `provenance.sigstore.json`. Unique per run.
+- `cosign_image` (string, default `""`): image to sign, `registry/name` without tag or digest. Empty: no cosign job.
+- `cosign_digest` (string, default `""`): `sha256:<64 hex>`, e.g. `docker-multiarch.yml`'s `image_digest` output.
+- `registry_username` (string, default `""`): registry user for the cosign job.
+- `runner` (string, default `ubuntu-latest`): Linux or macOS, x86_64 or arm64.
+
+Secrets:
+
+- `registry_token` (optional): token cosign pushes the signature with. Read only when `cosign_image` is set.
+
+Outputs: `subjects` (files attested), `attestation_url`, `bundle_artifact_id` (for `release-upload.yml`).
+
+Jobs:
+
+- `check` (no permissions) refuses no source, both sources, half a cosign image, and malformed values.
+- `attest` (`contents: read`, `id-token: write`, `attestations: write`) downloads the files, writes the sha256 of each into the step summary, and runs `actions/attest-build-provenance` on those digests. A symlink, a name outside the safe set, or a glob that matches nothing fails the job. It runs none of the caller's code.
+- `cosign` (`contents: read`, `id-token: write`) installs the cosign release pinned in `toolchain-pins.env` (`scripts/install_cosign.sh`, sha256 checked), logs in with `registry_token` and runs `cosign sign --yes <image>@<digest>`. For GHCR pass `github.token` from a calling job that grants `packages: write`.
+
+The caller's job grants the permissions of the jobs that run. To attach the bundle to the release, add `release-upload.yml` with `bundle_artifact_id`; it holds `contents: write` and this workflow does not.
+
+Example:
+
+```yaml
+jobs:
+  release:
+    permissions:
+      contents: write
+    uses: nikolareljin/ci-helpers/.github/workflows/go-release.yml@production
+    with:
+      bin_name: myapp
+  sign:
+    needs: release
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    uses: nikolareljin/ci-helpers/.github/workflows/sign-release.yml@production
+    with:
+      release_tag: ${{ needs.release.outputs.release_tag }}
+  attach:
+    needs: [release, sign]
+    permissions:
+      contents: write
+    uses: nikolareljin/ci-helpers/.github/workflows/release-upload.yml@production
+    with:
+      artifact_id: ${{ needs.sign.outputs.bundle_artifact_id }}
+      tag: ${{ needs.release.outputs.release_tag }}
+```
+
+Verify a downloaded file:
+
+```bash
+gh attestation verify myapp-linux-amd64 --repo OWNER/REPO \
+  --signer-workflow nikolareljin/ci-helpers/.github/workflows/sign-release.yml
+# offline, against the attached bundle
+gh attestation verify myapp-linux-amd64 --repo OWNER/REPO \
+  --signer-workflow nikolareljin/ci-helpers/.github/workflows/sign-release.yml \
+  --bundle provenance.sigstore.json
+```
+
+Verify a signed image:
+
+```bash
+cosign verify ghcr.io/OWNER/APP@sha256:... \
+  --certificate-identity-regexp '^https://github.com/nikolareljin/ci-helpers/.github/workflows/sign-release.yml@' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
 ## release-upload.yml
 
 Workflow: `.github/workflows/release-upload.yml`
@@ -4700,6 +4781,8 @@ Inputs (selected):
 - `working_directory` (string, default `.`)
 - `fetch_depth` (number, default `0`)
 
+Outputs: `release_tag` (the tag the release job published to; feed it to `sign-release.yml`).
+
 Example:
 
 ```yaml
@@ -4739,6 +4822,8 @@ Inputs (selected):
 - `binary_base_url` (string, default `""`)
 - `cgo_enabled` (boolean, default `false`) - a cgo binary links against the build machine's libc, so it stays off unless a build needs it.
 - `cgo_packages` (string, default `""`) - apt packages for the headers a cgo build needs. Ignored when `cgo_enabled` is `false`.
+
+Outputs: `release_tag` (the tag the release job published to; feed it to `sign-release.yml`).
 
 Example:
 

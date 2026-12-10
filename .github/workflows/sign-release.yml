@@ -1,0 +1,509 @@
+name: sign-release
+# SLSA build provenance for release files, and optional cosign keyless
+# signing of one container image. Add it to a release workflow as its own
+# job, after the job that built or published the files:
+#
+#   check   (no permissions) refuses inputs that name nothing to sign, both
+#           sources at once, half a cosign image, or a malformed value.
+#   attest  (contents: read, id-token: write, attestations: write) downloads
+#           the files from one workflow artifact (`artifact_id`) or from the
+#           assets of one GitHub release (`release_tag`), computes their
+#           sha256, and has actions/attest-build-provenance sign a provenance
+#           statement for those digests with the job's OIDC token. The
+#           attestation goes to the repository's attestations store; the
+#           Sigstore bundle is uploaded as a workflow artifact, so
+#           release-upload.yml can attach it to the release. It runs none of
+#           the caller's code.
+#   cosign  (contents: read, id-token: write) with `cosign_image`: installs
+#           the cosign release pinned in toolchain-pins.env
+#           (scripts/install_cosign.sh, sha256 checked), logs in to the
+#           registry with `registry_token`, and signs the image by digest,
+#           keyless (Fulcio certificate, Rekor entry).
+#
+# It is a workflow of its own, not an input of go-release.yml or
+# rust-release.yml: a called workflow that holds a job asking for id-token
+# or attestations fails to load for a caller that does not grant them, even
+# when that job would be skipped. A caller that does not add this job needs
+# no new permission.
+#
+# Verify a file with:
+#   gh attestation verify <file> --repo <owner>/<repo> \
+#     --signer-workflow nikolareljin/ci-helpers/.github/workflows/sign-release.yml
+on:
+  workflow_call:
+    inputs:
+      # Id of the workflow artifact holding the files to attest (an
+      # upload-artifact `artifact-id` output). Give this or release_tag.
+      artifact_id:
+        type: string
+        default: ""
+      # Tag of the GitHub release whose assets are attested. Give this or
+      # artifact_id.
+      release_tag:
+        type: string
+        default: ""
+      # One glob of the files to attest: matched against the release asset
+      # names, or against the paths inside the artifact.
+      files:
+        type: string
+        default: "*"
+      # Name of the workflow artifact that receives the Sigstore bundle.
+      # Unique per run: a second call in the same run needs another name.
+      bundle_artifact_name:
+        type: string
+        default: provenance-bundle
+      # Image to sign with cosign, without tag or digest, e.g.
+      # ghcr.io/owner/app. Empty: no cosign job.
+      cosign_image:
+        type: string
+        default: ""
+      # Digest of the image to sign, sha256:<64 hex>, e.g. the image_digest
+      # output of docker-multiarch.yml.
+      cosign_digest:
+        type: string
+        default: ""
+      # User name for the registry login of the cosign job.
+      registry_username:
+        type: string
+        default: ""
+      # Linux or macOS runner, x86_64 or arm64, with curl.
+      runner:
+        type: string
+        default: ubuntu-latest
+    secrets:
+      # Registry token the cosign job pushes the signature with. Only read
+      # when cosign_image is set.
+      registry_token:
+        required: false
+    outputs:
+      subjects:
+        description: Number of files attested
+        value: ${{ jobs.attest.outputs.subjects }}
+      attestation_url:
+        description: URL of the attestation in the repository's attestations store
+        value: ${{ jobs.attest.outputs.attestation_url }}
+      bundle_artifact_id:
+        description: Id of the artifact holding the Sigstore bundle, for release-upload.yml
+        value: ${{ jobs.attest.outputs.bundle_artifact_id }}
+
+jobs:
+  check:
+    permissions: {}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 5
+    steps:
+      - name: Check the inputs
+        shell: bash
+        env:
+          ARTIFACT_ID: ${{ inputs.artifact_id }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          FILES: ${{ inputs.files }}
+          BUNDLE_NAME: ${{ inputs.bundle_artifact_name }}
+          IMAGE: ${{ inputs.cosign_image }}
+          DIGEST: ${{ inputs.cosign_digest }}
+          REGISTRY_USERNAME: ${{ inputs.registry_username }}
+        run: |
+          set -euo pipefail
+          bad=0
+          err() { echo "::error::$*"; bad=1; }
+          if [[ -n "$ARTIFACT_ID" && -n "$RELEASE_TAG" ]]; then
+            err "give artifact_id or release_tag, not both."
+          fi
+          if [[ -z "$ARTIFACT_ID" && -z "$RELEASE_TAG" && -z "$IMAGE" ]]; then
+            err "nothing to sign: give artifact_id, release_tag or cosign_image."
+          fi
+          if [[ -n "$ARTIFACT_ID" && ! "$ARTIFACT_ID" =~ ^[0-9]+$ ]]; then
+            err "artifact_id '${ARTIFACT_ID}' is not a number."
+          fi
+          if [[ -n "$RELEASE_TAG" && ( ! "$RELEASE_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._+/-]*$ || "$RELEASE_TAG" == *..* ) ]]; then
+            err "release_tag '${RELEASE_TAG}' is not a tag name."
+          fi
+          if [[ -z "$FILES" || "$FILES" == /* || ! "$FILES" =~ ^[A-Za-z0-9._+@/*?-]+$ || "/$FILES/" == */../* ]]; then
+            err "files '${FILES}' must be one relative glob of letters, digits, '. _ + @ - / * ?', with no '..' segment."
+          fi
+          if [[ ! "$BUNDLE_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+            err "bundle_artifact_name '${BUNDLE_NAME}' is not a plain artifact name."
+          fi
+          if [[ -n "$IMAGE" || -n "$DIGEST" ]]; then
+            # registry/path, lower case, no tag and no digest: the digest is
+            # signed, never a tag that can move.
+            if [[ ! "$IMAGE" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?/[a-z0-9]+([._/-][a-z0-9]+)*$ ]]; then
+              err "cosign_image '${IMAGE}' must be registry/name, lower case, without tag or digest."
+            fi
+            if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              err "cosign_digest '${DIGEST}' is not sha256:<64 hex>."
+            fi
+            if [[ -z "$REGISTRY_USERNAME" ]]; then
+              err "cosign_image needs registry_username and the registry_token secret."
+            fi
+          fi
+          exit "$bad"
+
+  attest:
+    needs: check
+    if: ${{ inputs.artifact_id != '' || inputs.release_tag != '' }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 15
+    outputs:
+      subjects: ${{ steps.digests.outputs.count }}
+      attestation_url: ${{ steps.attest.outputs.attestation-url }}
+      bundle_artifact_id: ${{ steps.bundle_up.outputs.artifact-id }}
+    steps:
+      - name: Download the artifact
+        if: ${{ inputs.artifact_id != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2 @ 2026-10-16
+        with:
+          artifact-ids: ${{ inputs.artifact_id }}
+          # Into the path itself, not a directory named after the artifact,
+          # so a subject is named as the file is inside the artifact.
+          merge-multiple: true
+          path: ${{ runner.temp }}/sign-release-in
+
+      - name: Download the release assets
+        if: ${{ inputs.release_tag != '' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          FILES: ${{ inputs.files }}
+        run: |
+          set -euo pipefail
+          dir="${RUNNER_TEMP}/sign-release-in"
+          mkdir -p "$dir"
+          # go-release.yml and rust-release.yml take `refs/tags/X` as X too.
+          gh release download "${RELEASE_TAG#refs/tags/}" --repo "$REPO" --pattern "$FILES" --dir "$dir"
+
+      # sha256 of every regular file the glob matches, in the
+      # `<digest>  <name>` form attest-build-provenance reads as
+      # subject-checksums. A symlink or a name outside the safe set is
+      # refused, not skipped.
+      - name: Compute the digests
+        id: digests
+        shell: bash
+        env:
+          FILES: ${{ inputs.files }}
+        run: |
+          set -euo pipefail
+          dir="${RUNNER_TEMP}/sign-release-in"
+          out="${RUNNER_TEMP}/sign-release-subjects.txt"
+          [[ -d "$dir" ]] || { echo "::error::nothing was downloaded."; exit 1; }
+          cd "$dir"
+          : > "$out"
+          count=0
+          while IFS= read -r -d '' path; do
+            name="${path#./}"
+            # [[ == ]] with an unquoted right side is a glob match; `*`
+            # matches `/` here, so `*` takes the files in subdirectories too.
+            # shellcheck disable=SC2053
+            [[ "$name" == $FILES ]] || continue
+            if [[ -L "$path" ]]; then
+              echo "::error::${name} is a symlink; refusing to attest it."
+              exit 1
+            fi
+            if [[ ! -f "$path" ]]; then
+              echo "::error::${name} is not a regular file; refusing to attest it."
+              exit 1
+            fi
+            if [[ ! "$name" =~ ^[A-Za-z0-9._+@/-]+$ ]]; then
+              echo "::error::'${name}' holds a character outside letters, digits and '. _ + @ - /'; refusing to attest it."
+              exit 1
+            fi
+            sum="$(sha256sum < "$path" | cut -d' ' -f1)"
+            printf '%s  %s\n' "$sum" "$name" >> "$out"
+            count=$((count + 1))
+          done < <(find . \( -type f -o -type l \) -print0 | LC_ALL=C sort -z)
+          if [[ "$count" == 0 ]]; then
+            echo "::error::no file matches '${FILES}'; nothing to attest."
+            exit 1
+          fi
+          {
+            echo "### Attested files"
+            echo
+            echo '```'
+            cat "$out"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "count=${count}" >> "$GITHUB_OUTPUT"
+          echo "path=${out}" >> "$GITHUB_OUTPUT"
+
+      - name: Attest build provenance
+        id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2 @ 2026-08-06
+        with:
+          subject-checksums: ${{ steps.digests.outputs.path }}
+
+      - name: Copy the bundle
+        id: bundle
+        shell: bash
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          [[ -f "$BUNDLE" && ! -L "$BUNDLE" ]] || { echo "::error::attest-build-provenance wrote no bundle."; exit 1; }
+          dir="${RUNNER_TEMP}/sign-release-bundle"
+          mkdir -p "$dir"
+          cp -- "$BUNDLE" "$dir/provenance.sigstore.json"
+          echo "dir=${dir}" >> "$GITHUB_OUTPUT"
+
+      - name: Reserve trusted publication action directory
+        id: ci_publication_prepare
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -e .ci-helpers-publication || -L .ci-helpers-publication ]]; then
+            echo "Security checks failed. Run repository checks locally first. https://nikolareljin.github.io/leak-lock/"
+            exit 1
+          fi
+
+      - name: Check out trusted publication action
+        id: ci_publication_checkout
+        if: ${{ always() && steps.ci_publication_prepare.outcome == 'success' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-helpers-publication
+          sparse-checkout: |
+            .github/actions/publication-check
+            vendor/script-helpers
+          persist-credentials: false
+
+      - name: Verify publication action revision
+        id: ci_publication_verify
+        if: ${{ always() && steps.ci_publication_checkout.outcome == 'success' }}
+        shell: bash
+        env:
+          TRUSTED_SHA: ${{ job.workflow_sha }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+        run: |
+          set -euo pipefail
+          git=; for g in /usr/bin/git /mingw64/bin/git.exe /clangarm64/bin/git.exe /cmd/git.exe; do if [[ -x "$g" ]]; then git="$g"; break; fi; done; [[ -n "$git" ]] || { echo "::error::no git at a fixed path"; exit 1; }
+          genv=(/usr/bin/env -i PATH=/usr/bin:/bin); [[ ! -x /usr/bin/cygpath ]] || genv=(/usr/bin/env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_COMMON_DIR -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_EXEC_PATH)
+          [[ "$TRUSTED_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$("${genv[@]}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$git" -c core.fsmonitor= -c core.hooksPath=/dev/null -C .ci-helpers-publication rev-parse HEAD)" == "$TRUSTED_SHA" ]] || exit 1
+          if [[ -L .git || ( -e .git && ! -d .git ) ]]; then
+            echo "::warning::.git is not a plain directory; not adding the publication checkout to its exclude file"
+          elif [[ -d .git ]]; then
+            gd="$(pwd -P)/.git"; exclude=$("${genv[@]}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$git" -c core.fsmonitor= -c core.hooksPath=/dev/null rev-parse --git-path info/exclude) || { echo "::error::git cannot read .git; refusing to edit its exclude file"; exit 1; }
+            [[ "$exclude" == ".git/info/exclude" && ! -L "$gd/info" && ! -L "$gd/info/exclude" ]] || { echo "::error::.git/info/exclude resolves outside .git or through a symlink; refusing to edit it"; exit 1; }
+            exclude="$gd/info/exclude"
+            [[ -d "$gd/info" ]] || /bin/mkdir "$gd/info" || { echo "::error::cannot create .git/info; refusing to edit its exclude file"; exit 1; }
+            [[ ! -e "$exclude" || ( -f "$exclude" && -z "$(/usr/bin/find "$exclude" -prune -links +1)" ) ]] || { echo "::error::.git/info/exclude is not a plain file with one link; refusing to edit it"; exit 1; }
+            printf '\n/.ci-helpers-publication/\n' >> "$exclude"
+          fi
+
+      - name: Check publication files
+        id: ci_publication_check_1
+        if: ${{ (success()) && steps.ci_publication_verify.outcome == 'success' }}
+        uses: ./.ci-helpers-publication/.github/actions/publication-check
+        env:
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+        with:
+          metadata: |
+            name: ${{ inputs.bundle_artifact_name }}
+          mode: artifact
+          paths: ${{ steps.bundle.outputs.dir }}
+
+      - name: Upload the bundle
+        id: bundle_up
+        if: ${{ (success()) && steps.ci_publication_check_1.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 @ 2026-10-07
+        with:
+          name: ${{ inputs.bundle_artifact_name }}
+          path: ${{ steps.ci_publication_check_1.outputs.paths }}
+          if-no-files-found: error
+
+  cosign:
+    needs: check
+    if: ${{ inputs.cosign_image != '' }}
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 15
+    steps:
+      # The library's scripts, at this workflow's commit, before anything
+      # else is in the workspace.
+      - name: Check out ci-helpers scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-helpers-scripts
+          sparse-checkout: |
+            scripts
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Isolate ci-helpers scripts
+        id: ci_lib
+        shell: sh
+        env:
+          WF_SHA: ${{ job.workflow_sha }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 WF_SHA="$WF_SHA" RUNNER_TEMP="$RUNNER_TEMP" GITHUB_OUTPUT="$GITHUB_OUTPUT" /bin/bash --noprofile --norc .ci-helpers-scripts/scripts/lib_isolate.sh
+
+
+      # The cosign release pinned in the library's toolchain-pins.env, from
+      # its GitHub release, checked against the sha256 pinned there before
+      # it is made executable.
+      - name: Install cosign
+        id: cosign
+        shell: sh
+        env:
+          LIB: ${{ steps.ci_lib.outputs.lib }}
+          LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 STEP_PATH="$PATH" LIB="$LIB" LIB_HASH="$LIB_HASH" GITHUB_OUTPUT="$GITHUB_OUTPUT" GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_TOOL_CACHE="$RUNNER_TOOL_CACHE" CI="$CI" \
+            /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
+          [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
+          [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
+          run_lib="$(/usr/bin/mktemp -d "$LIB.run.XXXXXX")"
+          trap '/bin/chmod -R u+w "$run_lib"; /bin/rm -rf -- "$run_lib"' EXIT
+          /bin/cp -RP "$LIB/." "$run_lib/"
+          [[ -z "$(cd "$run_lib" && /usr/bin/find . ! -type f ! -type d -print)" ]] || { echo "::error::the library copy holds something other than files and directories."; exit 1; }
+          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
+          now="$(cd "$run_lib" && export LC_ALL=C && { /usr/bin/find . -type d -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 /usr/bin/printf 'd %s\n'; /usr/bin/find . -type f -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 "${h[@]}"; } | "${h[@]}" | /usr/bin/cut -d' ' -f1)"
+          [[ "$now" == "$LIB_HASH" ]] || { echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }
+          . "$run_lib/scripts/lib_path.sh"
+          export TOOLCHAIN_PINS="$run_lib/toolchain-pins.env"
+          /bin/bash "$run_lib/scripts/install_cosign.sh"
+          CI_HELPERS_RUN
+          )"
+
+      # The only step with the registry token. cosign gets it on stdin, and
+      # keeps the login in a private DOCKER_CONFIG removed when the step ends.
+      - name: Sign the image
+        shell: bash
+        env:
+          COSIGN: ${{ steps.cosign.outputs.cosign }}
+          IMAGE: ${{ inputs.cosign_image }}
+          DIGEST: ${{ inputs.cosign_digest }}
+          REGISTRY_USERNAME: ${{ inputs.registry_username }}
+          REGISTRY_TOKEN: ${{ secrets.registry_token }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$REGISTRY_TOKEN" ]]; then
+            echo "::error::cosign_image is set but the registry_token secret is empty."
+            exit 1
+          fi
+          [[ -x "$COSIGN" ]] || { echo "::error::no cosign binary at '${COSIGN}'."; exit 1; }
+          DOCKER_CONFIG="$(mktemp -d "${RUNNER_TEMP}/cosign-auth.XXXXXX")"
+          export DOCKER_CONFIG
+          trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
+          registry="${IMAGE%%/*}"
+          printf '%s' "$REGISTRY_TOKEN" | "$COSIGN" login "$registry" --username "$REGISTRY_USERNAME" --password-stdin
+          "$COSIGN" sign --yes "${IMAGE}@${DIGEST}"
+          echo "Signed ${IMAGE}@${DIGEST}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Release ci-helpers library copy
+        if: ${{ always() }}
+        shell: sh
+        env:
+          LIB_0: ${{ steps.ci_lib.outputs.lib }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          for d in "$LIB_0" "$LIB_1"; do
+            if [ -n "$d" ] && [ -d "$d" ]; then /bin/chmod -R u+w "$d"; /bin/rm -rf -- "$d"; fi
+          done
