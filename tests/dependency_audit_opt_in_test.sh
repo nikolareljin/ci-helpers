@@ -8,7 +8,7 @@
 #              passes only inputs both sides declare, and turns off every
 #              stage but the audit. The auditors are pinned: cargo-audit by
 #              CARGO_AUDIT_VERSION and pip-audit by PIP_AUDIT_VERSION in
-#              toolchain-pins.env.
+#              toolchain-pins.env, in every copy of the pip-audit command.
 # USAGE: bash tests/dependency_audit_opt_in_test.sh
 # ----------------------------------------------------
 set -euo pipefail
@@ -87,6 +87,15 @@ for preset, (scan, off) in presets.items():
         want = f"pip-audit=={pins.get('PIP_AUDIT_VERSION')}"
         if not runs or any(r != want for r in runs):
             fail.append(f"{preset}: every pip-audit run must be `pipx run --spec {want} pip-audit`, got {runs!r}")
+
+# Every other copy of the pip-audit command: python-scan.yml's recommended
+# value, the self-test leg that runs it, and docs/workflows.md.
+want = f"pip-audit=={pins.get('PIP_AUDIT_VERSION')}"
+for rel in (".github/workflows/python-scan.yml", ".github/workflows/self-test-web.yml", "docs/workflows.md"):
+    text = open(f"{root}/{rel}").read()
+    runs = re.findall(r"pipx run (?:--spec (\S+) )?pip-audit\b", text)
+    if not runs or any(r != want for r in runs):
+        fail.append(f"{rel}: every `pipx run pip-audit` must be `pipx run --spec {want} pip-audit`, got {runs!r}")
 
 # cargo-audit is installed at the pinned version only.
 if not re.fullmatch(r"\d+\.\d+\.\d+", pins.get("CARGO_AUDIT_VERSION", "")):
