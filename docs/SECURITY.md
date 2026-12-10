@@ -165,7 +165,7 @@ that holds a token, password or licence (`github_release.sh`,
 `aws_deploy.sh`, `gcp_deploy.sh`, `azure_deploy.sh`,
 `alicloud_deploy.sh`, `render_deploy.sh`, `railway_deploy.sh`,
 `npm_publish.sh`, `artifactory_publish.sh`, `vscode_publish.sh`,
-`browser_extension_publish.sh`) sources
+`browser_extension_publish.sh`, `amazon_appstore.sh`) sources
 `lib_path.sh secret` instead:
 its `PATH` is the links, `/usr/bin` and `/bin` only, and the step's `PATH`
 is dropped.
@@ -341,6 +341,10 @@ sha256 check, with no CLI),
 `!= ''`, then `pack`, then `chrome`, `firefox` and `edge`, each with its
 store's secrets in one step, which uploads the zipped extension over the
 store's REST API after a sha256 check, with no CLI),
+`distribute-amazon-appstore.yml` (`gate`, which sees each secret only as
+`!= ''`, then `pack`, then `publish` with both Amazon secrets in one step,
+which replaces the APK over the App Submission API after a sha256 check,
+with no CLI),
 `ppa-deb.yml` (`build`, then `ppa` with the GPG and Launchpad keys) and
 `manifest-version.yml` (`version`, then `tag-and-dispatch` with the write
 token), `docker-multiarch.yml` (`build` to an OCI layout, then `push`
