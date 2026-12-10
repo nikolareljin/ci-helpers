@@ -62,7 +62,6 @@ import ssl
 import stat
 import sys
 import time
-import urllib.parse
 import zipfile
 
 # re.ASCII: with re.I alone, [a-z] also takes U+212A (Kelvin) and U+017F.
@@ -97,22 +96,35 @@ def refuse(msg: str, code: int = 1) -> None:
     sys.exit(code)
 
 
-def secret_forms(value):
-    """value raw, URL-encoded and form-encoded, in upper and lower hex.
-
-    An error answer may echo the request: a 401 to a form can hold
-    key=S3cr%2Bt, which a raw replace misses.
+def blank(text, values):
+    """text with every value blanked, longest first, in each form a server
+    may echo it: each character other than A-Z, a-z, 0-9 raw, percent-encoded
+    in either hex case, JSON-escaped, or "+" for a space. A 401 to a form can
+    hold key=S3cr%2Bt%2f, which a plain replace misses.
     """
-    forms = {value, urllib.parse.quote(value), urllib.parse.quote(value, safe=""),
-             urllib.parse.quote_plus(value, safe="")}
-    return forms | {re.sub(r"%[0-9A-F]{2}", lambda m: m.group().lower(), f) for f in forms}
+    alts = []
+    for value in sorted({v for v in values if v}, key=len, reverse=True):
+        parts = []
+        for c in value:
+            if c.isascii() and c.isalnum():
+                parts.append(c)
+                continue
+            forms = [re.escape(c), "".join(f"%(?i:{b:02x})" for b in c.encode())]
+            if ord(c) < 0x10000:
+                forms.append(f"\\\\u(?i:{ord(c):04x})")
+            if c in '/"\\':
+                forms.append("\\\\" + re.escape(c))
+            if c == " ":
+                forms.append("\\+")
+            parts.append("(?:" + "|".join(forms) + ")")
+        alts.append("".join(parts))
+    return re.sub("|".join(alts), "***", text) if alts else text
 
 
 def clean(text) -> str:
     """Printable ASCII, the token blanked, at most 300 characters."""
     s = "".join(c if 32 <= ord(c) < 127 else "?" for c in str(text))
-    for secret in sorted({f for v in (SECRET, AUTH_PAIR) if v for f in secret_forms(v)}, key=len, reverse=True):
-        s = s.replace(secret, "***")
+    s = blank(s, (SECRET, AUTH_PAIR))
     return s[:300]
 
 

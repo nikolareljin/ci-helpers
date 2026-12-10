@@ -94,22 +94,35 @@ def open_file(path):
     return os.fdopen(fd, "rb")
 
 
-def secret_forms(value):
-    """value raw, URL-encoded and form-encoded, in upper and lower hex.
-
-    An error answer may echo the request: a 401 to a form can hold
-    key=S3cr%2Bt, which a raw replace misses.
+def blank(text, values):
+    """text with every value blanked, longest first, in each form a server
+    may echo it: each character other than A-Z, a-z, 0-9 raw, percent-encoded
+    in either hex case, JSON-escaped, or "+" for a space. A 401 to a form can
+    hold key=S3cr%2Bt%2f, which a plain replace misses.
     """
-    forms = {value, urllib.parse.quote(value), urllib.parse.quote(value, safe=""),
-             urllib.parse.quote_plus(value, safe="")}
-    return forms | {re.sub(r"%[0-9A-F]{2}", lambda m: m.group().lower(), f) for f in forms}
+    alts = []
+    for value in sorted({v for v in values if v}, key=len, reverse=True):
+        parts = []
+        for c in value:
+            if c.isascii() and c.isalnum():
+                parts.append(c)
+                continue
+            forms = [re.escape(c), "".join(f"%(?i:{b:02x})" for b in c.encode())]
+            if ord(c) < 0x10000:
+                forms.append(f"\\\\u(?i:{ord(c):04x})")
+            if c in '/"\\':
+                forms.append("\\\\" + re.escape(c))
+            if c == " ":
+                forms.append("\\+")
+            parts.append("(?:" + "|".join(forms) + ")")
+        alts.append("".join(parts))
+    return re.sub("|".join(alts), "***", text) if alts else text
 
 
 def clean(text):
     """Text of the API for a message: no token, printable ASCII, cut short."""
     text = str(text)
-    for s in sorted({f for v in (token,) if v for f in secret_forms(v)}, key=len, reverse=True):
-        text = text.replace(s, "***")
+    text = blank(text, (token,))
     return re.sub(r"[^\x20-\x7e]", "?", text)[:300]
 
 

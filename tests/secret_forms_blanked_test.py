@@ -5,8 +5,10 @@ and the base64 Basic pair where the client sends Basic auth.
 A 401 that echoes the request body holds client_secret=S3cr%2Bt%2FVa%3Dl,
 which a replace of the raw value leaves in the log."""
 
+import ast
 import base64
 import importlib.util
+import json
 import pathlib
 import re
 import unittest
@@ -14,7 +16,10 @@ import urllib.parse
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 # The value a stand-in server echoes: "+", "/", "=" and "~" all encode.
-PLANTED = "S3cr+t/Va=l~x"
+PLANTED = 'S3cr+t/Va=l~x"q\\z'
+CLIENTS = ("alicloud_oss", "amazon_appstore", "artifactory_api", "aws_s3", "azure_blob",
+           "browser_extension_publish", "gcp_run", "netlify_api", "railway_api", "render_api",
+           "vscode_publish")
 USER = "ci-user"
 
 
@@ -34,6 +39,11 @@ def answers(extra=()):
         "403 bad token in /v1/auth?key=" + urllib.parse.quote(PLANTED),
         "400 request: token=" + lower,
         "401 raw: " + PLANTED,
+        # Hex case mixed within one value, and "~" encoded as older encoders do.
+        "403 key=S3cr%2Bt%2fVa%3Dl%7ex%22q%5Cz",
+        # JSON as a server writes it: "/" as \\/, quote and backslash escaped.
+        "400 " + json.dumps({"client_secret": PLANTED}).replace("/", "\\/"),
+        "400 " + json.dumps({"client_secret": PLANTED}, ensure_ascii=True).replace("+", "\\u002B"),
     ]
     for pair in extra:
         out += ["401 Authorization: Basic " + pair,
@@ -97,6 +107,34 @@ class SecretFormsBlanked(unittest.TestCase):
         mod.SECRET = PLANTED
         mod.AUTH_PAIR = pair("OAuth")
         self.check(mod, [mod.AUTH_PAIR])
+
+
+
+
+class SecretFormsInSync(unittest.TestCase):
+    def test_blank_is_one_text_in_every_client(self):
+        texts = {}
+        for name in CLIENTS:
+            src = (ROOT / "scripts" / f"{name}.py").read_text()
+            fns = [n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == "blank"]
+            self.assertEqual(len(fns), 1, name)
+            texts.setdefault(ast.get_source_segment(src, fns[0]), []).append(name)
+        self.assertEqual(len(texts), 1, sorted(texts.values()))
+
+
+class JwtsBounded(unittest.TestCase):
+    def test_amo_jwts_do_not_pile_up(self):
+        mod = load("browser_extension_publish")
+        tokens = [mod.jwt("user:1:2", PLANTED) for _ in range(50)]
+        self.assertLessEqual(len(mod.SECRETS) + len(getattr(mod, "JWTS", [])), 5)
+        self.assertNotIn(tokens[-1].rsplit(".", 1)[1], mod.clean("401 JWT " + tokens[-1]))
+
+
+class ShortValue(unittest.TestCase):
+    def test_overlapping_values_longest_first(self):
+        mod = load("aws_s3")
+        mod.hidden.extend(["abc", "abcdef"])
+        self.assertEqual(mod.clean("x abcdef y abc z"), "x *** y *** z")
 
 
 if __name__ == "__main__":
