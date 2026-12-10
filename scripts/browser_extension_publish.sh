@@ -99,7 +99,7 @@ stage() {
   output "gecko_id=$gecko"
   output "zip=extension.zip"
   output "sha256=$sha"
-  echo "Packed version $version${gecko:+ ($gecko)} (sha256 $sha)."
+  echo "Packed version $version, gecko id '$gecko' (sha256 $sha)."
 }
 
 # The zip and the settings. Sets version, gecko, store and label.
