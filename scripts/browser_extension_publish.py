@@ -137,6 +137,7 @@ CREDS = {
     "edge": ("EDGE_CLIENT_ID", "EDGE_API_KEY"),
 }
 SECRETS: list = []
+JWTS: list = []
 # Set before the first write is sent: an unexpected error after it is unsure.
 WROTE = [False]
 
@@ -154,12 +155,35 @@ def refuse(msg: str, code: int = 1) -> None:
     sys.exit(code)
 
 
+def blank(text, values):
+    """text with every value blanked, longest first, in each form a server
+    may echo it: each character other than A-Z, a-z, 0-9 raw, percent-encoded
+    in either hex case, JSON-escaped, or "+" for a space. A 401 to a form can
+    hold key=S3cr%2Bt%2f, which a plain replace misses.
+    """
+    alts = []
+    for value in sorted({v for v in values if v}, key=len, reverse=True):
+        parts = []
+        for c in value:
+            if c.isascii() and c.isalnum():
+                parts.append(c)
+                continue
+            forms = [re.escape(c), "".join(f"%(?i:{b:02x})" for b in c.encode())]
+            if ord(c) < 0x10000:
+                forms.append(f"\\\\u(?i:{ord(c):04x})")
+            if c in '/"\\':
+                forms.append("\\\\" + re.escape(c))
+            if c == " ":
+                forms.append("\\+")
+            parts.append("(?:" + "|".join(forms) + ")")
+        alts.append("".join(parts))
+    return re.sub("|".join(alts), "***", text) if alts else text
+
+
 def clean(text) -> str:
     """Printable ASCII, every credential blanked, at most 300 characters."""
     s = "".join(c if 32 <= ord(c) < 127 else "?" for c in str(text))
-    for secret in SECRETS:
-        if secret:
-            s = s.replace(secret, "***")
+    s = blank(s, SECRETS + JWTS)
     return s[:300]
 
 
@@ -489,7 +513,12 @@ def jwt(key: str, secret: str) -> str:
     claims = b64(json.dumps({"iss": key, "jti": secrets.token_hex(16), "iat": now, "exp": now + 60},
                             separators=(",", ":")).encode())
     sig = hmac.new(secret.encode(), f"{head}.{claims}".encode(), hashlib.sha256).digest()
-    return f"{head}.{claims}.{b64(sig)}"
+    signed = f"{head}.{claims}.{b64(sig)}"
+    # A bearer for 60 s: blanked like the key if an answer echoes the header.
+    # Only the last few: one is signed per request, and a long poll signs
+    # hundreds that each clean() would match.
+    JWTS[:] = (JWTS + [signed])[-4:]
+    return signed
 
 
 def amo_version_path(gecko: str, version: str) -> str:

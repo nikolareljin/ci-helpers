@@ -116,16 +116,35 @@ class Unsure(Exception):
     pass
 
 
+def blank(text, values):
+    """text with every value blanked, longest first, in each form a server
+    may echo it: each character other than A-Z, a-z, 0-9 raw, percent-encoded
+    in either hex case, JSON-escaped, or "+" for a space. A 401 to a form can
+    hold key=S3cr%2Bt%2f, which a plain replace misses.
+    """
+    alts = []
+    for value in sorted({v for v in values if v}, key=len, reverse=True):
+        parts = []
+        for c in value:
+            if c.isascii() and c.isalnum():
+                parts.append(c)
+                continue
+            forms = [re.escape(c), "".join(f"%(?i:{b:02x})" for b in c.encode())]
+            if ord(c) < 0x10000:
+                forms.append(f"\\\\u(?i:{ord(c):04x})")
+            if c in '/"\\':
+                forms.append("\\\\" + re.escape(c))
+            if c == " ":
+                forms.append("\\+")
+            parts.append("(?:" + "|".join(forms) + ")")
+        alts.append("".join(parts))
+    return re.sub("|".join(alts), "***", text) if alts else text
+
+
 def clean(text) -> str:
-    """Printable ASCII, every credential blanked (raw, quote and quote_plus
-    forms, longest first: an echoed request body is URL-encoded), at most
-    300 characters."""
+    """Printable ASCII, every credential blanked, at most 300 characters."""
     s = "".join(c if 32 <= ord(c) < 127 else "?" for c in str(text))
-    forms = {f for secret in SECRETS if secret for f in
-             (secret, urllib.parse.quote(secret, safe=""), urllib.parse.quote(secret),
-              urllib.parse.quote_plus(secret))}
-    for form in sorted(forms, key=len, reverse=True):
-        s = s.replace(form, "***")
+    s = blank(s, SECRETS)
     return s[:300]
 
 
