@@ -218,7 +218,7 @@ Inputs:
 - `require_approval` (boolean, default `false`)
 - `environment` (string, default `""`)
 
-With `require_approval: true`, an `approval` job names the GitHub Environment `environment` and the deploy job runs only after it succeeds; see [approval-gate.yml](#approval-gateyml) for the Environment setup. An empty `environment` is refused. This gate holds no permissions and does not read the Environment's rules, so an Environment with no required reviewers, or a name that does not exist yet (GitHub creates it with no rules), passes at once. A caller that can grant `actions: read` gets that check by calling approval-gate.yml before deploy.yml instead.
+With `require_approval: true`, the `approval` job calls [approval-gate.yml](#approval-gateyml) for `environment`, and the deploy job runs only after it succeeds: an empty name, a missing Environment and one with no required reviewers are refused before the wait. The `approval` job asks for `actions: read` to read the Environment, so the calling job must grant it.
 
 The job token is `contents: read` and the checkout keeps no credentials, so a `deploy_command` that pushes to a branch must bring its own credentials (a deploy key or token passed as a secret).
 

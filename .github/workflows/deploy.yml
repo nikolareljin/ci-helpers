@@ -45,28 +45,16 @@ on:
         default: ""
 
 jobs:
-  # Inline rather than a call to approval-gate.yml: its rules check needs
-  # `actions: read`, which a caller granting only `contents: read` would
-  # refuse at load time, even with require_approval false.
+  # The one gate: approval-gate.yml refuses an Environment with no required
+  # reviewers (or none at all) before it waits on it. Its check reads the
+  # Environment with `actions: read`, which the calling job must grant.
   approval:
     if: ${{ inputs.require_approval }}
-    permissions: {}
-    runs-on: ubuntu-latest
-    # Applies once the job starts, after approval. The wait is not counted.
-    timeout-minutes: 5
-    environment: ${{ inputs.environment }}
-    steps:
-      - name: Approved
-        shell: bash
-        env:
-          ENVIRONMENT: ${{ inputs.environment }}
-        run: |
-          set -euo pipefail
-          if [[ -z "$ENVIRONMENT" ]]; then
-            echo "::error::require_approval is true but environment is empty: nothing would hold the deploy."
-            exit 1
-          fi
-          echo "Approved for '${ENVIRONMENT}'."
+    permissions:
+      actions: read
+    uses: ./.github/workflows/approval-gate.yml
+    with:
+      environment: ${{ inputs.environment }}
 
   deploy:
     needs: approval

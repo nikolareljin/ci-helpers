@@ -3799,8 +3799,20 @@ jobs:
         shell: bash
         run: bash tests/approval_gate_verdicts.sh
 
+  # deploy.yml with require_approval left false, from a caller that grants
+  # only `contents: read`, as callers did before the gate existed. The gate
+  # job asks for `actions: read`; this shows whether GitHub refuses that at
+  # load time even when the job is skipped.
+  deploy-without-approval-runs-for-a-contents-read-caller:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/deploy.yml
+    with:
+      deploy_command: echo "nothing deployed"
+
   assert-ran:
     needs:
+      - deploy-without-approval-runs-for-a-contents-read-caller
       - approval-gate-passes-an-unprotected-environment
       - approval-gate-refuses-a-missing-environment
       - release-tag-gate-defaults-can-pass

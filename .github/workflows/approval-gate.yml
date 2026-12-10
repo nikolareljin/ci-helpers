@@ -52,8 +52,11 @@ jobs:
             exit 0
           fi
           name="$(jq -rn --arg v "$ENVIRONMENT" '$v|@uri')"
-          if ! body="$(gh api "repos/${REPO}/environments/${name}" 2>&1)"; then
-            echo "::error::cannot read Environment '${ENVIRONMENT}': ${body}"
+          err="$(mktemp)"
+          trap 'rm -f "$err"' EXIT
+          # stderr apart: a warning on it must not reach the JSON parse.
+          if ! body="$(gh api "repos/${REPO}/environments/${name}" 2>"$err")"; then
+            echo "::error::cannot read Environment '${ENVIRONMENT}': $(head -c 500 "$err")"
             echo "::error::It may not exist (it would be created with no rules and pass), or the calling job lacks 'actions: read'."
             exit 1
           fi
