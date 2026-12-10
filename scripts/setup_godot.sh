@@ -217,7 +217,7 @@ fi
 # The verified archive is extracted fresh; nothing extracted by an earlier
 # run is reused.
 mkdir -p "$install_dir"
-unzip -q -o "$archive_path" -d "$install_dir"
+bash "$script_dir/extract_zip.sh" tree "$archive_path" "$install_dir"
 [[ -n "$archive_dir" ]] || rm -f "$archive_path"
 find_editor() {
   case "$os" in

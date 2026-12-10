@@ -291,7 +291,7 @@ fi
 rm -rf "$sdk_dir"
 mkdir -p "$sdk_dir"
 case "$file" in
-  *.zip) unzip -q -o "$archive_path" -d "$sdk_dir" ;;
+  *.zip) bash "$script_dir/extract_zip.sh" tree "$archive_path" "$sdk_dir" ;;
   *) tar xf "$archive_path" -C "$sdk_dir" ;;
 esac
 [[ -n "$archive_dir" ]] || rm -f "$archive_path"
