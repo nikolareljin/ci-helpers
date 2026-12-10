@@ -7,11 +7,14 @@ name: ci-helpers-approval-gate
 # Only the Environment's rules gate anything. An Environment name that does
 # not exist is created on first use with no rules and passes at once, so
 # `check` first reads the Environment over the REST API and refuses one with
-# no required reviewers, unless `allow_unprotected` is true. That read needs
-# `actions: read` on the calling job.
+# no required reviewers, unless `allow_unprotected` is true. Any failed read
+# is a refusal. `check` holds no permissions, so callers grant nothing new:
+# a public repository's Environments are readable by any token. A private
+# repository passes `environment_read_token` (Actions: read); without it the
+# read fails and the gate refuses.
 #
-# There is no timeout input. GitHub does not apply `timeout-minutes` to a job
-# that waits for approval, and a waiting run is held for up to 30 days. A
+# There is no timeout input. `timeout-minutes` applies once a job runs, after
+# approval, and GitHub holds a run waiting on approval for up to 30 days. A
 # reviewer rejects the run, or anyone with write access cancels it.
 on:
   workflow_call:
@@ -26,18 +29,22 @@ on:
       allow_unprotected:
         type: boolean
         default: false
+    secrets:
+      # A token that can read the repository's Environments, for a private
+      # repository. Empty: the job token, which reads a public one only.
+      environment_read_token:
+        required: false
 
 jobs:
   check:
-    permissions:
-      actions: read
+    permissions: {}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Environment has required reviewers
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.environment_read_token || github.token }}
           REPO: ${{ github.repository }}
           ENVIRONMENT: ${{ inputs.environment }}
           ALLOW_UNPROTECTED: ${{ inputs.allow_unprotected }}
@@ -57,7 +64,7 @@ jobs:
           # stderr apart: a warning on it must not reach the JSON parse.
           if ! body="$(gh api "repos/${REPO}/environments/${name}" 2>"$err")"; then
             echo "::error::cannot read Environment '${ENVIRONMENT}': $(head -c 500 "$err")"
-            echo "::error::It may not exist (it would be created with no rules and pass), or the calling job lacks 'actions: read'."
+            echo "::error::It may not exist (it would be created with no rules and pass), or, in a private repository, environment_read_token is missing or lacks Actions: read."
             exit 1
           fi
           count="$(jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]?] | length' <<< "$body")"

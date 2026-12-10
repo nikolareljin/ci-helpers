@@ -43,18 +43,24 @@ on:
       environment:
         type: string
         default: ""
+    secrets:
+      # Passed to approval-gate.yml; needed only in a private repository.
+      environment_read_token:
+        required: false
 
 jobs:
   # The one gate: approval-gate.yml refuses an Environment with no required
-  # reviewers (or none at all) before it waits on it. Its check reads the
-  # Environment with `actions: read`, which the calling job must grant.
+  # reviewers (or none at all) before it waits on it. No permissions: a job
+  # here asking for one the caller does not grant fails every run at load,
+  # require_approval or not.
   approval:
     if: ${{ inputs.require_approval }}
-    permissions:
-      actions: read
+    permissions: {}
     uses: ./.github/workflows/approval-gate.yml
     with:
       environment: ${{ inputs.environment }}
+    secrets:
+      environment_read_token: ${{ secrets.environment_read_token }}
 
   deploy:
     needs: approval

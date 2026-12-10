@@ -218,7 +218,11 @@ Inputs:
 - `require_approval` (boolean, default `false`)
 - `environment` (string, default `""`)
 
-With `require_approval: true`, the `approval` job calls [approval-gate.yml](#approval-gateyml) for `environment`, and the deploy job runs only after it succeeds: an empty name, a missing Environment and one with no required reviewers are refused before the wait. The `approval` job asks for `actions: read` to read the Environment, so the calling job must grant it.
+Secrets:
+
+- `environment_read_token` (optional; passed to approval-gate.yml)
+
+With `require_approval: true`, the `approval` job calls [approval-gate.yml](#approval-gateyml) for `environment`, and the deploy job runs only after it succeeds: an empty name, a missing Environment and one with no required reviewers are refused before the wait. The gate holds no permissions, so callers grant nothing new. In a private repository, pass `environment_read_token` (see approval-gate.yml).
 
 The job token is `contents: read` and the checkout keeps no credentials, so a `deploy_command` that pushes to a branch must bring its own credentials (a deploy key or token passed as a secret).
 
@@ -244,9 +248,13 @@ Inputs:
 - `environment` (string, required)
 - `allow_unprotected` (boolean, default `false`)
 
-`check` (`actions: read`) reads the Environment over the REST API and refuses an empty name, a name with no Environment, and an Environment with no required reviewers, unless `allow_unprotected` is true. `approve` (no permissions) names the Environment; GitHub holds it until a reviewer approves, and fails it on a rejection. The workflow runs nothing else.
+Secrets:
 
-There is no timeout input. A job-level `timeout-minutes` does not count the time a job waits for approval, and GitHub holds a waiting run for up to 30 days before it is cancelled. To end the wait sooner, a reviewer rejects the run or someone with write access cancels it. An Environment wait timer (1 to 43,200 minutes) delays a run; it does not reject one.
+- `environment_read_token` (optional): a token that can read the repository's Environments (fine-grained, Actions: read). Needed in a private repository only; empty uses the job token.
+
+`check` (no permissions) reads the Environment over the REST API and refuses an empty name, a name with no Environment, an Environment with no required reviewers, and any read that fails, unless `allow_unprotected` is true. A public repository's Environments are readable by any token, so callers grant no permission. In a private repository the job token cannot read them and the gate refuses until `environment_read_token` is passed. `approve` (no permissions) names the Environment; GitHub holds it until a reviewer approves, and fails it on a rejection. The workflow runs nothing else.
+
+There is no timeout input. A job-level `timeout-minutes` applies once the job runs, after approval, and GitHub holds a run waiting on approval for up to 30 days before it is cancelled. To end the wait sooner, a reviewer rejects the run or someone with write access cancels it. An Environment wait timer (1 to 43,200 minutes) delays a run; it does not reject one.
 
 Setup, once per repository:
 
@@ -261,8 +269,6 @@ Example:
 ```yaml
 jobs:
   approval:
-    permissions:
-      actions: read
     uses: nikolareljin/ci-helpers/.github/workflows/approval-gate.yml@production
     with:
       environment: production

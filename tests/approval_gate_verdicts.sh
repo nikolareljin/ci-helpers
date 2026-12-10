@@ -91,8 +91,15 @@ if inputs["environment"].get("default") != "":
 gate = wf["jobs"]["approval"]
 if gate.get("uses") != "./.github/workflows/approval-gate.yml":
     errors.append("the approval job must call approval-gate.yml, not gate inline")
-if gate.get("permissions") != {"actions": "read"}:
-    errors.append("the approval job must grant exactly actions: read")
+# A permission the caller does not grant fails every run at load time.
+if gate.get("permissions") != {}:
+    errors.append("the approval job must hold no permissions")
+if (gate.get("secrets") or {}).get("environment_read_token") != "${{ secrets.environment_read_token }}":
+    errors.append("the approval job must pass environment_read_token through")
+gate_wf = yaml.safe_load(open(sys.argv[1].replace("deploy.yml", "approval-gate.yml"), encoding="utf-8"))
+for name, job in gate_wf["jobs"].items():
+    if job.get("permissions") != {}:
+        errors.append(f"approval-gate.yml job {name} must hold no permissions")
 if gate.get("if") != "${{ inputs.require_approval }}":
     errors.append("the approval job must run only with require_approval")
 if (gate.get("with") or {}).get("environment") != "${{ inputs.environment }}":

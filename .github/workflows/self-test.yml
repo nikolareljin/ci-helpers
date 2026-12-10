@@ -3755,8 +3755,7 @@ jobs:
   # the reviewers check, and the `approve` job runs at once. A real approval
   # needs a person, so the held path is not run here.
   approval-gate-passes-an-unprotected-environment:
-    permissions:
-      actions: read
+    permissions: {}
     uses: ./.github/workflows/approval-gate.yml
     with:
       environment: ci-helpers-self-test-unprotected
@@ -3767,7 +3766,7 @@ jobs:
   # in approval-gate.yml; tests/approval_gate_verdicts.sh covers the rest.
   approval-gate-refuses-a-missing-environment:
     permissions:
-      actions: read
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -3800,9 +3799,9 @@ jobs:
         run: bash tests/approval_gate_verdicts.sh
 
   # deploy.yml with require_approval left false, from a caller that grants
-  # only `contents: read`, as callers did before the gate existed. The gate
-  # job asks for `actions: read`; this shows whether GitHub refuses that at
-  # load time even when the job is skipped.
+  # only `contents: read`, as callers did before the gate existed. A gate job
+  # asking for a permission the caller lacks fails the whole run at load
+  # time, skipped or not.
   deploy-without-approval-runs-for-a-contents-read-caller:
     permissions:
       contents: read
