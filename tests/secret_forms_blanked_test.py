@@ -1,6 +1,6 @@
 """Every client's clean() blanks a credential in each form a server may echo
-back in an error answer: raw, URL-encoded (upper and lower hex), form-encoded,
-and the base64 Basic pair where the client sends Basic auth.
+back in an error answer: raw, percent-encoded in any hex case, form-encoded,
+JSON-escaped, and the base64 Basic pair where the client sends Basic auth.
 
 A 401 that echoes the request body holds client_secret=S3cr%2Bt%2FVa%3Dl,
 which a replace of the raw value leaves in the log."""
@@ -18,7 +18,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 # The value a stand-in server echoes: "+", "/", "=" and "~" all encode.
 PLANTED = 'S3cr+t/Va=l~x"q\\z'
 CLIENTS = ("alicloud_oss", "amazon_appstore", "artifactory_api", "aws_s3", "azure_blob",
-           "browser_extension_publish", "gcp_run", "netlify_api", "railway_api", "render_api",
+           "browser_extension_publish", "facebook_instant_games", "gcp_run", "netlify_api", "railway_api", "render_api",
            "vscode_publish")
 USER = "ci-user"
 
@@ -89,6 +89,12 @@ class SecretFormsBlanked(unittest.TestCase):
         token = mod.jwt("user:1:2", PLANTED)
         got = mod.clean("401 Authorization: JWT " + token)
         self.assertNotIn(token.rsplit(".", 1)[1], got)
+
+    def test_facebook_instant_games(self):
+        mod = load("facebook_instant_games")
+        mod.SECRETS.append(PLANTED)
+        mod.SECRETS.append("1234|" + PLANTED)
+        self.check(mod)
 
     def test_amazon_appstore(self):
         mod = load("amazon_appstore")

@@ -384,7 +384,8 @@ jobs:
         run: python3 tests/check_workflow_yaml_test.py
 
       # A server may echo the request in an error answer: each client blanks
-      # its credentials URL-encoded, form-encoded and as the Basic pair too.
+      # its credentials percent-encoded in any hex case, form-encoded, JSON-escaped
+      # and as the Basic pair too.
       - name: Client error text blanks every encoded form of a credential
         shell: bash
         run: python3 tests/secret_forms_blanked_test.py
