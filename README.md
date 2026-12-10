@@ -1,4 +1,4 @@
-![ci-helpers - shared GitHub Actions workflows for CI/CD. 104 reusable workflows, 28 stack presets, 14 actions.](docs/assets/hero.svg)
+![ci-helpers - shared GitHub Actions workflows for CI/CD. 105 reusable workflows, 28 stack presets, 14 actions.](docs/assets/hero.svg)
 
 [![Latest Release](https://img.shields.io/github/v/release/nikolareljin/ci-helpers?style=flat-square&logo=github&color=2ea44f&label=release)](https://github.com/nikolareljin/ci-helpers/releases/latest)
 [![License](https://img.shields.io/github/license/nikolareljin/ci-helpers?style=flat-square)](LICENSE)
@@ -84,7 +84,8 @@ jobs:
 
 - `.github/workflows/ci.yml`: reusable CI workflow (lint/test/build/docker/extra)
 - `.github/workflows/pr-gate.yml`: reusable PR gate workflow with optional release tag checks
-- `.github/workflows/deploy.yml`: reusable deploy workflow
+- `.github/workflows/deploy.yml`: reusable deploy workflow (`require_approval` holds it behind a GitHub Environment)
+- `.github/workflows/approval-gate.yml`: hold a run until a required reviewer of a GitHub Environment approves; refuses an Environment with no required reviewers
 - `.github/workflows/cloudflare-deploy.yml`: reusable Cloudflare deploy workflow (kill switch, GitHub Environment, credential preflight, version smoke test)
 - `.github/workflows/cloudflare-build.yml`: reusable Cloudflare build + `wrangler deploy --dry-run` validation, declaring no secrets
 - `.github/workflows/fly-deploy.yml`: pack an app directory, then `flyctl deploy --remote-only` to Fly.io with a pinned flyctl (`dry_run`, `image`, `strategy`)
