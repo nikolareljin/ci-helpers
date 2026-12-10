@@ -6,7 +6,8 @@
 #              (Windows' own tar.exe reads zip). Every entry name is
 #              checked first: an absolute path, a drive letter, a
 #              backslash or a .. segment refuses the whole archive, and
-#              so does a symlink that points out of the destination.
+#              so does a name given twice, or a symlink that resolves out
+#              of the destination.
 #              Verify the archive's digest before calling this.
 # USAGE: bash scripts/extract_zip.sh member <zip> <entry> <out-file>
 #        bash scripts/extract_zip.sh tree   <zip> <dest-dir>
@@ -33,7 +34,7 @@ set +f; unset -v fn
 shopt -u inherit_errexit 2>/dev/null || :
 set -euo pipefail
 
-unset -v mode zip entry out dest tool py cand names name bsdtar_bin py_prog dest_sh link rel target part depth
+unset -v mode zip entry out dest tool py cand names name bsdtar_bin py_prog dest_sh link target root
 
 die() { echo "::error::extract_zip: $*" >&2; exit "${2:-1}"; }
 
@@ -119,6 +120,8 @@ while IFS= read -r name; do
     */../*) die "unsafe entry name in $zip: '$name'" ;;
   esac
 done <<< "$names"
+# A name twice: unzip -p writes both copies, Python only the last.
+[[ -z "$(sort <<< "$names" | uniq -d)" ]] || die "$zip holds an entry name twice"
 
 case "$mode" in
   list) printf '%s\n' "$names" ;;
@@ -139,19 +142,16 @@ case "$mode" in
       bsdtar) native "$bsdtar_bin" -xf "$zip" -C "$dest" ;;
       python) native "$py" -I "$py_prog" tree "$zip" "$dest" ;;
     esac || die "$tool could not extract $zip"
-    # unzip and bsdtar make any symlink the archive holds: each must stay
-    # inside <dest-dir>, read without following it.
+    # unzip and bsdtar make any symlink the archive holds. Each must resolve
+    # inside <dest-dir> with every link on the way followed: "l1 -> d/.."
+    # with "d -> ." leaves it, though neither does alone. Exit 1: every
+    # caller then stops, and none reuses <dest-dir>.
+    root="$(cd -P -- "$dest_sh" && pwd)" || die "cannot enter $dest_sh"
     while IFS= read -r link; do
       [[ -n "$link" ]] || continue
-      rel="${link#"$dest_sh"/}"; target="$(readlink -- "$link")"
-      depth=0; part="${rel%/*}"; [[ "$part" == "$rel" ]] || depth=$(( $(tr -cd / <<< "$part/" | wc -c) ))
-      [[ "$target" != /* && "$target" != [A-Za-z]:* ]] || depth=-1
-      [[ "$depth" -lt 0 ]] || while IFS= read -r part; do
-        case "$part" in ''|.) ;; ..) depth=$((depth - 1)) ;; *) depth=$((depth + 1)) ;; esac
-        [[ "$depth" -ge 0 ]] || break
-      done <<< "$(tr / '\n' <<< "$target")"
-      # Exit 1: every caller then stops, and none reuses <dest-dir>.
-      [[ "$depth" -ge 0 ]] || die "symlink $rel in $zip points outside the destination"
-    done <<< "$(find "$dest_sh" -type l)"
+      target="$(readlink -f -- "$link")" || target=""
+      [[ -n "$target" && ( "$target" == "$root" || "$target" == "$root"/* ) ]] \
+        || die "symlink ${link#"$root"/} in $zip points outside the destination"
+    done <<< "$(find "$root" -type l)"
     ;;
 esac

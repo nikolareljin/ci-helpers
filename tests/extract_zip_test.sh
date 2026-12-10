@@ -5,8 +5,10 @@
 #              writes only gitleaks.exe, and still refuses a wrong digest.
 #              scripts/extract_zip.sh, with each reader found here, extracts
 #              one entry or a tree, and refuses a traversing entry name, a
-#              pattern or a leading "-" as an entry, a missing entry, and a
-#              symlink out of the destination. With no reader at all it fails with a message.
+#              pattern or a leading "-" as an entry, a missing entry, a
+#              name given twice, and a symlink out of the destination,
+#              also through another symlink. With no reader at all it
+#              fails with a message.
 #              curl and uname are stubs; nothing is downloaded.
 # USAGE: bash tests/extract_zip_test.sh
 # ----------------------------------------------------
@@ -59,6 +61,14 @@ with zipfile.ZipFile(os.path.join(w, "badlink.zip"), "w") as z:
     add(z, "out", "../../outside", 0o777, link=True)
 with zipfile.ZipFile(os.path.join(w, "abslink.zip"), "w") as z:
     add(z, "d/out", "/etc", 0o777, link=True)
+# Each link alone stays inside; l1 through d leaves.
+with zipfile.ZipFile(os.path.join(w, "chain.zip"), "w") as z:
+    add(z, "l1", "d/..", 0o777, link=True)
+    add(z, "d", ".", 0o777, link=True)
+import warnings; warnings.simplefilter("ignore")
+with zipfile.ZipFile(os.path.join(w, "dup.zip"), "w") as z:
+    add(z, "gitleaks.exe", "one\n")
+    add(z, "gitleaks.exe", "two\n")
 PY
 
 # install_gitleaks.sh on a stub Windows runner, no unzip on PATH.
@@ -110,6 +120,9 @@ for tool in "${readers[@]}"; do
   if EXTRACT_ZIP_TOOL="$tool" bash "$ez" member "$work/gitleaks.zip" missing.exe "$d/m" 2>/dev/null; then bad "$tool: a missing entry passed"; else ok "$tool: a missing entry fails"; fi
   if EXTRACT_ZIP_TOOL="$tool" bash "$ez" tree "$work/badlink.zip" "$work/bl-$tool/in" 2>/dev/null; then bad "$tool: a symlink out of the destination passed"; else ok "$tool: a symlink out of the destination is refused"; fi
   if EXTRACT_ZIP_TOOL="$tool" bash "$ez" tree "$work/abslink.zip" "$work/al-$tool/in" 2>/dev/null; then bad "$tool: an absolute symlink passed"; else ok "$tool: an absolute symlink is refused"; fi
+  if EXTRACT_ZIP_TOOL="$tool" bash "$ez" tree "$work/chain.zip" "$work/ch-$tool/in" 2>/dev/null; then bad "$tool: a symlink out through another symlink passed"; else ok "$tool: a symlink out through another symlink is refused"; fi
+  if EXTRACT_ZIP_TOOL="$tool" bash "$ez" tree "$work/badlink.zip" "$work/ts-$tool/in/" 2>/dev/null; then bad "$tool: a symlink out passed with <dest-dir>/"; else ok "$tool: a symlink out is refused with <dest-dir>/"; fi
+  if EXTRACT_ZIP_TOOL="$tool" bash "$ez" member "$work/dup.zip" gitleaks.exe "$d/dup" 2>/dev/null; then bad "$tool: a duplicate entry name passed"; else ok "$tool: a duplicate entry name is refused"; fi
   if EXTRACT_ZIP_TOOL="$tool" bash "$ez" member "$work/gitleaks.zip" -x "$d/dash" 2>/dev/null; then bad "$tool: an entry starting with - passed"; else ok "$tool: an entry starting with - is refused"; fi
 done
 
