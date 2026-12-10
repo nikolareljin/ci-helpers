@@ -24,11 +24,15 @@ Modes, by app id:
   1006 the push answers success false           1007 the bundle is never listed
   1008 the upload answers 302                   1009 the upload names no bundle id
   1010 the bundle is on the second page of the list
+  1011 the session call waits 2 s                  1012 the list is JSON nested 100000 deep
+  1013 a 401 that echoes the credential            1014 the list names the same cursor forever
+  1015 the list answers 429 once, then lists it    1016 the list answers {"data": "x"}
 Each request is one line in the log: method, path, and whether its
 credential was right. The port is written to the port file.
 """
 import json
 import os
+import time
 import re
 import sys
 import urllib.parse
@@ -71,6 +75,10 @@ class Handler(BaseHTTPRequestHandler):
             ok = auth in (f"OAuth EAA{secret}", f"OAuth GG{secret}") and "access_token" not in q
             self.note(ok)
             body = self.body()
+            if m.group(1) == "1011":
+                time.sleep(2)
+            if m.group(1) == "1013":
+                return self.reply(401, {"error": {"message": f"bad token {auth[6:]}"}})
             if not ok:
                 return self.reply(401, {"error": {"message": "Invalid OAuth access token"}})
             if q.get("file_type") != ["application/zip"] or q.get("file_name") != ["bundle.zip"]:
@@ -140,8 +148,21 @@ class Handler(BaseHTTPRequestHandler):
         app = m.group(1)
         ok = self.assets_ok(app)
         self.note(ok)
+        if app == "1013":
+            return self.reply(401, {"error": {"message": f"bad {self.headers.get('Authorization')}"}})
         if not ok:
             return self.reply(401, {"error": {"message": "bad app credentials"}})
+        if app == "1012":
+            data = b"[" * 100000 + b"]" * 100000
+            self.send_response(200); self.send_header("Content-Length", str(len(data))); self.end_headers()
+            return self.wfile.write(data)
+        if app == "1014":
+            return self.reply(200, {"data": [], "paging": {"cursors": {"after": "same"}, "next": "https://x/next"}})
+        if app == "1016":
+            return self.reply(200, {"data": "x"})
+        if app == "1015" and app not in once:
+            once.add(app)
+            return self.reply(429, {"error": {"message": "slow down"}}, {"Retry-After": "0"})
         asks[app] = asks.get(app, 0) + 1
         rows = [{"bundle_instance_id": b, "version_number": i + 1} for i, b in enumerate(bundles.get(app, []))]
         if app == "1007" or (app == "1004" and asks[app] < 3):

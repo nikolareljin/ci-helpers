@@ -26,9 +26,12 @@ upload  https://developers.facebook.com/documentation/games/launch/upload-bundle
                returns {"id": "upload:<session>"}
           POST rupload.facebook.com/{namespace}/upload:<session>   the zip as
                the body; returns the bundle instance id
-        The token goes in `Authorization: OAuth <token>`, never in the URL
-        (the docs' curl puts it in the query string; the Graph API takes
-        either). The namespace follows the token: EAA (a Facebook user or a
+        The token goes in `Authorization: OAuth <token>`, never in the URL.
+        Meta documents that header for the rupload call; for the session
+        call its guide shows only `?access_token=`. The header is kept there
+        too: a token in a URL lands in proxy and server logs, and if Meta
+        ever refuses the header the session call fails before any byte of
+        the bundle is sent. The namespace follows the token: EAA (a Facebook user or a
         System User token) is fb_game_bundle, GG (a Gaming user token) is
         gg_graph_api; any other token is refused before a request.
         Prints bundle_instance_id=<id> and uploaded=true.
@@ -38,6 +41,7 @@ push    With `Authorization: Bearer <app-id>|<app-secret>` on
                listed (FB_PROCESS_TIMEOUT seconds, default 600). The docs
                give no processing state; a listed bundle is taken as
                processed, and the push itself refuses one that is not.
+               At most 50 pages per poll; a cursor named twice is refused.
           POST push-to-production    {"bundle_instance_id": "<id>"}; an
                answer with success false is refused with its message.
         Prints pushed=true.
@@ -382,7 +386,7 @@ def push(app_id: str, bundle: str) -> None:
     base = f"/instant-games/assets/{app_id}"
 
     def listed() -> bool:
-        after = ""
+        after, seen = "", set()
         for _ in range(MAX_PAGES):
             q = urllib.parse.urlencode({"limit": "100", **({"after": after} if after else {})})
             st, d = api.call("GET", f"{base}/bundles?{q}", auth)
@@ -398,6 +402,9 @@ def push(app_id: str, bundle: str) -> None:
                 return False
             if not CURSOR.fullmatch(after):
                 raise Failed("Meta named a paging cursor this client does not send")
+            if after in seen:
+                raise Failed(f"the bundle list of app {app_id} names the same page cursor twice")
+            seen.add(after)
         raise Failed(f"the bundle list of app {app_id} is over {MAX_PAGES} pages")
 
     timeout = env_number("FB_PROCESS_TIMEOUT", 600)

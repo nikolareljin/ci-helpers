@@ -136,7 +136,7 @@ gate g9 HAVE_FB_UPLOAD_TOKEN=true RELEASE=true; expect_gate g9 "create_release w
 gate g10 HAVE_FB_UPLOAD_TOKEN=true APP_ID=$'1\xd9\xa1'; expect_gate g10 "an app id with an Arabic-Indic digit" 1 "app_id is empty or not"
 
 # --------------------------------------------------------------------- stage
-# game <name> [link|git|lib|noindex|noconfig|badconfig|badnav|nested]: the tree $work/<name>, and $work/<name>.z empty
+# game <name> [link|dirlink|git|lib|noindex|noconfig|badconfig|badnav|nested]: the tree $work/<name>, and $work/<name>.z empty
 game() {
   local d="$work/$1"; shift
   python3 - "$d" "$@" <<'PY'
@@ -158,6 +158,8 @@ elif how != "noconfig":
 open(f"{d}/js/game.js", "w").write("// nothing\n")
 if how == "link":
     os.symlink("/etc/passwd", f"{d}/js/link")
+if how == "dirlink":
+    os.symlink(f"{d}/js", f"{d}/js2")
 if how == "git":
     os.makedirs(f"{d}/.git"); open(f"{d}/.git/config", "w").write("[core]\n")
 if how == "lib":
@@ -229,6 +231,7 @@ stage sr x noindex; refused sr "no index.html" "has no index.html"
 stage sr x nested; refused sr "the game one folder down" "has no index.html"
 stage sr x noconfig; refused sr "no fbapp-config.json" "has no fbapp-config.json"
 stage sr x badconfig; refused sr "fbapp-config.json that is not JSON" "fbapp-config.json is not JSON"
+stage sr x dirlink; refused sr "a link to a directory in the bundle" "is a link; the zip takes files only"
 stage sr x badnav; refused sr "a navigation_menu_version in lower case" "must be NAV_BAR or NAV_FLOATING"
 game lk; ln -s "$work/lk" "$work/lk-link"
 run sr stage SOURCE_DIR="$work/lk-link/" OUT_DIR="$work/lk.z"; refused sr "a link to the bundle, named with a trailing slash" "is not a directory"
@@ -312,6 +315,35 @@ grep -q '^POST /instant-games/assets/1007/push-to-production' "$work/meta.log" &
 push q7 1001 "$bid" FB_APP_SECRET=wrong; refused q7 "a wrong app secret" "HTTP 401"
 push q8 1001 "12x"; refused q8 "a bundle id that is not a number" "BUNDLE_INSTANCE_ID is not"
 
+# Answers a client must survive: deep JSON, a list that is not one, a 429
+# while polling, a cursor named twice, a 401 that echoes the credential.
+upload u25 1012 "EAA$sec"; b12="$(out u25 bundle_instance_id)"
+push q9 1012 "$b12"; refused q9 "a bundle list nested 100000 deep" "for the bundle list of app 1012"
+grep -q 'RecursionError\|unexpected error' "$work/q9.log" && bad "push: deep JSON was not caught as a refusal"
+upload u26 1016 "EAA$sec"; b16="$(out u26 bundle_instance_id)"
+push q10 1016 "$b16"; refused q10 "a bundle list whose data is not a list" "for the bundle list of app 1016"
+upload u27 1015 "EAA$sec"; b15="$(out u27 bundle_instance_id)"
+push q11 1015 "$b15"
+[[ "$rc" == 0 && "$(grep -c '^GET /instant-games/assets/1015/bundles' "$work/meta.log")" == 2 ]] \
+  && echo "ok   push: a 429 while polling is waited out" || { bad "push: a 429 while polling, exit $rc"; show q11; }
+upload u28 1014 "EAA$sec"; b14="$(out u28 bundle_instance_id)"
+push q12 1014 "$b14"; refused q12 "a bundle list that names the same cursor twice" "the same page cursor twice"
+[[ "$(grep -c '^GET /instant-games/assets/1014/bundles' "$work/meta.log")" == 2 ]] \
+  && echo "ok   push: a repeated cursor stops the paging at once" || bad "push: a repeated cursor was followed"
+upload u29 1013 "EAA$sec"; refused u29 "an upload 401 that echoes the token" "HTTP 401"
+push q13 1013 "$bid"; refused q13 "a bundle list 401 that echoes the app secret" "HTTP 401"
+grep -q -F '***' "$work/u29.log" && grep -q -F '***' "$work/q13.log" \
+  && echo "ok   a credential Meta echoes is blanked" || { bad "an echoed credential was not blanked"; show u29; show q13; }
+
+# The client drops the credential from its environment once read.
+rc=0; env -i PATH=/usr/bin:/bin FB_UPLOAD_TOKEN="EAA$sec" FB_APP_SECRET="x" python3 -I -c '
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import facebook_instant_games as f
+f.take("FB_UPLOAD_TOKEN")
+sys.exit(1 if {"FB_UPLOAD_TOKEN", "FB_APP_SECRET"} & set(os.environ) else 0)' "$root/scripts" || rc=$?
+[[ "$rc" == 0 ]] && echo "ok   the client removes both credentials from its environment" || bad "the client keeps a credential in its environment"
+
 # ----------------------------------------------------------------- leaks
 if grep -q ' LEAK$' "$work/meta.log"; then bad "a credential was sent in a query string"; else echo "ok   no credential in a URL"; fi
 if grep -l -F -- "$sec" "$work"/*.log "$work"/*.out 2>/dev/null | grep -v 'meta.log' | grep -q .; then
@@ -346,6 +378,27 @@ elif [[ " $names " != *" FB_APP_SECRET "* || -n "$extra" ]]; then
   bad "push: the client's environment is '$names'"
 else
   echo "ok   push: the client's environment holds the app secret and nothing else of the step's"
+fi
+
+# The upload client's environment: the token, never the app secret.
+upload u30 1011 "EAA$sec" FB_APP_SECRET="app-$sec" STRAY_FROM_STEP=1 &
+job=$!
+cpid=""
+for _ in $(seq 1 60); do
+  cpid="$(pgrep -f "facebook_instant_games[.]py upload .* 1011 " | head -n 1 || true)"
+  [[ -z "$cpid" ]] || break
+  sleep 0.05
+done
+names=""
+if [[ -n "$cpid" ]]; then names="$(tr '\0' '\n' < "/proc/$cpid/environ" | sed 's/=.*//' | sort | tr '\n' ' ')"; fi
+wait "$job" || true
+extra="$(printf '%s\n' $names | grep -v -x -E 'FB_UPLOAD_TOKEN|FB_GRAPH_URL|FB_RUPLOAD_URL|POLL_SECONDS|PATH|LANG|PWD|SHLVL|_' || true)"
+if [[ -z "$cpid" ]]; then
+  echo "note the upload client was not seen (no /proc here?)"
+elif [[ " $names " != *" FB_UPLOAD_TOKEN "* || -n "$extra" ]]; then
+  bad "upload: the client's environment is '$names'"
+else
+  echo "ok   upload: the client's environment holds the token and nothing else of the step's"
 fi
 
 exit "$fail"
