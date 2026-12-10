@@ -14,6 +14,7 @@ netlify_deploy.sh HOME LANG NETLIFY_AUTH_TOKEN PATH TMPDIR  # netlify-deploy.yml
 artifactory_publish.sh ARTIFACTORY_PASSWORD ARTIFACTORY_TOKEN ARTIFACTORY_USER HOME IFS LANG PATH TMPDIR  # artifactory-publish.yml secrets
 vscode_publish.sh LANG PATH  # set again for the REST client in its subshell
 browser_extension_publish.sh LANG PATH  # set again for the REST client in its subshell
+facebook_instant_games.sh LANG PATH  # set again for the REST client in its subshell
 railway_deploy.sh HOME LANG PATH RAILWAY_TOKEN TMPDIR  # railway-deploy.yml secret
 render_deploy.sh HOME LANG PATH RENDER_API_KEY TMPDIR  # render-deploy.yml secret
 vercel_deploy.sh CI HOME LANG NO_COLOR PATH TMPDIR VERCEL_TOKEN XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME  # vercel-deploy.yml secret

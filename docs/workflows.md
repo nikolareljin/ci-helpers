@@ -3317,6 +3317,103 @@ jobs:
       edge_api_key: ${{ secrets.EDGE_API_KEY }}
 ```
 
+## distribute-facebook-instant-games.yml
+
+Workflow: `.github/workflows/distribute-facebook-instant-games.yml`
+
+Purpose: Upload a Facebook Instant Games bundle to Meta and, as an opt-in,
+push it to production. The `pack` job (`contents: read`, no secret) checks out
+the caller, runs `build_command` and `test_command`, zips `bundle_dir` (every
+regular file, sorted, with fixed times; a link is refused) and records the
+zip's sha256. `index.html` and `fbapp-config.json` must be at the root of
+`bundle_dir`, and `fbapp-config.json` must name
+`instant_games.navigation_menu_version` (`NAV_BAR` or `NAV_FLOATING`). The
+`publish` job (`contents: read`) checks out nothing of the caller's and runs
+none of its code: it checks the zip against that sha256, then uploads it with
+`scripts/facebook_instant_games.py` (Python standard library). Platform
+notes and sources: [Distributing to app platforms](distribute.md).
+
+| Step | Secret | Calls |
+|---|---|---|
+| Upload | `fb_upload_token`, as `Authorization: OAuth` | `POST graph.facebook.com/<graph_version>/<app_id>/uploads` (a session), then `POST rupload.facebook.com/<namespace>/upload:<session>` with the zip |
+| Push to production | `fb_app_secret`, as `Authorization: Bearer <app_id>\|<app_secret>` | `GET api.facebook.com/instant-games/assets/<app_id>/bundles` until the bundle is listed (600 s at most), then `POST .../push-to-production` |
+
+The namespace follows the token: `EAA` (a Facebook user or System User token)
+uploads to `fb_game_bundle`, `GG` (a Gaming user token) to `gg_graph_api`.
+Any other token is refused before a request. Meta's docs put the token in the
+session call's query string; the client sends it as a header instead, so it
+is never in a URL.
+
+The client talks to those three hosts only, over https with TLS verified,
+follows no redirect, and refuses an answer over 4 MiB and a zip over 400 MiB
+or 35000 files. Only a 429 is tried again. The upload and the push are each
+sent once: no answer, a 5xx, a redirect or an answer with no result fails the
+job with a note that Meta may have taken it.
+
+The bundle list gives no processing state, so a listed bundle is taken as
+processed; Meta refuses the push of one that is not, and the job fails with
+Meta's message. A bundle that is not listed in time is left uploaded and not
+live.
+
+Which secrets a run needs is checked by the `gate` job (no permissions, no
+checkout), which reads each only as `secrets.<name> != ''`:
+`fb_upload_token` for any run that is not a dry run, `fb_app_secret` too with
+`push_to_production`. A missing one fails the run.
+
+Inputs:
+- `app_id` (string, default `""`) -- the numeric app id; required
+- `graph_version` (string, default `v24.0`) -- the Graph API version of the session call, `vNN.N`
+- `push_to_production` (boolean, default `false`) -- after the upload, wait for the bundle to be listed and push it; needs `fb_app_secret`
+- `working_directory` (string, default `"."`) -- where the commands run, for a monorepo
+- `bundle_dir` (string, default `dist`) -- the built game, with `index.html` and `fbapp-config.json` at its root, relative to `working_directory`; a tree holding `.git` (a checkout) is refused
+- `build_command` (string, default `""`) -- builds the game; empty for none
+- `test_command` (string, default `""`) -- run after `build_command`; empty for none
+- `dry_run` (boolean, default `false`) -- pack and check the zip and the settings; nothing is sent and no secret is needed
+- `create_release` (boolean, default `false`) -- after an upload, run `create-github-release.yml` for `release_tag`
+- `release_tag` (string, default `""`) -- the existing tag for `create_release`
+- `environment` (string, default `""`) -- GitHub Environment for the `publish` job, not used by a dry run
+- `runner`, `publish_runner` (string, default `ubuntu-latest`)
+- `fetch_depth` (number, default `1`), `submodules` (string, default `"false"`)
+- `concurrency_key` (string, default `""`, which keys on `working_directory`)
+- `timeout_minutes` (number, default `30`)
+
+Secrets:
+- `fb_upload_token` -- a System User access token generated with expiration
+  "Never" (EAA), or a user token (EAA or GG), with admin or developer role on
+  the app. A personal user token has no stated lifetime and does not suit CI.
+- `fb_app_secret` -- the app secret; only with `push_to_production`.
+
+Outputs: `zip_sha256`, `uploaded` and `pushed` (`true` or `false`) and
+`bundle_instance_id` (empty with no upload).
+
+The calling job grants `contents: write`, create_release or not: the
+`release` job declares it, and GitHub refuses a caller that grants less. Each
+secret reaches one step as environment, and the client as environment only;
+it is never an argument, a URL, a file or a log line.
+
+Declare both triggers in the caller, so a lost push event can be run by hand:
+
+```yaml
+on:
+  push:
+    tags: ["*.*.*"]
+  workflow_dispatch:
+
+jobs:
+  instant-game:
+    permissions:
+      contents: write
+    uses: nikolareljin/ci-helpers/.github/workflows/distribute-facebook-instant-games.yml@production
+    with:
+      build_command: npm ci && npm run build
+      bundle_dir: dist
+      app_id: ${{ vars.FB_APP_ID }}
+      push_to_production: true
+    secrets:
+      fb_upload_token: ${{ secrets.FB_UPLOAD_TOKEN }}
+      fb_app_secret: ${{ secrets.FB_APP_SECRET }}
+```
+
 ## artifactory-publish.yml
 
 Workflow: `.github/workflows/artifactory-publish.yml`

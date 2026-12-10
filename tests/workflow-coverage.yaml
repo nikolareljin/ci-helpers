@@ -481,6 +481,18 @@ notes:
     with its REST client against a stand-in Google OAuth, Chrome Web Store,
     AMO and Edge Add-ons on 127.0.0.1: a publish to each, a 429, async
     upload and signing, and writes with no clear answer.
+  distribute-facebook-instant-games.yml: >-
+    Driven as a dry run on `tests/fixtures/distribute-facebook-instant-games`:
+    the gate (a dry run needs no secret), a build and a test command, the zip
+    made from `bundle_dir`, the zip handed to the `publish` job, the sha256
+    check and the settings, with the outputs asserted (a sha256, nothing
+    uploaded or pushed). The Upload and Push steps are skipped there.
+    `tests/facebook_instant_games_verdicts.sh` runs the gate step as written
+    and `scripts/facebook_instant_games.sh` with its client against a
+    stand-in Graph API, rupload and assets API on 127.0.0.1: an upload in
+    each namespace, a push after polling and paging, a 429, and an upload or
+    push with no clear answer. The real Meta hosts are not reached, and the
+    `release` job is not run.
   vscode-publish.yml: >-
     Driven as a dry run on `tests/fixtures/vscode-publish`: the gate (a dry
     run checks both registries with no token), a build and a test command,
