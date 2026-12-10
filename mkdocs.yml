@@ -159,6 +159,7 @@ nav:
       - Release RC PRs: RELEASE_RC_PR.md
       - Apple App Store (Fastlane): APPLE_FASTLANE_PUBLISH.md
       - Google Play (Fastlane): GOOGLE_PLAY_PUBLISH.md
+      - App platforms: distribute.md
       - Security: SECURITY.md
   - About: about.md
   - script-helpers ↗: https://nikolareljin.github.io/script-helpers/

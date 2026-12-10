@@ -37,4 +37,5 @@ Start here:
 - [Release RC PR workflow](RELEASE_RC_PR.md) — auto-opening PRs from release candidate branches; also a reusable `workflow_call` workflow for caller repos.
 - [Apple App Store publishing](APPLE_FASTLANE_PUBLISH.md) — Fastlane + GitHub Actions guidance.
 - [Google Play publishing](GOOGLE_PLAY_PUBLISH.md) — Fastlane + GitHub Actions guidance.
+- [App platforms](distribute.md): Amazon Appstore, Facebook Instant Games, Meta Quest, Unity and LinkedIn, which can be published from CI and which need manual steps.
 - [Security best practices](SECURITY.md) — CI secret handling.
