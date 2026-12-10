@@ -90,7 +90,7 @@ if [[ "$actual" != "$expected" ]]; then
 fi
 echo "Verified $zip (sha256 $actual)"
 
-unzip -q "$work/$zip" -d "$work/cli"
+bash "$script_dir/extract_zip.sh" tree "$work/$zip" "$work/cli"
 cli="$work/cli/dependency-check/bin/dependency-check.sh"
 [[ -f "$cli" && ! -L "$cli" ]] || { echo "::error::$zip holds no dependency-check/bin/dependency-check.sh." >&2; exit 1; }
 
