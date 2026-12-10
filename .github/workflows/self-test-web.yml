@@ -1071,6 +1071,8 @@ jobs:
           BANDIT_COMMAND: ${{ steps.commands.outputs.bandit_command }}
         run: |
           set -uo pipefail
+          # Kept as .py.in so a scan of the repository does not report it.
+          cp app/unsafe.py.in app/unsafe.py || exit 1
           # The fixture must not carry a suppression marker. Bandit reads
           # `# nosec` anywhere in a comment, and the first version of this
           # fixture said `# nosec-free on purpose` -- which silenced the

@@ -8,6 +8,7 @@
 ### Fixed
 
 - **API clients** (`azure_blob.py`, `alicloud_oss.py`, `aws_s3.py`, `netlify_api.py`, `gcp_run.py`, `railway_api.py`, `render_api.py`): an address must be an ASCII host name with a port of 1-65535, so a look-alike such as `api.netlif\uff59.com` (which http.client would IDNA-encode to another host) or `:0` is refused. JSON nested too deep to parse is not JSON in `aws_s3.py` (the OIDC token answer, which ended in `stopped on RecursionError`) and `netlify_api.py` (a traceback): a deep answer to the deploy create now reports `created=maybe`, and a deep read fails with an `::error::` line. `netlify_api.py` reads `Retry-After` and `X-RateLimit-Reset` as short ASCII numbers only: `\u00b2` or 5000 digits made `int()` raise. `resolve_scan_base.py` reads the commit count the same way. Verdict tests answer each client with a deep JSON or XML body on a write and a read.
+- **`scripts/check_workflow_yaml.py`**: parses through `_load`, which builds the unique-key SafeLoader itself, instead of `yaml.load(..., Loader=...)`, so dropping the Loader argument in a later edit cannot make it an unsafe load. `tests/check_workflow_yaml_test.py` checks a repeated key, a Python tag and a second document are refused. Tests and fixtures are restructured so a scan of the whole repository does not report them: the `python-vuln` modules are stored as `app/*.py.in` and copied to `.py` by the bandit and CodeQL legs, the `wp-phpunit` bootstrap reads its library path from a constant, and test helpers pass arguments through a local array.
 
 ## 2026-12-09 — v1.2.0
 

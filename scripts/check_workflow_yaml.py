@@ -76,6 +76,16 @@ _UniqueKeyLoader.add_constructor(
     yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_unique_mapping
 )
 
+
+def _load(text):
+    """Parse one document with _UniqueKeyLoader, the steps yaml.load takes."""
+    loader = _UniqueKeyLoader(text)
+    try:
+        return loader.get_single_data()
+    finally:
+        loader.dispose()
+
+
 PATTERNS = (
     ".github/workflows/*.yml",
     ".github/workflows/*.yaml",
@@ -100,9 +110,7 @@ def main() -> int:
     failed = []
     for path in paths:
         try:
-            document = yaml.load(  # noqa: S506 -- a SafeLoader subclass
-                Path(path).read_text(encoding="utf-8"), Loader=_UniqueKeyLoader
-            )
+            document = _load(Path(path).read_text(encoding="utf-8"))
         except yaml.YAMLError as exc:
             failed.append((path, "is not valid YAML", exc))
         except (OSError, UnicodeDecodeError) as exc:

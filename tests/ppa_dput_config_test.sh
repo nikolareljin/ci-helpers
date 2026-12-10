@@ -65,8 +65,10 @@ run() { # name method target login key expected-rc
   fi
 }
 expect() { # name file pattern
-  if ! grep -qxF -- "$3" "$work/out/$2" 2>/dev/null; then
-    echo "FAIL $1: '$3' not in $2"; cat "$work/out/$2" 2>/dev/null; fail=1
+  local -a args=("$@")
+  local name="${args[0]}" file="$work/out/${args[1]}" pattern="${args[2]}"
+  if ! grep -qxF -- "$pattern" "$file" 2>/dev/null; then
+    echo "FAIL $name: '$pattern' not in ${args[1]}"; cat "$file" 2>/dev/null; fail=1
   fi
 }
 

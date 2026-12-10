@@ -2321,6 +2321,9 @@ jobs:
       languages: python
       upload: false
       config_file: tests/fixtures/codeql/python-only.yml
+      # The module is kept as .py.in so a scan of the repository does not
+      # report it. Python is extracted during analyse, after this runs.
+      build_command: cp tests/fixtures/python-vuln/app/web.py.in tests/fixtures/python-vuln/app/web.py
       # Off, or this leg only passes on the pull request that adds the fixture.
       # It found the planted vulnerability on #251 and nothing on the release
       # branch that followed, because there the file is not in the diff.

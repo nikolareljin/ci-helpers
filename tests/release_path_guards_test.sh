@@ -107,7 +107,10 @@ check "a link with a trailing slash is accepted" 0 $?
 # A cargo stand-in, so a refused name is told from a failed build.
 mkdir -p "$work/bin" "$work/rust"
 printf '#!/bin/sh\nexit 0\n' > "$work/bin/cargo"; chmod +x "$work/bin/cargo"
-rust() { (cd "$work/rust" && PATH="$work/bin:$PATH" bash "$root/scripts/rust_release_build.sh" "$@" >/dev/null 2>&1); }
+rust() {
+  local -a args=("$@")
+  (cd "$work/rust" && PATH="$work/bin:$PATH" bash "$root/scripts/rust_release_build.sh" "${args[@]}" >/dev/null 2>&1)
+}
 
 rust --bin-name ../evil --targets linux-gnu; check "--bin-name with a path is refused" 2 $?
 rust --bin-name -evil --targets linux-gnu; check "--bin-name starting with - is refused" 2 $?

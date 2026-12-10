@@ -55,7 +55,10 @@ jobs:
 EOF
 
 run() {
-  (cd "$work/repo" && PATH="$work/bin:$PATH" STATE="$work/state" bash "$script" "$@") \
+  # Several cases pass no arguments: before bash 4.4, "${args[@]}" on an
+  # empty array is an unbound variable under set -u.
+  local -a args=("$@")
+  (cd "$work/repo" && PATH="$work/bin:$PATH" STATE="$work/state" bash "$script" ${args[@]+"${args[@]}"}) \
     > "$work/out" 2>&1
 }
 expect() { # expect <exit> <description>
