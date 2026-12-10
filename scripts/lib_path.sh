@@ -14,7 +14,8 @@
 #        deploy, gcp_deploy.sh, azure_deploy.sh deploy, alicloud_deploy.sh
 #        deploy, render_deploy.sh deploy, railway_deploy.sh deploy,
 #        npm_publish.sh publish, artifactory_publish.sh publish,
-#        vscode_publish.sh publish, browser_extension_publish.sh publish).
+#        vscode_publish.sh publish, browser_extension_publish.sh publish,
+#        facebook_instant_games.sh upload and push).
 #        PATH is then
 #        the links, /usr/bin and /bin only; the step's PATH is dropped.
 # ENVIRONMENT:

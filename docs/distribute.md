@@ -9,6 +9,9 @@ lists the manual steps where it cannot.
 Workflows: [`distribute-amazon-appstore.yml`](workflows.md#distribute-amazon-appstoreyml).
 The verdicts below are the input for building the others
 (https://github.com/nikolareljin/ci-helpers/issues/130).
+The verdicts below are the input for building the `distribute-*` workflows
+(https://github.com/nikolareljin/ci-helpers/issues/130). Built so far:
+[`distribute-facebook-instant-games.yml`](workflows.md#distribute-facebook-instant-gamesyml).
 
 All sources were checked on 2026-12-10. Vendor pages change; check the source
 again before relying on a verdict.

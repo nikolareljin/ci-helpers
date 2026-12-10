@@ -3689,6 +3689,59 @@ jobs:
         shell: bash
         run: bash tests/amazon_appstore_verdicts.sh
 
+  # distribute-facebook-instant-games end to end as far as a run without a
+  # secret goes: the gate, the fixture built, tested and zipped, the zip
+  # handed to the publish job, the sha256 check and the settings. dry_run
+  # skips the Upload and Push steps; no secret is passed.
+  distribute-facebook-instant-games-dry-run-uploads-nothing:
+    permissions:
+      contents: write
+    uses: ./.github/workflows/distribute-facebook-instant-games.yml
+    with:
+      working_directory: tests/fixtures/distribute-facebook-instant-games
+      bundle_dir: dist
+      build_command: mkdir -p dist && cp index.html fbapp-config.json dist/ && echo 7 > dist/BUILD
+      test_command: grep -qx 7 dist/BUILD
+      app_id: "1234567890"
+      push_to_production: true
+      dry_run: true
+
+  # What the leg above reported. A run that zipped nothing would be green
+  # too.
+  distribute-facebook-instant-games-reports-the-dry-run:
+    needs: distribute-facebook-instant-games-dry-run-uploads-nothing
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: A sha256, nothing uploaded or pushed
+        shell: bash
+        env:
+          SHA256: ${{ needs.distribute-facebook-instant-games-dry-run-uploads-nothing.outputs.zip_sha256 }}
+          UPLOADED: ${{ needs.distribute-facebook-instant-games-dry-run-uploads-nothing.outputs.uploaded }}
+          PUSHED: ${{ needs.distribute-facebook-instant-games-dry-run-uploads-nothing.outputs.pushed }}
+          BUNDLE: ${{ needs.distribute-facebook-instant-games-dry-run-uploads-nothing.outputs.bundle_instance_id }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$SHA256" =~ ^[0-9a-f]{64}$ || "$UPLOADED" != "false" || "$PUSHED" != "false" || -n "$BUNDLE" ]]; then
+            echo "::error::outputs: sha256 '${SHA256}', uploaded '${UPLOADED}', pushed '${PUSHED}', bundle '${BUNDLE}'"
+            exit 1
+          fi
+          echo "the fixture was zipped and checked; nothing was uploaded"
+
+  # The failing direction, the gate's decisions and the steps with the
+  # secrets: the gate step as written and scripts/facebook_instant_games.sh
+  # with its client against a stand-in Meta on 127.0.0.1.
+  distribute-facebook-instant-games-real-verdicts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: The gate, the zip, the refusals, an upload and a push
+        shell: bash
+        run: bash tests/facebook_instant_games_verdicts.sh
+
   # A correct caller passes, with a missing concurrency group made an error.
   # tests/check_caller_workflows_test.sh covers the callers it must refuse.
   workflow-lint-passes-a-correct-caller:
@@ -3726,6 +3779,9 @@ jobs:
       - distribute-amazon-appstore-dry-run-submits-nothing
       - distribute-amazon-appstore-reports-the-dry-run
       - distribute-amazon-appstore-real-verdicts
+      - distribute-facebook-instant-games-dry-run-uploads-nothing
+      - distribute-facebook-instant-games-reports-the-dry-run
+      - distribute-facebook-instant-games-real-verdicts
       - workflow-coverage-is-declared
       - docs-cover-the-tree
       - engine-inputs-gate-refuses-a-dropped-forward
