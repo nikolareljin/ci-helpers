@@ -5,7 +5,7 @@ name: Dependabot auto-merge
 # itself waits for the branch protection's required checks.
 #
 # Call it from a workflow on `pull_request`. Nothing from the pull request is
-# checked out or run: the update type is read from the head commit's
+# checked out or run (the one checkout is this library's outbound guard): the update type is read from the head commit's
 # `updated-dependencies` block through the API.
 on:
   workflow_call:
@@ -26,11 +26,11 @@ permissions: {}
 
 jobs:
   automerge:
-    # Dependabot opened the pull request, Dependabot triggered the run, and the
-    # head branch is in this repository (not a fork).
+    # Dependabot opened the pull request and the head branch is in this
+    # repository (not a fork). The decision step also requires that
+    # Dependabot triggered the run (github.actor).
     if: >-
       ${{ github.event_name == 'pull_request'
-      && github.actor == 'dependabot[bot]'
       && github.event.pull_request.user.login == 'dependabot[bot]'
       && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
@@ -41,6 +41,68 @@ jobs:
       contents: write
       pull-requests: write
     steps:
+      # The library's own outbound guard, at this workflow's commit. Nothing
+      # from the pull request is checked out.
+      - name: Check out trusted outbound guard
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-helpers-security
+          sparse-checkout: |
+            .github/actions/publication-guard
+            vendor/script-helpers
+          persist-credentials: false
+
+      - name: Verify outbound guard revision
+        shell: bash
+        env:
+          TRUSTED_SHA: ${{ job.workflow_sha }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+        run: |
+          set -euo pipefail
+          git=; for g in /usr/bin/git /mingw64/bin/git.exe /clangarm64/bin/git.exe /cmd/git.exe; do if [[ -x "$g" ]]; then git="$g"; break; fi; done; [[ -n "$git" ]] || { echo "::error::no git at a fixed path"; exit 1; }
+          genv=(/usr/bin/env -i PATH=/usr/bin:/bin); [[ ! -x /usr/bin/cygpath ]] || genv=(/usr/bin/env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_COMMON_DIR -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_EXEC_PATH)
+          [[ "$TRUSTED_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$("${genv[@]}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$git" -c core.fsmonitor= -c core.hooksPath=/dev/null -C .ci-helpers-security rev-parse HEAD)" == "$TRUSTED_SHA" ]] || exit 1
+
+      - name: Guard outbound Git writes
+        uses: ./.ci-helpers-security/.github/actions/publication-guard
+        env:
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+
       - name: Read the pull request's commits
         shell: bash
         env:
@@ -57,6 +119,7 @@ jobs:
         env:
           COMMITS_FILE: ${{ runner.temp }}/dependabot-commits.json
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          ACTOR: ${{ github.actor }}
           ALLOW_MINOR: ${{ inputs.allow_minor }}
           MERGE_METHOD: ${{ inputs.merge_method }}
         run: |
@@ -93,8 +156,10 @@ jobs:
               return entries
 
 
-          def decide(commits, head_sha, allow_minor):
+          def decide(actor, commits, head_sha, allow_minor):
               """(merge, reason). Anything not shown to be safe is refused."""
+              if actor != BOT:
+                  return False, f"the run was triggered by {actor}, not Dependabot"
               if len(commits) != 1:
                   return False, f"{len(commits)} commits; only a single Dependabot commit is merged"
               commit = commits[0]
@@ -124,7 +189,7 @@ jobs:
               sys.exit(1)
           with open(os.environ["COMMITS_FILE"], encoding="utf-8") as fh:
               commits = json.load(fh)
-          merge, reason = decide(commits, os.environ["HEAD_SHA"], os.environ["ALLOW_MINOR"] == "true")
+          merge, reason = decide(os.environ["ACTOR"], commits, os.environ["HEAD_SHA"], os.environ["ALLOW_MINOR"] == "true")
           print(("Auto-merge: " if merge else "Not auto-merged: ") + reason)
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"merge={'true' if merge else 'false'}\n")

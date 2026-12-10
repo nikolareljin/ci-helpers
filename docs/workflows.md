@@ -6543,11 +6543,13 @@ Inputs:
 - `allow_minor` (boolean, default `false`) - also auto-merge a semver-minor update. A grouped pull request is merged only when every update in it is a patch, whatever this says. A major update is never merged.
 - `merge_method` (string, default `squash`) - `merge`, `squash` or `rebase`; any other value fails the job
 
-The job runs only when the event is `pull_request`, `github.actor` and the pull
-request's author are both `dependabot[bot]`, and the head branch is in the
-same repository. It checks out nothing and runs nothing from the pull request.
-It reads the pull request's commits through the API and refuses unless there
-is exactly one, it is the head, Dependabot authored it, its signature is
+The job runs only when the event is `pull_request`, the pull request's author
+is `dependabot[bot]` and the head branch is in the same repository. It checks
+out nothing from the pull request and runs none of its code; the only checkout
+is this library's outbound guard, at the workflow's commit. It refuses unless
+`github.actor` is `dependabot[bot]`, then reads the pull request's commits
+through the API and refuses unless there is exactly one, it is the head,
+Dependabot authored it, its signature is
 verified, and the `update-type` of every entry in its `updated-dependencies`
 block is allowed. An entry without `update-type` is refused. It then runs
 `gh pr review --approve` and `gh pr merge --auto --match-head-commit <sha>`, so

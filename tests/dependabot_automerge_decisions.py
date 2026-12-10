@@ -67,6 +67,7 @@ CASES = [
      "a key before the first entry ends the block"),
     ([commit(message(("a", "minor"), ("b", "minor")))], "true", "squash", "false",
      "a grouped update of minors, even with opt-in"),
+    ([ONE_PATCH], "false", "squash", "false", "a run someone else triggered", "someone"),
     ([ONE_PATCH], "false", "rebase", "true", "rebase is a merge method"),
     ([ONE_PATCH], "false", "squash; rm -rf /", None, "an unknown merge method fails the step"),
 ]
@@ -94,7 +95,6 @@ def check_shape():
         problems.append(f"job permissions are {job.get('permissions')}")
     cond = " ".join(job.get("if", "").split())
     for need in ("github.event_name == 'pull_request'",
-                 "github.actor == 'dependabot[bot]'",
                  "github.event.pull_request.user.login == 'dependabot[bot]'",
                  "github.event.pull_request.head.repo.full_name == github.repository"):
         if need not in cond:
@@ -102,19 +102,24 @@ def check_shape():
     if " || " in cond:
         problems.append("job if: has an ||")
     for step in job["steps"]:
-        if "uses" in step:
-            problems.append(f"step {step.get('name')!r} uses an action; nothing is checked out")
+        uses = step.get("uses")
+        if uses is None or uses == "./.ci-helpers-security/.github/actions/publication-guard":
+            continue
+        w = step.get("with") or {}
+        if not (uses.startswith("actions/checkout@") and w.get("repository") == "${{ job.workflow_repository }}"
+                and w.get("ref") == "${{ job.workflow_sha }}" and w.get("path") == ".ci-helpers-security"):
+            problems.append(f"step {step.get('name')!r} uses {uses}; only the library's guard is checked out")
     return problems
 
 
-def run(script, commits, allow_minor, method):
+def run(script, commits, allow_minor, method, actor=BOT):
     with tempfile.TemporaryDirectory() as tmp:
         commits_file = os.path.join(tmp, "commits.json")
         out = os.path.join(tmp, "out")
         with open(commits_file, "w", encoding="utf-8") as fh:
             json.dump(commits, fh)
         open(out, "w").close()
-        env = {"PATH": os.environ["PATH"], "COMMITS_FILE": commits_file, "HEAD_SHA": HEAD,
+        env = {"PATH": os.environ["PATH"], "COMMITS_FILE": commits_file, "HEAD_SHA": HEAD, "ACTOR": actor,
                "ALLOW_MINOR": allow_minor, "MERGE_METHOD": method, "GITHUB_OUTPUT": out}
         proc = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
         if proc.returncode != 0:
@@ -129,8 +134,9 @@ def main():
     for problem in check_shape():
         print(f"FAIL {problem}")
         failed += 1
-    for commits, allow_minor, method, want, why in CASES:
-        got, log = run(script, commits, allow_minor, method)
+    for case in CASES:
+        commits, allow_minor, method, want, why = case[:5]
+        got, log = run(script, commits, allow_minor, method, *case[5:])
         ok = got == want
         failed += not ok
         print(f"{'ok  ' if ok else 'FAIL'} {why}: merge={got} (want {want})")
