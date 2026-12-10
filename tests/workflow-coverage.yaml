@@ -471,14 +471,15 @@ notes:
   vscode-publish.yml: >-
     Driven as a dry run on `tests/fixtures/vscode-publish`: the gate (a dry
     run checks both registries with no token), a build and a test command,
-    `vsce package` with the pinned vsce, the .vsix handed to the
+    the fixture's package_command writing the .vsix, the .vsix handed to the
     `marketplace` and `openvsx` jobs, the sha256 check, and the Marketplace
     and Open VSX asked whether the version exists (it does not), with the
     outputs asserted (id, version, a sha256, nothing published). The steps
     that read the tokens are skipped there. `tests/vscode_publish_verdicts.sh`
     runs the gate step as written for each mix of tokens, and
-    `scripts/vscode_publish.sh` against a stand-in Marketplace and Open VSX
-    on 127.0.0.1 with a stand-in vsce and ovsx.
+    `scripts/vscode_publish.sh` with its REST client against a stand-in
+    Marketplace and Open VSX on 127.0.0.1: create, update, a 429, and an
+    upload with no clear answer.
   npm-publish.yml: >-
     Driven as a dry run on `tests/fixtures/npm-publish`: a build command, the
     package packed, the tarball handed to the `publish` job, the sha256

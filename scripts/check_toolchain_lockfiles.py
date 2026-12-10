@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""Check that the fastlane, wrangler and vsce/ovsx lockfiles match toolchain-pins.env.
+"""Check that the fastlane and wrangler lockfiles match toolchain-pins.env.
 
     python3 scripts/check_toolchain_lockfiles.py              # this repository
     python3 scripts/check_toolchain_lockfiles.py --root DIR   # a tree elsewhere
 
-scripts/install_fastlane.sh, scripts/setup_wrangler.sh and
-scripts/setup_vscode_publish.sh refuse a mismatch,
+scripts/install_fastlane.sh and scripts/setup_wrangler.sh refuse a mismatch,
 but only inside a release or deploy job of a caller. This runs on every pull
 request, so a bump that moves the pin and not the lockfile (or the reverse)
 fails here first.
@@ -18,10 +17,6 @@ Checked:
   wrangler  scripts/wrangler/package.json and package-lock.json (root
             dependency and node_modules/wrangler) pin WRANGLER_VERSION from
             the registry tarball of that version.
-  vsce      scripts/vscode-publish/package.json and package-lock.json pin
-  ovsx      @vscode/vsce at VSCE_VERSION and ovsx at OVSX_VERSION from the
-            registry tarballs of those versions, and every entry of the
-            lockfile is a registry.npmjs.org tarball with a sha512 integrity.
 
 EXIT_CODES:
   0  everything matches
@@ -93,39 +88,13 @@ def check_wrangler(root: Path, pins: dict[str, str]) -> list[str]:
     return out
 
 
-def check_vscode_publish(root: Path, pins: dict[str, str]) -> list[str]:
-    out: list[str] = []
-    d = root / "scripts/vscode-publish"
-    pkg = json.loads((d / "package.json").read_text(encoding="utf-8"))
-    lock = json.loads((d / "package-lock.json").read_text(encoding="utf-8"))
-    pkgs = lock.get("packages") or {}
-    for name, key, tarball in (("@vscode/vsce", "VSCE_VERSION", "@vscode/vsce/-/vsce"), ("ovsx", "OVSX_VERSION", "ovsx/-/ovsx")):
-        version = pins.get(key, "")
-        if not version:
-            out.append(f"toolchain-pins.env has no {key}")
-            continue
-        url = f"https://registry.npmjs.org/{tarball}-{version}.tgz"
-        if (pkg.get("dependencies") or {}).get(name) != version:
-            out.append(f"scripts/vscode-publish/package.json does not pin {name} {version}")
-        if ((pkgs.get("") or {}).get("dependencies") or {}).get(name) != version:
-            out.append(f"scripts/vscode-publish/package-lock.json root does not pin {name} {version}")
-        entry = pkgs.get(f"node_modules/{name}") or {}
-        if entry.get("version") != version or entry.get("resolved") != url:
-            out.append(f"scripts/vscode-publish/package-lock.json does not lock {name} {version} from {url}")
-    for k, p in pkgs.items():
-        if k and (p.get("link") or not str(p.get("resolved", "")).startswith("https://registry.npmjs.org/")
-                  or not str(p.get("integrity", "")).startswith("sha512-")):
-            out.append(f"scripts/vscode-publish/package-lock.json entry {k} is not a registry tarball with a sha512 integrity")
-    return out
-
-
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--root", default=str(Path(__file__).resolve().parent.parent))
     root = Path(ap.parse_args().root)
     try:
         pins = read_pins(root / "toolchain-pins.env")
-        findings = check_fastlane(root, pins) + check_wrangler(root, pins) + check_vscode_publish(root, pins)
+        findings = check_fastlane(root, pins) + check_wrangler(root, pins)
     except (OSError, ValueError) as exc:
         print(f"check_toolchain_lockfiles: {exc}", file=sys.stderr)
         return 2

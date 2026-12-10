@@ -334,7 +334,8 @@ token or password in one step, which uploads the collected files after a
 manifest check, with no CLI),
 `vscode-publish.yml` (`gate`, which sees each token only as `!= ''`, then
 `pack`, then `marketplace` and `openvsx`, each with its one token in one
-step, which publishes the packed .vsix after a sha256 check),
+step, which uploads the packed .vsix over the registry's REST API after a
+sha256 check, with no CLI),
 `ppa-deb.yml` (`build`, then `ppa` with the GPG and Launchpad keys) and
 `manifest-version.yml` (`version`, then `tag-and-dispatch` with the write
 token), `docker-multiarch.yml` (`build` to an OCI layout, then `push`

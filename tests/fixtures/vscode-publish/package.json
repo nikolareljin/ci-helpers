@@ -1,7 +1,7 @@
 {
   "name": "vscode-publish-fixture",
   "displayName": "ci-helpers vscode-publish fixture",
-  "description": "Packed by the vscode-publish.yml self-test. Never published.",
+  "description": "Packed by the vscode-publish.yml self-test with make_vsix.py. Never published.",
   "publisher": "ci-helpers-fixture",
   "version": "0.0.1",
   "license": "MIT",
@@ -13,8 +13,5 @@
     "vscode": "^1.90.0"
   },
   "main": "./extension.js",
-  "activationEvents": [],
-  "scripts": {
-    "vscode:prepublish": "test -f BUILD"
-  }
+  "activationEvents": []
 }

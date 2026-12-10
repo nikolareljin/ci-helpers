@@ -3097,21 +3097,28 @@ jobs:
 
 Workflow: `.github/workflows/vscode-publish.yml`
 
-Purpose: Publish a VS Code extension to the Visual Studio Marketplace (`vsce`)
-and to Open VSX (`ovsx`). The `pack` job (`contents: read`, no secret) checks
-out the caller, runs `build_command` and `test_command`, then `vsce package`,
-and records the .vsix's id (`publisher.name`), version and sha256. The
-extension's `vscode:prepublish` script runs there. The `marketplace` and
-`openvsx` jobs (`contents: read`) check out nothing of the caller's and run
-none of its code: each checks the .vsix against that sha256, refuses a version
-its registry already has, and then one step, the only one that reads its
-token, runs `vsce publish --packagePath` or `ovsx publish --packagePath` on
-the file. Publishing a packaged .vsix runs no package script.
+Purpose: Publish a VS Code extension to the Visual Studio Marketplace and to
+Open VSX. The `pack` job (`contents: read`, no secret) checks out the caller,
+runs `build_command`, `test_command` and `package_command`, which writes one
+.vsix into `$VSIX_OUT` with the caller's own vsce (a devDependency from its
+own lockfile; the library installs nothing for it), and records the .vsix's
+id (`publisher.name`), version and sha256, read from the file. The
+`marketplace` and `openvsx` jobs (`contents: read`) check out nothing of the
+caller's, run none of its code and have no Node, vsce or ovsx: each checks
+the .vsix against that sha256, refuses a version its registry already has,
+and then one step, the only one that reads its token, uploads the file over
+the registry's REST API with `scripts/vscode_publish.py` (Python standard
+library).
 
-`vsce` and `ovsx` are the versions in `toolchain-pins.env`: each tarball is
-checked against its sha256 there, and both are installed with
-`npm ci --ignore-scripts` from `scripts/vscode-publish/package-lock.json`,
-which pins every dependency by integrity.
+The client talks to `marketplace.visualstudio.com` or `open-vsx.org` only,
+over https with TLS verified, follows no redirect and refuses an answer over
+4 MiB and a .vsix over 256 MiB. The Marketplace upload is a `POST` (a new
+extension) or `PUT` (a new version) to
+`/_apis/gallery/publishers/<publisher>/extensions[/<name>]` with
+`api-version=7.2-preview.2`, with Basic auth as vsce sends it; Open VSX is a
+`POST /api/-/publish` with `Authorization: Bearer`. Only a 429 is tried
+again. An upload that gets no answer, a 5xx, a redirect or an answer that is
+not JSON is not sent again, and the job says the registry may have taken it.
 
 Which registries a run publishes to is decided by the `gate` job. A job-level
 `if:` cannot read `secrets`, and a workflow that tries is rejected by GitHub,
@@ -3122,10 +3129,10 @@ registry with no token is skipped with a notice. With neither token, and no
 
 Inputs:
 - `working_directory` (string, default `"."`) -- the extension directory, for a monorepo
-- `node_version` (string, default `"22"`) -- Node for every job; vsce and ovsx need 22 or later
-- `build_command` (string, default `"npm ci"`) -- run before the tests and `vsce package`
-- `test_command` (string, default `""`) -- run after `build_command`, before `vsce package`; empty for none
-- `dependencies` (boolean, default `true`) -- `false` passes `--no-dependencies` to `vsce package`, for a bundled extension
+- `node_version` (string, default `"22"`) -- Node for the `pack` job
+- `build_command` (string, default `"npm ci"`) -- run before the tests and the packaging
+- `test_command` (string, default `""`) -- run after `build_command`; empty for none
+- `package_command` (string, default `npx --no-install vsce package --out "$VSIX_OUT/"`) -- writes one .vsix into `$VSIX_OUT`
 - `publish_marketplace` (boolean, default `true`) -- `false` turns the Marketplace off
 - `publish_openvsx` (boolean, default `true`) -- `false` turns Open VSX off
 - `dry_run` (boolean, default `false`) -- pack, check the .vsix and ask both registries whether the version exists; nothing is published and no token is needed
@@ -3148,16 +3155,17 @@ and `openvsx_published` (`true` or `false`).
 The calling job must grant `contents: write`, with `create_release` or
 without: the `release` job declares it, and GitHub refuses a caller that
 grants less at startup. Only that job holds it. Each token reaches its
-publish step as environment, and the tool as environment only, with nothing
-else of the step's; it is never an argument or a file.
+publish step as environment, and the client as environment only, with
+nothing else of the step's; it is never an argument, a file or a log line.
 
-Refused before anything is sent: a .vsix whose sha256, id or version is not
-the `pack` job's, a version that is not X.Y.Z (the Marketplace takes no
-prerelease or build suffix), a member twice, a path outside the package or a
-link in the .vsix, an `extension.vsixmanifest` that names another extension
-than `package.json`, and a version the registry already has. A registry that
-gives no clear answer fails the job. After the publish, a version the
-registry does not list yet is a warning.
+Refused before anything is sent: no .vsix in `$VSIX_OUT` or more than one, a
+.vsix whose sha256, id or version is not the `pack` job's, a version that is
+not X.Y.Z (the Marketplace takes no prerelease or build suffix), an entry
+twice, an absolute or `..` path, a backslash or a link in the .vsix, an
+`extension.vsixmanifest` that names another extension than `package.json`,
+and a version the registry already has. A registry that gives no clear answer
+fails the job. After the publish, a version the registry does not list yet is
+a warning.
 
 Declare both triggers in the caller. `workflow_dispatch` is not optional: when
 GitHub drops a push event, no run is created and the event is not replayed,

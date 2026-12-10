@@ -3505,8 +3505,8 @@ jobs:
         run: bash tests/artifactory_publish_verdicts.sh
 
   # vscode-publish end to end as far as a run without a token goes: the
-  # gate (a dry run checks both registries), the fixture built and tested,
-  # `vsce package` with the pinned vsce, the .vsix handed to both publish
+  # gate (a dry run checks both registries), the fixture built, tested and
+  # packed by its own package_command, the .vsix handed to both publish
   # jobs, the sha256 check, and the Marketplace and Open VSX asked whether
   # the version exists (it does not). dry_run skips the steps that read the
   # tokens; none is passed. A failure that names `no answer` or an HTTP 5xx
@@ -3522,7 +3522,7 @@ jobs:
       working_directory: tests/fixtures/vscode-publish
       build_command: echo 7 > BUILD
       test_command: grep -qx 7 BUILD
-      dependencies: false
+      package_command: python3 make_vsix.py "$VSIX_OUT"
       dry_run: true
 
   # What the leg above reported. A run that packed nothing would be green
@@ -3551,8 +3551,8 @@ jobs:
 
   # The failing direction, the gate's decisions and the steps with the
   # tokens, which `uses:` cannot express: the gate step as written and
-  # scripts/vscode_publish.sh against a stand-in Marketplace and Open VSX
-  # on 127.0.0.1, with a stand-in vsce and ovsx.
+  # scripts/vscode_publish.sh and its REST client against a stand-in
+  # Marketplace and Open VSX on 127.0.0.1.
   vscode-publish-real-verdicts:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -3560,12 +3560,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
         with:
           persist-credentials: false
-      - name: Setup Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 @ 2026-12-03
-        with:
-          node-version: "22"
-          cache: ""
-          package-manager-cache: false
       - name: The gate, the .vsix, the refusals and a publish
         shell: bash
         run: bash tests/vscode_publish_verdicts.sh

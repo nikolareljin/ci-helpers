@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # SCRIPT: vscode_publish.sh
 # DESCRIPTION: The library steps of vscode-publish.yml: describe the .vsix
-#              `vsce package` made, check a publish before anything is
+#              the caller's package_command made, check a publish before anything is
 #              sent, and publish that .vsix, as it is, to the Visual Studio
-#              Marketplace (vsce) or Open VSX (ovsx).
+#              Marketplace or Open VSX, over their REST APIs.
 #
 #   stage    Read the one *.vsix in OUT_DIR (scripts/vscode_publish.py
 #            info). Writes extension_id (publisher.name), version, vsix
@@ -11,22 +11,22 @@
 #   plan     Check VSIX against EXPECT_SHA256, EXPECT_ID and
 #            EXPECT_VERSION, then ask REGISTRY whether the version exists:
 #            one that does is refused. No secret is read.
-#   publish  The checks of plan, then `vsce publish --packagePath` or
-#            `ovsx publish --packagePath` on the .vsix, from a private
-#            directory, with the one token in the tool's environment and
-#            nothing else of the step's. Publishing a packaged .vsix runs
-#            no package script. Then the registry is asked again; a version
-#            it does not list yet is a warning. Writes published=true.
+#   publish  The checks of plan, then scripts/vscode_publish.py publish
+#            uploads the .vsix over the registry's REST API, with the one
+#            token in its environment and nothing else of the step's. No
+#            vsce, ovsx or package script runs. Then the registry is asked
+#            again; a version it does not list yet is a warning. Writes
+#            published=true. An upload with no clear answer says the
+#            registry may have taken it.
 #
-#   OUT_DIR          stage: the directory `vsce package` wrote into
+#   OUT_DIR          stage: the directory package_command wrote into
 #   VSIX             plan, publish: the .vsix to publish
 #   EXPECT_SHA256    plan, publish: its sha256, as stage reported it
 #   EXPECT_ID        plan, publish: publisher.name, as stage reported it
 #   EXPECT_VERSION   plan, publish: the version, as stage reported it
 #   REGISTRY         plan, publish: marketplace or openvsx
-#   NODE_BIN         publish: the node that runs the tool (absolute path)
-#   TOOL_JS          publish: the vsce or ovsx CLI script
-#                    (scripts/setup_vscode_publish.sh)
+#   MARKETPLACE_URL  http://127.0.0.1:<port> for a test (scripts/vscode_publish.py)
+#   OPENVSX_URL      the same, for Open VSX
 #   VSCE_PAT         publish, marketplace: the Marketplace token
 #   OVSX_PAT         publish, openvsx: the Open VSX token
 #   LISTED_TRIES     publish: how often to ask whether the version is
@@ -34,7 +34,7 @@
 # USAGE: env OUT_DIR=/tmp/out bash scripts/vscode_publish.sh stage
 #        env VSIX=... EXPECT_SHA256=... EXPECT_ID=... EXPECT_VERSION=... \
 #          REGISTRY=marketplace bash scripts/vscode_publish.sh plan
-#        env ... NODE_BIN=... TOOL_JS=... VSCE_PAT=... bash scripts/vscode_publish.sh publish
+#        env ... VSCE_PAT=... bash scripts/vscode_publish.sh publish
 # EXIT: 0 done, 1 refused or failed, 2 usage.
 # ----------------------------------------------------
 # Functions the caller exported, before the first command: one named
@@ -56,8 +56,7 @@ set +xv
 # name would stay exported, a `local` included, and hand its value to the
 # tool.
 unset -v here cleanup_dir found info publisher name version sha registry label
-unset -v home rc token_var token tool try tries n
-unset -v CI VSCE_STORE OVSX_STORE OVSX_TRUSTED_PUBLISHING
+unset -v rc token_var token try tries n log client
 unset -v LC_ALL
 export LC_ALL=C
 
@@ -86,7 +85,8 @@ stage() {
   local found=() info
   [[ -n "${OUT_DIR:-}" && -d "$OUT_DIR" && ! -L "$OUT_DIR" ]] || fail "OUT_DIR is not a directory"
   while IFS= read -r info; do found+=("$info"); done < <(find "$OUT_DIR" -mindepth 1 -maxdepth 1 -print)
-  [[ ${#found[@]} == 1 ]] || fail "vsce package should leave one .vsix in OUT_DIR; found ${#found[@]} entries"
+  [[ ${#found[@]} != 0 ]] || fail "package_command wrote no .vsix to \$VSIX_OUT ($OUT_DIR); pass --out \"\$VSIX_OUT/\" to vsce package"
+  [[ ${#found[@]} == 1 ]] || fail "package_command should leave one .vsix in \$VSIX_OUT; found ${#found[@]} entries"
   [[ "${found[0]}" == *.vsix && -f "${found[0]}" && ! -L "${found[0]}" ]] || fail "OUT_DIR holds '${found[0]##*/}', not a .vsix"
   read_vsix "${found[0]}"
   sha="$(sha256_of "${found[0]}")"
@@ -137,7 +137,7 @@ plan() {
 }
 
 publish() {
-  local token_var token tool try tries
+  local token_var token try tries rc log client
   check_settings
   case "$registry" in
     marketplace) token_var=VSCE_PAT; token="${VSCE_PAT:-}" ;;
@@ -145,34 +145,32 @@ publish() {
   esac
   [[ -n "$token" ]] || fail "no $token_var; the gate job runs this job only with one"
   case "$token" in *[[:space:]]*|*[[:cntrl:]]*) fail "$token_var holds whitespace" ;; esac
-  case "${NODE_BIN:-}" in /*) ;; *) fail "NODE_BIN must be an absolute path" ;; esac
-  [[ -x "$NODE_BIN" && -f "$NODE_BIN" ]] || fail "NODE_BIN '$NODE_BIN' is not an executable file"
-  case "${TOOL_JS:-}" in /*) ;; *) fail "TOOL_JS must be an absolute path" ;; esac
-  [[ -f "$TOOL_JS" && ! -L "$TOOL_JS" ]] || fail "TOOL_JS '$TOOL_JS' is not a file"
   tries="${LISTED_TRIES:-6}"
   [[ "$tries" =~ ^[0-9]+$ ]] || fail "LISTED_TRIES must be a number"
   refuse_existing
 
-  # A private HOME and working directory: no .npmrc, .vsce or ovsx store
-  # of anyone's is read, and the file stores the tools fall back to are
-  # removed on exit.
-  home="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/vscode-publish.XXXXXX")"
-  cleanup_dir="$home"
-  chmod 700 "$home"
-  # Taken before the scrub below, which unsets NODE_BIN, TOOL_JS and VSIX.
-  tool=("$NODE_BIN" "$TOOL_JS" publish --packagePath "$VSIX")
-  # The tool's environment: every exported name but the token is dropped,
-  # and the token is never an argument (argv is readable by every process
-  # on the machine).
+  # The client's environment: every exported name but the token and the
+  # registry URLs is dropped, and the token is never an argument (argv is
+  # readable by every process on the machine). The client removes it from
+  # its own environment once read.
+  log="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/vscode-publish.XXXXXX")"
+  cleanup_dir="$log"
+  # Taken before the scrub below, which unsets VSIX.
+  client=(python3 -I "$here/vscode_publish.py" publish "$registry" "$VSIX" "$publisher" "$name" "$version")
+  rc=0
   (
-    cd "$home"
     while IFS= read -r n; do
-      [[ "$n" == "$token_var" ]] || unset -v "$n" 2>/dev/null || :
+      case "$n" in "$token_var"|MARKETPLACE_URL|OPENVSX_URL) ;; *) unset -v "$n" 2>/dev/null || : ;; esac
     done < <(compgen -e)
-    export PATH=/usr/bin:/bin HOME="$home" LANG=C.UTF-8 CI=true
-    export VSCE_STORE=file OVSX_STORE=file OVSX_TRUSTED_PUBLISHING=false
-    exec "${tool[@]}"
-  ) || fail "publishing $publisher.$name@$version to $label failed (above)"
+    export PATH=/usr/bin:/bin LANG=C.UTF-8
+    exec "${client[@]}"
+  ) > "$log" || rc=$?
+  if grep -qx 'unsure=upload' "$log"; then
+    echo "::error::vscode_publish: $label may have taken $publisher.$name@$version: the upload got no clear answer (above). Check the registry before running this again."
+    exit 1
+  fi
+  [[ "$rc" == 0 ]] && grep -qx 'published=true' "$log" \
+    || fail "publishing $publisher.$name@$version to $label failed (above)"
   output "published=true"
   for (( try = 1; try <= tries; try++ )); do
     if version_listed; then

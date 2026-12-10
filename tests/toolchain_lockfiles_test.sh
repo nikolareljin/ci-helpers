@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SCRIPT: toolchain_lockfiles_test.sh
 # DESCRIPTION: scripts/check_toolchain_lockfiles.py passes on this tree and
-#              fails on a copy where one of the fastlane, wrangler, vsce or ovsx pins and
+#              fails on a copy where one of the fastlane or wrangler pins and
 #              its lockfile disagree.
 # USAGE: bash tests/toolchain_lockfiles_test.sh
 # ----------------------------------------------------
@@ -20,7 +20,7 @@ fi
 fresh() {
   rm -rf "${work:?}/t"; mkdir -p "$work/t/scripts"
   cp "$root/toolchain-pins.env" "$work/t/"
-  cp -r "$root/scripts/fastlane" "$root/scripts/wrangler" "$root/scripts/vscode-publish" "$work/t/scripts/"
+  cp -r "$root/scripts/fastlane" "$root/scripts/wrangler" "$work/t/scripts/"
 }
 
 # expect <name> <rc> <pattern>; the tree in $work/t is already edited
@@ -45,11 +45,6 @@ expect "bundler digest pin differs from the lockfile's" 1 "CHECKSUMS has ['bundl
 fresh; sed -i 's/^WRANGLER_VERSION=.*/WRANGLER_VERSION=0.0.1/' "$work/t/toolchain-pins.env"
 expect "wrangler pin ahead of package.json" 1 "package.json does not pin wrangler 0.0.1"
 
-fresh; sed -i 's/^VSCE_VERSION=.*/VSCE_VERSION=0.0.1/' "$work/t/toolchain-pins.env"
-expect "vsce pin ahead of package.json" 1 "package.json does not pin @vscode/vsce 0.0.1"
-fresh; sed -i 's/^OVSX_VERSION=.*/OVSX_VERSION=0.0.1/' "$work/t/toolchain-pins.env"
-expect "ovsx pin ahead of package.json" 1 "package.json does not pin ovsx 0.0.1"
-
 # Lockfile moved, pin not.
 fresh; sed -i 's/^gem "fastlane", ".*"$/gem "fastlane", "0.0.1"/' "$work/t/scripts/fastlane/Gemfile"
 expect "Gemfile ahead of pin" 1 "Gemfile does not pin fastlane"
@@ -64,21 +59,6 @@ d["packages"]["node_modules/wrangler"]["resolved"] = "https://example.invalid/wr
 json.dump(d, open(p, "w"))
 EOF
 expect "wrangler from another URL" 1 "does not lock wrangler"
-
-fresh; python3 - "$work/t/scripts/vscode-publish/package-lock.json" <<'EOF2'
-import json, sys
-p = sys.argv[1]; d = json.load(open(p))
-d["packages"]["node_modules/ovsx"]["resolved"] = "https://example.invalid/ovsx.tgz"
-json.dump(d, open(p, "w"))
-EOF2
-expect "ovsx from another URL" 1 "does not lock ovsx"
-fresh; python3 - "$work/t/scripts/vscode-publish/package-lock.json" <<'EOF2'
-import json, sys
-p = sys.argv[1]; d = json.load(open(p))
-d["packages"]["node_modules/semver"]["integrity"] = "sha1-AAAA"
-json.dump(d, open(p, "w"))
-EOF2
-expect "a vsce dependency without a sha512 integrity" 1 "entry node_modules/semver is not a registry tarball"
 
 # A missing file is exit 2, not a pass.
 fresh; rm "$work/t/scripts/wrangler/package-lock.json"

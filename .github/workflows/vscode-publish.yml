@@ -1,6 +1,6 @@
 name: vscode-publish
 # Publish a VS Code extension: package it once, then publish that .vsix, as
-# it is, to the Visual Studio Marketplace (vsce) and to Open VSX (ovsx).
+# it is, to the Visual Studio Marketplace and to Open VSX over their REST APIs.
 #
 # Jobs:
 #   gate         No checkout, no token. Sees only whether each token was
@@ -10,26 +10,23 @@ name: vscode-publish
 #                with no token is skipped with a notice; with neither token
 #                and no dry_run the run fails, since it would publish nothing.
 #   pack         `contents: read`, no secret. Checks out the caller, runs
-#                `build_command` and `test_command`, then `vsce package` (the
-#                extension's `vscode:prepublish` script runs here), and
-#                records the .vsix's id, version and sha256. Nothing is
-#                rebuilt after this job.
+#                `build_command`, `test_command` and `package_command` (the
+#                caller's own vsce, from its own lockfile, writes the .vsix
+#                into $VSIX_OUT), and records the .vsix's id, version and
+#                sha256, read from the file. Nothing is rebuilt after this
+#                job.
 #   marketplace  The only job with the Marketplace token, and only in its
 #   openvsx      publish step; each job the same for its registry and token.
-#                No checkout of the caller's repository and none of its code:
-#                the .vsix is checked against the recorded sha256, the
-#                registry is asked whether the version exists (one that does
-#                is refused), and `vsce publish --packagePath` or `ovsx
-#                publish --packagePath` publishes the file. Publishing a
-#                packaged .vsix runs no package script, and vsce and ovsx are
-#                installed with `npm ci --ignore-scripts`. With `dry_run` the
-#                step with the token is skipped.
+#                No checkout of the caller's repository and none of its code,
+#                no Node and no vsce or ovsx: the .vsix is checked against the
+#                recorded sha256, the registry is asked whether the version
+#                exists (one that does is refused), and
+#                scripts/vscode_publish.py uploads the file over the
+#                registry's REST API (Python standard library, the two
+#                registry hosts only, TLS verified, no redirect followed).
+#                With `dry_run` the step with the token is skipped.
 #   release      create_release: create-github-release.yml for the tag
 #                `<version>`, after at least one registry published.
-#
-# vsce and ovsx are the versions pinned in toolchain-pins.env, checked by
-# sha256 and installed from scripts/vscode-publish/package-lock.json, which
-# pins every dependency by integrity.
 #
 # The calling job grants `contents: write`, create_release or not: the
 # release job declares it, and GitHub refuses a caller that grants less at
@@ -58,24 +55,23 @@ on:
       submodules:
         type: string
         default: "false"
-      # Node for every job. vsce and ovsx need 22 or later.
+      # Node for the pack job.
       node_version:
         type: string
         default: "22"
-      # Run in working_directory before the tests and `vsce package`.
+      # Run in working_directory before the tests and the packaging.
       build_command:
         type: string
         default: "npm ci"
-      # Run in working_directory after build_command, before `vsce package`.
-      # Empty: no tests.
+      # Run in working_directory after build_command. Empty: no tests.
       test_command:
         type: string
         default: ""
-      # false passes --no-dependencies to `vsce package`: node_modules is
-      # not read (an extension bundled with esbuild or webpack).
-      dependencies:
-        type: boolean
-        default: true
+      # Writes one .vsix into $VSIX_OUT, with the caller's own vsce (a
+      # devDependency in its lockfile; nothing is installed for it).
+      package_command:
+        type: string
+        default: npx --no-install vsce package --out "$VSIX_OUT/"
       publish_marketplace:
         type: boolean
         default: true
@@ -271,53 +267,6 @@ jobs:
           case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
           exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 WF_SHA="$WF_SHA" RUNNER_TEMP="$RUNNER_TEMP" GITHUB_OUTPUT="$GITHUB_OUTPUT" /bin/bash --noprofile --norc .ci-helpers-scripts/scripts/lib_isolate.sh
 
-      # Before any of the caller's code runs.
-      - name: Install the pinned vsce and ovsx
-        id: tools
-        shell: sh
-        env:
-          LIB: ${{ steps.ci_lib.outputs.lib }}
-          LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
-          BASH_ENV: ""
-          ENV: ""
-          SHELLOPTS: ""
-          BASHOPTS: ""
-          PS4: ""
-          LD_PRELOAD: ""
-          LD_LIBRARY_PATH: ""
-          LD_AUDIT: ""
-          DYLD_INSERT_LIBRARIES: ""
-          DYLD_LIBRARY_PATH: ""
-          DYLD_FRAMEWORK_PATH: ""
-          PYTHONPATH: ""
-          PYTHONSTARTUP: ""
-          PERL5LIB: ""
-          PERL5OPT: ""
-          RUBYOPT: ""
-          NODE_OPTIONS: ""
-          GIT_DIR: ""
-          GIT_CONFIG_PARAMETERS: ""
-          GIT_EXEC_PATH: ""
-        run: |
-          set +xv
-          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
-          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 STEP_PATH="$PATH" LIB="$LIB" LIB_HASH="$LIB_HASH" GITHUB_OUTPUT="$GITHUB_OUTPUT" GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_TOOL_CACHE="$RUNNER_TOOL_CACHE" CI="$CI" \
-            /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
-          [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
-          [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
-          run_lib="$(/usr/bin/mktemp -d "$LIB.run.XXXXXX")"
-          trap '/bin/chmod -R u+w "$run_lib"; /bin/rm -rf -- "$run_lib"' EXIT
-          /bin/cp -RP "$LIB/." "$run_lib/"
-          [[ -z "$(cd "$run_lib" && /usr/bin/find . ! -type f ! -type d -print)" ]] || { echo "::error::the library copy holds something other than files and directories."; exit 1; }
-          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
-          now="$(cd "$run_lib" && export LC_ALL=C && { /usr/bin/find . -type d -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 /usr/bin/printf 'd %s\n'; /usr/bin/find . -type f -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 "${h[@]}"; } | "${h[@]}" | /usr/bin/cut -d' ' -f1)"
-          [[ "$now" == "$LIB_HASH" ]] || { echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }
-          . "$run_lib/scripts/lib_path.sh"
-          export TOOLCHAIN_PINS="$run_lib/toolchain-pins.env"
-          /bin/bash "$run_lib/scripts/setup_vscode_publish.sh"
-          CI_HELPERS_RUN
-          )"
-
       - name: Build
         if: ${{ inputs.build_command != '' }}
         working-directory: ${{ inputs.working_directory }}
@@ -340,23 +289,22 @@ jobs:
           set -euo pipefail
           eval "${TEST_COMMAND}"
 
-      # The extension's vscode:prepublish script runs here, in the job
-      # without a secret. The publish jobs publish this .vsix.
+      # The caller's own vsce, from its own lockfile, makes the .vsix; the
+      # extension's vscode:prepublish script runs here, in the job without
+      # a secret. The publish jobs publish this .vsix. Nothing is installed
+      # by the library.
       - name: Package
         working-directory: ${{ inputs.working_directory }}
         shell: bash
         env:
-          NODE_BIN: ${{ steps.tools.outputs.node }}
-          VSCE_JS: ${{ steps.tools.outputs.vsce }}
-          DEPENDENCIES: ${{ inputs.dependencies }}
+          PACKAGE_COMMAND: ${{ inputs.package_command }}
         run: |
           set -euo pipefail
-          out="$RUNNER_TEMP/vscode-publish-out"
-          rm -rf -- "$out"
-          mkdir -p "$out"
-          args=(package --out "$out/")
-          [[ "$DEPENDENCIES" == true ]] || args+=(--no-dependencies)
-          "$NODE_BIN" "$VSCE_JS" "${args[@]}"
+          VSIX_OUT="$RUNNER_TEMP/vscode-publish-out"
+          rm -rf -- "$VSIX_OUT"
+          mkdir -p "$VSIX_OUT"
+          export VSIX_OUT
+          eval "${PACKAGE_COMMAND}"
 
       - name: Describe the .vsix
         id: stage
@@ -601,66 +549,11 @@ jobs:
           case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
           exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 WF_SHA="$WF_SHA" RUNNER_TEMP="$RUNNER_TEMP" GITHUB_OUTPUT="$GITHUB_OUTPUT" /bin/bash --noprofile --norc .ci-helpers-scripts/scripts/lib_isolate.sh
 
-      - name: Setup Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 @ 2026-12-03
-        with:
-          node-version: ${{ inputs.node_version }}
-          cache: ""
-          package-manager-cache: false
-
       - name: Download the .vsix
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2 @ 2026-10-16
         with:
           name: ${{ needs.pack.outputs.artifact }}
           path: ${{ runner.temp }}/vscode-publish-in
-
-      # vsce and ovsx as pinned in toolchain-pins.env, installed with
-      # `npm ci --ignore-scripts`. No secret here.
-      - name: Install the pinned vsce and ovsx
-        id: tools
-        shell: sh
-        env:
-          LIB: ${{ steps.ci_lib.outputs.lib }}
-          LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
-          BASH_ENV: ""
-          ENV: ""
-          SHELLOPTS: ""
-          BASHOPTS: ""
-          PS4: ""
-          LD_PRELOAD: ""
-          LD_LIBRARY_PATH: ""
-          LD_AUDIT: ""
-          DYLD_INSERT_LIBRARIES: ""
-          DYLD_LIBRARY_PATH: ""
-          DYLD_FRAMEWORK_PATH: ""
-          PYTHONPATH: ""
-          PYTHONSTARTUP: ""
-          PERL5LIB: ""
-          PERL5OPT: ""
-          RUBYOPT: ""
-          NODE_OPTIONS: ""
-          GIT_DIR: ""
-          GIT_CONFIG_PARAMETERS: ""
-          GIT_EXEC_PATH: ""
-        run: |
-          set +xv
-          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
-          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 STEP_PATH="$PATH" LIB="$LIB" LIB_HASH="$LIB_HASH" GITHUB_OUTPUT="$GITHUB_OUTPUT" GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_TOOL_CACHE="$RUNNER_TOOL_CACHE" CI="$CI" \
-            /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
-          [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
-          [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
-          run_lib="$(/usr/bin/mktemp -d "$LIB.run.XXXXXX")"
-          trap '/bin/chmod -R u+w "$run_lib"; /bin/rm -rf -- "$run_lib"' EXIT
-          /bin/cp -RP "$LIB/." "$run_lib/"
-          [[ -z "$(cd "$run_lib" && /usr/bin/find . ! -type f ! -type d -print)" ]] || { echo "::error::the library copy holds something other than files and directories."; exit 1; }
-          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
-          now="$(cd "$run_lib" && export LC_ALL=C && { /usr/bin/find . -type d -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 /usr/bin/printf 'd %s\n'; /usr/bin/find . -type f -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 "${h[@]}"; } | "${h[@]}" | /usr/bin/cut -d' ' -f1)"
-          [[ "$now" == "$LIB_HASH" ]] || { echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }
-          . "$run_lib/scripts/lib_path.sh"
-          export TOOLCHAIN_PINS="$run_lib/toolchain-pins.env"
-          /bin/bash "$run_lib/scripts/setup_vscode_publish.sh"
-          CI_HELPERS_RUN
-          )"
 
       # No secret here. The .vsix against the sha256, id and version the
       # pack job recorded, and Marketplace asked whether the version exists: a
@@ -716,8 +609,8 @@ jobs:
           CI_HELPERS_RUN
           )"
 
-      # The secret reaches this step only, as environment, and the tool
-      # only as environment; it is never an argument or a file.
+      # The secret reaches this step only, as environment, and the REST
+      # client only as environment; it is never an argument or a file.
       - name: Publish
         id: publish
         if: ${{ !inputs.dry_run }}
@@ -725,8 +618,6 @@ jobs:
         env:
           LIB: ${{ steps.ci_lib.outputs.lib }}
           LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
-          NODE_BIN: ${{ steps.tools.outputs.node }}
-          TOOL_JS: ${{ steps.tools.outputs.vsce }}
           VSIX_NAME: ${{ needs.pack.outputs.vsix }}
           EXPECT_SHA256: ${{ needs.pack.outputs.sha256 }}
           EXPECT_ID: ${{ needs.pack.outputs.extension_id }}
@@ -756,7 +647,7 @@ jobs:
         run: |
           set +xv
           case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
-          exec /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 -u LD_PRELOAD -u LD_LIBRARY_PATH -u LD_AUDIT -u DYLD_INSERT_LIBRARIES -u DYLD_LIBRARY_PATH /bin/bash --noprofile --norc -c 'set +xv -f +o posix; export STEP_PATH="$PATH"; keep=($1); shift; u=(); ok=0; seen=0; bad=0; m="CI_HELPERS_ENV_END.$$.$RANDOM.$RANDOM.$RANDOM"; while IFS= read -r -d "" e; do if [[ "$ok" == 1 ]]; then bad=1; elif [[ "$e" == "$m" ]]; then ok=1; elif [[ "$e" != *=* || "$e" == =* ]]; then bad=1; else n="${e%%=*}"; [[ "$n" != PATH ]] || seen=1; k=0; for a in "${keep[@]}"; do [[ "$n" != "$a" ]] || k=1; done; [[ "$k" == 1 ]] || u+=(-u "$n"); fi; done < <(/usr/bin/env -0 && printf "%s\0" "$m"); [[ "$ok" == 1 && "$seen" == 1 && "$bad" == 0 ]] || { echo "::error::could not list the environment, or it holds an entry env -u cannot remove; nothing runs."; exit 1; }; exec /usr/bin/env "${u[@]}" PATH=/usr/bin:/bin LANG=C.UTF-8 "$@"' ci-helpers-env 'HOME STEP_PATH LIB LIB_HASH NODE_BIN TOOL_JS VSIX_NAME EXPECT_SHA256 EXPECT_ID EXPECT_VERSION REGISTRY VSCE_PAT GITHUB_OUTPUT GITHUB_STEP_SUMMARY GITHUB_ACTIONS RUNNER_TEMP CI' \
+          exec /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 -u LD_PRELOAD -u LD_LIBRARY_PATH -u LD_AUDIT -u DYLD_INSERT_LIBRARIES -u DYLD_LIBRARY_PATH /bin/bash --noprofile --norc -c 'set +xv -f +o posix; export STEP_PATH="$PATH"; keep=($1); shift; u=(); ok=0; seen=0; bad=0; m="CI_HELPERS_ENV_END.$$.$RANDOM.$RANDOM.$RANDOM"; while IFS= read -r -d "" e; do if [[ "$ok" == 1 ]]; then bad=1; elif [[ "$e" == "$m" ]]; then ok=1; elif [[ "$e" != *=* || "$e" == =* ]]; then bad=1; else n="${e%%=*}"; [[ "$n" != PATH ]] || seen=1; k=0; for a in "${keep[@]}"; do [[ "$n" != "$a" ]] || k=1; done; [[ "$k" == 1 ]] || u+=(-u "$n"); fi; done < <(/usr/bin/env -0 && printf "%s\0" "$m"); [[ "$ok" == 1 && "$seen" == 1 && "$bad" == 0 ]] || { echo "::error::could not list the environment, or it holds an entry env -u cannot remove; nothing runs."; exit 1; }; exec /usr/bin/env "${u[@]}" PATH=/usr/bin:/bin LANG=C.UTF-8 "$@"' ci-helpers-env 'HOME STEP_PATH LIB LIB_HASH VSIX_NAME EXPECT_SHA256 EXPECT_ID EXPECT_VERSION REGISTRY VSCE_PAT GITHUB_OUTPUT GITHUB_STEP_SUMMARY GITHUB_ACTIONS RUNNER_TEMP CI' \
             /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
           [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
           [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
@@ -863,66 +754,11 @@ jobs:
           case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
           exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 WF_SHA="$WF_SHA" RUNNER_TEMP="$RUNNER_TEMP" GITHUB_OUTPUT="$GITHUB_OUTPUT" /bin/bash --noprofile --norc .ci-helpers-scripts/scripts/lib_isolate.sh
 
-      - name: Setup Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 @ 2026-12-03
-        with:
-          node-version: ${{ inputs.node_version }}
-          cache: ""
-          package-manager-cache: false
-
       - name: Download the .vsix
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2 @ 2026-10-16
         with:
           name: ${{ needs.pack.outputs.artifact }}
           path: ${{ runner.temp }}/vscode-publish-in
-
-      # vsce and ovsx as pinned in toolchain-pins.env, installed with
-      # `npm ci --ignore-scripts`. No secret here.
-      - name: Install the pinned vsce and ovsx
-        id: tools
-        shell: sh
-        env:
-          LIB: ${{ steps.ci_lib.outputs.lib }}
-          LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
-          BASH_ENV: ""
-          ENV: ""
-          SHELLOPTS: ""
-          BASHOPTS: ""
-          PS4: ""
-          LD_PRELOAD: ""
-          LD_LIBRARY_PATH: ""
-          LD_AUDIT: ""
-          DYLD_INSERT_LIBRARIES: ""
-          DYLD_LIBRARY_PATH: ""
-          DYLD_FRAMEWORK_PATH: ""
-          PYTHONPATH: ""
-          PYTHONSTARTUP: ""
-          PERL5LIB: ""
-          PERL5OPT: ""
-          RUBYOPT: ""
-          NODE_OPTIONS: ""
-          GIT_DIR: ""
-          GIT_CONFIG_PARAMETERS: ""
-          GIT_EXEC_PATH: ""
-        run: |
-          set +xv
-          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
-          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 STEP_PATH="$PATH" LIB="$LIB" LIB_HASH="$LIB_HASH" GITHUB_OUTPUT="$GITHUB_OUTPUT" GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_TOOL_CACHE="$RUNNER_TOOL_CACHE" CI="$CI" \
-            /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
-          [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
-          [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
-          run_lib="$(/usr/bin/mktemp -d "$LIB.run.XXXXXX")"
-          trap '/bin/chmod -R u+w "$run_lib"; /bin/rm -rf -- "$run_lib"' EXIT
-          /bin/cp -RP "$LIB/." "$run_lib/"
-          [[ -z "$(cd "$run_lib" && /usr/bin/find . ! -type f ! -type d -print)" ]] || { echo "::error::the library copy holds something other than files and directories."; exit 1; }
-          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
-          now="$(cd "$run_lib" && export LC_ALL=C && { /usr/bin/find . -type d -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 /usr/bin/printf 'd %s\n'; /usr/bin/find . -type f -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 "${h[@]}"; } | "${h[@]}" | /usr/bin/cut -d' ' -f1)"
-          [[ "$now" == "$LIB_HASH" ]] || { echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }
-          . "$run_lib/scripts/lib_path.sh"
-          export TOOLCHAIN_PINS="$run_lib/toolchain-pins.env"
-          /bin/bash "$run_lib/scripts/setup_vscode_publish.sh"
-          CI_HELPERS_RUN
-          )"
 
       # No secret here. The .vsix against the sha256, id and version the
       # pack job recorded, and Open VSX asked whether the version exists: a
@@ -978,8 +814,8 @@ jobs:
           CI_HELPERS_RUN
           )"
 
-      # The secret reaches this step only, as environment, and the tool
-      # only as environment; it is never an argument or a file.
+      # The secret reaches this step only, as environment, and the REST
+      # client only as environment; it is never an argument or a file.
       - name: Publish
         id: publish
         if: ${{ !inputs.dry_run }}
@@ -987,8 +823,6 @@ jobs:
         env:
           LIB: ${{ steps.ci_lib.outputs.lib }}
           LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
-          NODE_BIN: ${{ steps.tools.outputs.node }}
-          TOOL_JS: ${{ steps.tools.outputs.ovsx }}
           VSIX_NAME: ${{ needs.pack.outputs.vsix }}
           EXPECT_SHA256: ${{ needs.pack.outputs.sha256 }}
           EXPECT_ID: ${{ needs.pack.outputs.extension_id }}
@@ -1018,7 +852,7 @@ jobs:
         run: |
           set +xv
           case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
-          exec /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 -u LD_PRELOAD -u LD_LIBRARY_PATH -u LD_AUDIT -u DYLD_INSERT_LIBRARIES -u DYLD_LIBRARY_PATH /bin/bash --noprofile --norc -c 'set +xv -f +o posix; export STEP_PATH="$PATH"; keep=($1); shift; u=(); ok=0; seen=0; bad=0; m="CI_HELPERS_ENV_END.$$.$RANDOM.$RANDOM.$RANDOM"; while IFS= read -r -d "" e; do if [[ "$ok" == 1 ]]; then bad=1; elif [[ "$e" == "$m" ]]; then ok=1; elif [[ "$e" != *=* || "$e" == =* ]]; then bad=1; else n="${e%%=*}"; [[ "$n" != PATH ]] || seen=1; k=0; for a in "${keep[@]}"; do [[ "$n" != "$a" ]] || k=1; done; [[ "$k" == 1 ]] || u+=(-u "$n"); fi; done < <(/usr/bin/env -0 && printf "%s\0" "$m"); [[ "$ok" == 1 && "$seen" == 1 && "$bad" == 0 ]] || { echo "::error::could not list the environment, or it holds an entry env -u cannot remove; nothing runs."; exit 1; }; exec /usr/bin/env "${u[@]}" PATH=/usr/bin:/bin LANG=C.UTF-8 "$@"' ci-helpers-env 'HOME STEP_PATH LIB LIB_HASH NODE_BIN TOOL_JS VSIX_NAME EXPECT_SHA256 EXPECT_ID EXPECT_VERSION REGISTRY OVSX_PAT GITHUB_OUTPUT GITHUB_STEP_SUMMARY GITHUB_ACTIONS RUNNER_TEMP CI' \
+          exec /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 -u LD_PRELOAD -u LD_LIBRARY_PATH -u LD_AUDIT -u DYLD_INSERT_LIBRARIES -u DYLD_LIBRARY_PATH /bin/bash --noprofile --norc -c 'set +xv -f +o posix; export STEP_PATH="$PATH"; keep=($1); shift; u=(); ok=0; seen=0; bad=0; m="CI_HELPERS_ENV_END.$$.$RANDOM.$RANDOM.$RANDOM"; while IFS= read -r -d "" e; do if [[ "$ok" == 1 ]]; then bad=1; elif [[ "$e" == "$m" ]]; then ok=1; elif [[ "$e" != *=* || "$e" == =* ]]; then bad=1; else n="${e%%=*}"; [[ "$n" != PATH ]] || seen=1; k=0; for a in "${keep[@]}"; do [[ "$n" != "$a" ]] || k=1; done; [[ "$k" == 1 ]] || u+=(-u "$n"); fi; done < <(/usr/bin/env -0 && printf "%s\0" "$m"); [[ "$ok" == 1 && "$seen" == 1 && "$bad" == 0 ]] || { echo "::error::could not list the environment, or it holds an entry env -u cannot remove; nothing runs."; exit 1; }; exec /usr/bin/env "${u[@]}" PATH=/usr/bin:/bin LANG=C.UTF-8 "$@"' ci-helpers-env 'HOME STEP_PATH LIB LIB_HASH VSIX_NAME EXPECT_SHA256 EXPECT_ID EXPECT_VERSION REGISTRY OVSX_PAT GITHUB_OUTPUT GITHUB_STEP_SUMMARY GITHUB_ACTIONS RUNNER_TEMP CI' \
             /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
           [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
           [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
