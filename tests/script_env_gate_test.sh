@@ -120,6 +120,8 @@ judged refused "with an upper-case name assigned only as an array element" '' ''
 judged refused "with an upper-case name assigned only by let" '' '' 'let ZZ_NAME=1'
 judged refused "with an upper-case name assigned after a quoted <<" '' '' "echo '<<EOF'
 ZZ_NAME=1"
+judged refused "with an upper-case name assigned after a shift in (( ))" '' '' "(( actual = 1<<actual ))
+ZZ_NAME=1"
 judged ok "with an upper-case name only in a here-document" '' '' 'cat <<EOF
 ZZ_NAME=1
 EOF'

@@ -105,7 +105,8 @@ def drop_heredocs(text: str) -> str:
         out.append(line)
         # A `<<` inside single quotes starts nothing.
         for m in re.finditer(r"(?<!<)<<(-?)[ \t]*(['\"]?)([A-Za-z_]\w*)\2|'[^'\n]*'", line):
-            if m.group(3):
+            # `(( a<<b ))` and `$(( a<<b ))` shift, they start nothing.
+            if m.group(3) and line[:m.start()].count("((") <= line[:m.start()].count("))"):
                 delim, strip = m.group(3), m.group(1) == "-"
                 break
     return "\n".join(out)
