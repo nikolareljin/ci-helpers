@@ -17,6 +17,9 @@
 .DS_Store
 Thumbs.db
 
+# The python-vuln modules, written from app/*.py.in by the legs that scan them.
+/tests/fixtures/python-vuln/app/*.py
+
 # Python bytecode caches (created when a script is imported, e.g. in tests)
 __pycache__/
 /.github/actions/publication-check/node_modules/

@@ -55,7 +55,8 @@ jobs:
 EOF
 
 run() {
-  (cd "$work/repo" && PATH="$work/bin:$PATH" STATE="$work/state" bash "$script" "$@") \
+  local -a args=("$@")
+  (cd "$work/repo" && PATH="$work/bin:$PATH" STATE="$work/state" bash "$script" "${args[@]}") \
     > "$work/out" 2>&1
 }
 expect() { # expect <exit> <description>

@@ -107,13 +107,14 @@ chmod +x "$work/bin/docker" "$work/bin/wp"
 export PATH="$work/bin:$PATH" GITHUB_ENV="$work/github_env"
 
 fail=0
-while IFS= read -r tag; do
+mapfile -t tags < "$work/steps"
+for tag in "${tags[@]}"; do
   # shellcheck disable=SC1090
   if ! (cd "$work/wd" && set -a && . "$work/$tag.env" && bash "$work/$tag.sh" > "$work/$tag.out" 2>&1); then
     echo "FAIL step $tag exited non-zero: $(tail -1 "$work/$tag.out")"
     fail=1
   fi
-done < "$work/steps"
+done
 
 if [[ -n "$(find "$work" -name ran)" ]]; then
   echo "FAIL a command inside an input ran"

@@ -135,7 +135,7 @@ def main() -> None:
             if want not in got:
                 fail(f"expected the database to be {want!r}, the preset exported {got!r}")
 
-        print(f"  Ran 2 tests  OK  [engine={os.environ.get('DJANGO_DB_ENGINE')}]")
+        print("  Ran 2 tests  OK")
 
     else:
         fail(f"unsupported command: {cmd!r}")
