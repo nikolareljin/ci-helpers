@@ -494,7 +494,8 @@ notes:
     `tests/artifactory_publish_verdicts.sh` runs that step as written, and
     the scripts, against a stand-in Artifactory on 127.0.0.1: the files
     arrive by checksum deploy and read back, a second publish is refused
-    before any upload, a 5xx, a redirect, a non-JSON answer and a lost answer
+    before any upload, a 5xx, a redirect, a non-JSON answer, JSON nested too
+    deep to parse and a lost answer
     are sent once and reported as unsure, a 429 is waited out, a wrong token
     fails, and the credential is in no log. What no test here reaches is an
     upload to a real Artifactory: its checksum-deploy and storage answers for

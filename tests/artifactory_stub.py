@@ -13,7 +13,8 @@ to the repository missing-local gets 404, as for a repository that does not
 exist.
 
 fault applies to the first PUT that carries the file: `5xx` answers 500,
-`redirect` 302 to another host, `nojson` 201 with text, `drop` closes the
+`redirect` 302 to another host, `nojson` 201 with text, `deep`
+201 with JSON nested past Python's recursion limit, `drop` closes the
 connection with no answer (after storing the file), `429` answers 429 once
 and then serves, `lie` stores other bytes than were sent. `none`: no fault.
 
@@ -49,7 +50,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def send(self, code, body, ctype="application/json", extra=None):
-        data = json.dumps(body).encode() if ctype == "application/json" else body
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
@@ -114,6 +115,9 @@ class Handler(BaseHTTPRequestHandler):
             if fault == "nojson":
                 files[key] = body
                 return self.send(201, b"<html>ok</html>", "text/html")
+            if fault == "deep":
+                files[key] = body
+                return self.send(201, b"[" * 200000)
             if fault == "drop":
                 files[key] = body
                 self.close_connection = True

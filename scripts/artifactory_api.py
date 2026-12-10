@@ -38,7 +38,8 @@ files under the payload and the manifest and nothing else of the runner: no
 The credential is ARTIFACTORY_TOKEN (sent as a bearer token), or
 ARTIFACTORY_USER and ARTIFACTORY_PASSWORD (basic auth), read from the
 environment and removed from it at once. It goes to the host of `base`
-only: TLS is verified, and a redirect is an error, never followed. Plain
+only (an ASCII host name or IPv4 address: a look-alike Unicode host is
+refused): TLS is verified, and a redirect is an error, never followed. Plain
 http is taken for 127.0.0.1 only, where the tests run a stand-in. Nothing
 secret is printed: a message of the server is cut to printable ASCII and
 the credential is blanked in it.
@@ -112,12 +113,15 @@ def open_file(path):
     return os.fdopen(fd, "rb")
 
 
-def digests(path):
-    """(sha256, sha1, size) of one file."""
+def digests(path, limit):
+    """(sha256, sha1, size) of one file; a file over limit is refused before it is read."""
     sha256 = hashlib.sha256()
     sha1 = hashlib.new(SECOND_DIGEST)
     size = 0
     with open_file(path) as handle:
+        whole = os.fstat(handle.fileno()).st_size
+        if whole > limit:
+            raise Failed(f"'{os.path.basename(path)}' is {whole} bytes, over max_file_bytes ({limit})")
         for block in iter(lambda: handle.read(1 << 20), b""):
             sha256.update(block)
             sha1.update(block)
@@ -138,7 +142,7 @@ def scan(payload, limit):
             raise Failed(f"'{clean(name)}' is not a file name this workflow uploads: letters, digits and "
                          "'._+~-', starting with a letter, a digit or '_'")
         try:
-            files[name] = digests(os.path.join(payload, name))
+            files[name] = digests(os.path.join(payload, name), limit)
         except OSError:
             raise Failed(f"'{clean(name)}' is not a regular file that can be read")
         if files[name][2] > limit:
@@ -148,6 +152,19 @@ def scan(payload, limit):
     if len(files) > MAX_FILES:
         raise Failed(f"{len(files)} files; this workflow uploads {MAX_FILES} at most")
     return files
+
+
+def number(text):
+    """A whole number written in 0-9 only, else 0."""
+    return int(text) if re.fullmatch(r"[0-9]{1,18}", text) else 0
+
+
+def parse_json(data):
+    """The JSON of an answer, or None; a nesting too deep for the parser is not JSON."""
+    try:
+        return json.loads(data.decode("utf-8")) if data.strip() else None
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return None
 
 
 def read_manifest(path):
@@ -178,9 +195,11 @@ def settings(args):
     plain = parts.scheme == "http" and parts.hostname == "127.0.0.1"
     if (parts.scheme != "https" and not plain) or not parts.hostname or parts.query or parts.fragment \
             or parts.username or parts.password or "@" in parts.netloc \
+            or not re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9.-]{0,252})(:[0-9]{1,5})?", parts.netloc) \
             or not re.fullmatch(r"(/[A-Za-z0-9._~-]+)*/?", parts.path) \
             or any(seg in (".", "..") for seg in parts.path.split("/")):
-        raise Failed("artifactory_url is not https://<host>[/<path>] (no user, query, fragment or '..')")
+        raise Failed("artifactory_url is not https://<host>[/<path>] (an ASCII host name or IPv4 address; no "
+                     "user, query, fragment or '..')")
     repo = args["repo"]
     if not REPO_RE.fullmatch(repo):
         raise Failed("repository is not an Artifactory repository key (letters, digits, '._-')")
@@ -189,15 +208,12 @@ def settings(args):
     if any(not NAME_RE.fullmatch(seg) for seg in segments):
         raise Failed("target_path holds a segment that is empty, '.', '..', or has a character other than "
                      "letters, digits and '._+~-'")
-    try:
-        limit = int(args["max"])
-    except ValueError:
-        limit = 0
+    limit = number(args["max"])
     if limit < 1:
         raise Failed("max_file_bytes is not a positive number")
     if args["overwrite"] not in ("true", "false"):
         raise Failed("allow_overwrite must be true or false")
-    return {"plain": plain, "host": parts.hostname, "port": port, "path": parts.path.rstrip("/"),
+    return {"plain": plain, "host": parts.hostname, "port": port, "netloc": parts.netloc, "path": parts.path.rstrip("/"),
             "repo": repo, "target": target, "limit": limit, "overwrite": args["overwrite"] == "true"}
 
 
@@ -261,7 +277,7 @@ class Api:
         Only a 429 is tried again. For a write, no answer, a 5xx, a redirect,
         an answer that is too long and a 2xx that is not JSON raise Unsure.
         """
-        what = f"{method} {clean(path)}"
+        what = f"{method} {clean(self.conf['netloc'] + path)}"
         maybe = " It is not sent again: Artifactory may have taken it, and the file may be there."
         self.close()  # a fresh connection: a kept one the server dropped would make a write Unsure unsent
         limited = 0
@@ -294,7 +310,7 @@ class Api:
                 limited += 1
                 if limited > RATE_WAITS:
                     raise Failed(f"{what}: the server still answers 429 (rate limited){message(data)}")
-                wait = min(int(retry), 60) if retry.isdigit() else 15
+                wait = min(number(retry), 60) if re.fullmatch(r"[0-9]{1,18}", retry) else 15
                 note(f"{what}: the server answered 429 (rate limited), waiting {wait} s")
                 time.sleep(wait)
                 continue
@@ -302,10 +318,7 @@ class Api:
                 self.close()
                 text = f"{what}: the server answered {status}{message(data)}"
                 raise Unsure(text + "." + maybe) if write else Failed(text)
-            try:
-                parsed = json.loads(data.decode("utf-8")) if data.strip() else None
-            except (ValueError, UnicodeDecodeError):
-                parsed = None
+            parsed = parse_json(data)
             if write and 200 <= status < 300 and not isinstance(parsed, dict):
                 raise Unsure(f"{what}: the server answered {status} with no JSON.{maybe}")
             return status, parsed
@@ -314,10 +327,7 @@ class Api:
 def message(data):
     """The message of an error answer, for a log line."""
     if isinstance(data, (bytes, bytearray)):
-        try:
-            data = json.loads(data.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError):
-            return ""
+        data = parse_json(bytes(data))
     if isinstance(data, dict):
         errors = data.get("errors")
         if isinstance(errors, list) and errors and isinstance(errors[0], dict):
@@ -452,7 +462,7 @@ def parse(argv):
 def main(argv):
     try:
         if len(argv) == 4 and argv[1] == "manifest":
-            limit = int(argv[3]) if argv[3].isdigit() else 0
+            limit = number(argv[3])
             if limit < 1:
                 raise Failed("max_file_bytes is not a positive number")
             for name, (sha256, _, _) in scan(argv[2], limit).items():

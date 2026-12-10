@@ -16,7 +16,8 @@
 #              publish against tests/artifactory_stub.py: the files arrive
 #              by checksum deploy and read back; a second publish is refused
 #              before any PUT; overwrite, a wrong token, basic auth, two
-#              credentials and none. A 5xx, a redirect, a non-JSON answer
+#              credentials and none. A 5xx, a redirect, a non-JSON answer,
+#              JSON nested past the parser's limit
 #              and a lost answer to an upload are sent once and reported as
 #              unsure; a 429 is waited out; a read-back of other bytes
 #              fails. The credential is in no log.
@@ -196,6 +197,14 @@ printf 'x' > "$src/other/a;b.bin"
 fresh; run s8 stage SOURCE_PATTERNS='other/*;*' WORK_DIR="$src" OUT_DIR="$work/o"
 refused s8 "stage refuses a name Artifactory reads as a matrix parameter" "holds a character other than letters"
 rm "$src/other/a;b.bin"
+# The size is checked before the file is read: 64 GiB of holes would take
+# minutes to hash.
+mkdir "$work/big"; truncate -s 64G "$work/big/huge.bin"
+rc=0; timeout 20 python3 -I "$root/scripts/artifactory_api.py" manifest "$work/big" 1 > "$work/big.log" 2>&1 || rc=$?
+refused big "a file over max_file_bytes is refused before it is read" "over max_file_bytes (1)"
+rm -rf "$work/big"
+rc=0; python3 -I "$root/scripts/artifactory_api.py" manifest "$src/dist" $'\xc2\xb2' > "$work/sup.log" 2>&1 || rc=$?
+refused sup "a limit that is a digit but not 0-9 is refused with a message" "max_file_bytes is not a positive number"
 fresh; run s9 stage SOURCE_PATTERNS='dist/*.zip' WORK_DIR="$src" OUT_DIR="$work/o" MAX_FILE_BYTES=3
 refused s9 "stage refuses a file over max_file_bytes" "over max_file_bytes (3)"
 
@@ -240,6 +249,15 @@ refused p5 "plan refuses a URL with a user" "artifactory_url is not https://"
 # shellcheck disable=SC2046
 run p6 plan $(settings) PUBLISH_BASE_URL=https://example.com/artifactory?x=1
 refused p6 "plan refuses a URL with a query" "artifactory_url is not https://"
+# shellcheck disable=SC2046
+run p4b plan $(settings) PUBLISH_BASE_URL=https://ex$'\xc3\xa4'mple.com/artifactory
+refused p4b "plan refuses a host name that is not ASCII" "artifactory_url is not https://"
+# shellcheck disable=SC2046
+run p4c plan $(settings) PUBLISH_BASE_URL=https://[::1]/artifactory
+refused p4c "plan refuses an IPv6 literal host" "artifactory_url is not https://"
+# shellcheck disable=SC2046
+run p4d plan $(settings) PUBLISH_BASE_URL=http://127.0.0.1:9/artifactory
+refused p4d "a host that does not answer is named in the message" "GET 127.0.0.1:9/artifactory/api/storage/"
 # shellcheck disable=SC2046
 run p7 plan $(settings) PUBLISH_REPOSITORY=../etc
 refused p7 "plan refuses a bad repository key" "repository is not an Artifactory repository key"
@@ -316,7 +334,7 @@ if [[ "$rc" != 0 ]]; then bad "plan with allow_overwrite and files at the target
 else echo "ok   plan with allow_overwrite passes over files that exist"; fi
 
 # Writes with no clear answer: sent once, reported as unsure.
-for f in 5xx redirect nojson drop; do
+for f in 5xx redirect nojson deep drop; do
   server "f-$f" "$f"
   # shellcheck disable=SC2046
   run "f-$f" publish $(settings) ARTIFACTORY_TOKEN="$token"

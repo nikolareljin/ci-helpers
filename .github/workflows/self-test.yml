@@ -3449,7 +3449,10 @@ jobs:
   # job, the manifest check, the settings check, and a real Artifactory
   # (releases.jfrog.io, read anonymously) asked whether the file exists in a
   # repository key it does not have. dry_run skips the one step that reads
-  # the secrets; none is passed.
+  # the secrets; none is passed. The stand-in on 127.0.0.1 cannot serve it:
+  # the publish job is a fresh runner. A failure that names
+  # `GET releases.jfrog.io/...` with `no answer` or a 5xx is that host, not
+  # the code; artifactory-publish-real-verdicts covers the code offline.
   artifactory-publish-dry-run-uploads-nothing:
     permissions:
       contents: read

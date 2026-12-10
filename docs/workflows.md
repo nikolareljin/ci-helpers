@@ -3117,7 +3117,7 @@ must show the file's sha256, sha1 and size. Build-info is not published.
 
 Inputs:
 - `source_pattern` (string, required) -- the files to upload, one glob per line, relative to `working_directory` (`dist/*.tar.gz`). Files are uploaded flat into `target_path`
-- `artifactory_url` (string, required) -- `https://<host>/artifactory`; http only on 127.0.0.1
+- `artifactory_url` (string, required) -- `https://<host>/artifactory`, with an ASCII host name or IPv4 address; http only on 127.0.0.1
 - `repository` (string, required) -- the repository key, such as `libs-release-local`
 - `target_path` (string, default `""`) -- the folder in the repository, such as `com/example/app/1.2.0`; empty for its root
 - `allow_overwrite` (boolean, default `false`) -- replace a file that already exists at the target
@@ -3141,7 +3141,8 @@ Refused before anything is sent: a pattern that is absolute, holds `..` or
 matches nothing, a match that is a folder or a symlink, two files with one
 name, a name with a character other than letters, digits and `._+~-`, a file
 over `max_file_bytes`, files that are not the ones the `pack` job collected, an
-`artifactory_url` with a user, a query or plain http, and a `target_path` with
+`artifactory_url` with a user, a query, plain http or a host name that is not
+ASCII, and a `target_path` with
 `.` or `..`. A file that already exists at the target fails the run, in a dry
 run too, unless `allow_overwrite: true`. A server that lists nothing without a
 credential is asked again by the publish step, with it.
