@@ -96,7 +96,7 @@ stage() {
   output "version_name=$vname"
   output "apk=app.apk"
   output "sha256=$sha"
-  echo "Packed $package versionCode $code${vname:+ ($vname)}, sha256 $sha."
+  echo "Packed $package versionCode $code, versionName '$vname', sha256 $sha."
 }
 
 check_settings() {
