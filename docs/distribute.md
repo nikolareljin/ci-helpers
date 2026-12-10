@@ -26,6 +26,9 @@ Verdict: buildable as a workflow.
 
 - API: the App Submission API, a REST API for apps that already exist in the
   Appstore. The first version of an app is submitted in the Developer Console.
+  Calls go to `https://developer.amazon.com/api/appstore/v1/...`. That base
+  comes from Amazon's Python example; the prose pages do not state a host, and
+  the OpenAPI reference renders only in a browser.
 - Auth: OAuth 2.0 client credentials. `POST https://api.amazon.com/auth/o2/token`
   with `grant_type=client_credentials`, the client ID and secret of a security
   profile, and scope `appstore::apps:readwrite`. Tokens last 3600 s.
@@ -44,6 +47,7 @@ Sources:
 - https://developer.amazon.com/docs/app-submission-api/overview.html
 - https://developer.amazon.com/docs/app-submission-api/auth.html
 - https://developer.amazon.com/docs/app-submission-api/flows.html
+- https://developer.amazon.com/docs/app-submission-api/python-example.html
 
 ## Facebook Instant Games
 
@@ -55,13 +59,18 @@ types host no bundle, so there is nothing to upload.
   ID, then `POST https://rupload.facebook.com/{namespace}/upload:{session-id}`
   sends the ZIP. Bundle management (list, push to test, push to production)
   is under `https://api.facebook.com/instant-games/assets/{app-id}/`.
-- Auth: the upload takes a user or System User token (`EAA` prefix, namespace
-  `fb_game_bundle`) or a Gaming user token (`GG` prefix, namespace
-  `gg_graph_api`) of an app admin or developer. Listing, test assignment and
-  push to production take the app credentials as
-  `Authorization: Bearer {app-id}|{app-secret}`; upload tokens are refused there.
-- Headless: yes, with a System User token, which does not expire. Personal user
-  tokens expire and do not suit CI.
+- Auth: the upload takes a user access token or a System User access token
+  with admin or developer role on the app. Both are valid. A user token comes
+  from the Web Hosting tab ("Get Asset Upload Access Token"), the Graph API
+  Explorer or the Access Token Tool. Tokens with the `EAA` prefix (Facebook
+  user, System User) use namespace `fb_game_bundle`; tokens with the `GG`
+  prefix (Gaming user) use `gg_graph_api`. Listing, test assignment, rollout
+  and push to production take the app credentials as
+  `Authorization: Bearer {app-id}|{app-secret}`; the docs state that upload
+  tokens are refused by listing, test assignment and rollout.
+- Headless: yes, with a System User token generated with expiration "Never".
+  The upload page states no lifetime for a user token, so a personal token
+  does not suit CI.
 - Vendor binary: none.
 - Ends at: an uploaded bundle that is not live. Going live is
   `POST .../push-to-production` with the `bundle_instance_id`, after
@@ -70,7 +79,6 @@ types host no bundle, so there is nothing to upload.
 Sources:
 
 - https://developers.facebook.com/documentation/games/launch/upload-bundle
-- https://developers.facebook.com/documentation/games/whats-new/changelog/
 - https://developers.facebook.com/blog/post/2025/07/31/web-and-instant-games-changes/
 
 ## Meta Quest / Horizon
@@ -89,8 +97,10 @@ tool here is.
     `self-update`, which moves to the latest release;
   - the Linux build is marked experimental and downloads from a URL that
     carries an access token parameter;
-  - no license specific to the utility is published, so CI use is not
-    confirmed.
+  - no license names the utility. The Meta Platform Technologies SDK License
+    Agreement grants use "solely to develop, test, and/or distribute your
+    Application" and says nothing about CI; no text found permits or forbids
+    pinned CI use.
 - Ends at: the build on the release channel named by `--channel`, or a draft
   (`--draft`, or no age group) published later from the Developer Dashboard.
 
@@ -108,6 +118,7 @@ Manual checklist:
 Sources:
 
 - https://developers.meta.com/horizon/resources/publish-reference-platform-command-line-utility/
+- https://developers.meta.com/horizon/licenses/
 - https://communityforums.atmeta.com/discussions/dev-general/ovr-platform-util-on-linux/965220
 
 ## Unity
@@ -117,11 +128,14 @@ player build (APK, IPA, desktop); it does not publish to a store. The store
 upload is one of the rows above, or the Google Play and App Store guides.
 
 - API: Unity Build Automation REST API, V2 at
-  `https://build-automation.services.api.unity.com/v2` (V3 on the same scheme).
+  `https://build-automation.services.api.unity.com/v2`. V3 on the same host
+  covers only projects and source-control connections; build targets, builds
+  and artifacts stay on V2.
   The V1 host `build-api.cloud.unity3d.com` is removed on 2026-12-21.
 - Auth: HTTP Basic with a service account key ID and secret, created in the
-  Unity Cloud Dashboard (Administration > Service Accounts). The legacy API key
-  and token-exchange Bearer tokens are refused.
+  Unity Cloud Dashboard (Administration > Service Accounts), with the
+  Automation User role. A token-exchange Bearer token is refused with
+  `401 Untrusted issuer`; the V3 reference refuses the legacy API key.
 - Headless: yes.
 - Vendor binary: none.
 - Ends at: a finished build whose artifact can be downloaded.
@@ -138,15 +152,15 @@ Sources:
 
 ## LinkedIn app
 
-Verdict: not buildable. LinkedIn has no API to create an app, request a
+Verdict: not buildable. LinkedIn documents no API to create an app, request a
 product or submit for review. Access is requested and reviewed in the
-Developer Portal only, and granted at LinkedIn's discretion. A workflow could
+Developer Portal, and granted at LinkedIn's discretion. A workflow could
 only no-op or fail, so none is provided.
 
 Manual checklist:
 
 1. Sign in to https://developer.linkedin.com/ and open My Apps > Create App;
-   link the app to the company LinkedIn Page.
+   have a super admin of the company LinkedIn Page verify the app.
 2. On the Products tab, request each API product the app needs.
 3. If a vetting survey appears, complete it within 21 days, or the request is
    marked Insufficient Details.
@@ -162,3 +176,4 @@ Sources:
 
 - https://learn.microsoft.com/en-us/linkedin/shared/linkedin-api-partner-support-guide
 - https://learn.microsoft.com/en-us/linkedin/marketing/community-management-app-review
+- https://learn.microsoft.com/en-us/linkedin/marketing/increasing-access
