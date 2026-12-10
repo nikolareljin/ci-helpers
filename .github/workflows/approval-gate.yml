@@ -7,8 +7,9 @@ name: ci-helpers-approval-gate
 # Only the Environment's rules gate anything. An Environment name that does
 # not exist is created on first use with no rules and passes at once, so
 # `check` first reads the Environment over the REST API and refuses one with
-# no required reviewers, unless `allow_unprotected` is true. Any failed read
-# is a refusal. `check` holds no permissions, so callers grant nothing new:
+# no required reviewers, or whose only reviewer is the run's actor with
+# self-review allowed, unless `allow_unprotected` is true. Any failed read
+# is a refusal. Self-review and admin bypass left on are warnings. `check` holds no permissions, so callers grant nothing new:
 # a public repository's Environments are readable by any token. A private
 # repository passes `environment_read_token` (Actions: read) when the job
 # token cannot read them; a failed read refuses.
@@ -48,6 +49,7 @@ jobs:
           REPO: ${{ github.repository }}
           ENVIRONMENT: ${{ inputs.environment }}
           ALLOW_UNPROTECTED: ${{ inputs.allow_unprotected }}
+          ACTOR: ${{ github.triggering_actor }}
         run: |
           set -euo pipefail
           if [[ -z "$ENVIRONMENT" ]]; then
@@ -67,10 +69,35 @@ jobs:
             echo "::error::It may not exist (it would be created with no rules and pass), or, in a private repository, environment_read_token is missing or lacks Actions: read."
             exit 1
           fi
-          count="$(jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]?] | length' <<< "$body")"
+          # The API trims and case-folds the name: `prod ` reads `prod`. Refuse
+          # an answer for any Environment but the one the approve job names.
+          if ! got="$(jq -er '.name // ""' <<< "$body" 2>/dev/null)"; then
+            echo "::error::the API answer for Environment '${ENVIRONMENT}' is not JSON."
+            exit 1
+          fi
+          if [[ "$(jq -rn --arg v "$got" '$v|ascii_downcase')" != "$(jq -rn --arg v "$ENVIRONMENT" '$v|ascii_downcase')" ]]; then
+            echo "::error::the API answered for Environment '${got}', not '${ENVIRONMENT}'."
+            exit 1
+          fi
+          rule='[.protection_rules[]? | select(.type == "required_reviewers")] | first // {}'
+          # A reviewer entry whose user or team was deleted is null: not a reviewer.
+          count="$(jq "$rule | [.reviewers[]? | select(.reviewer != null)] | length" <<< "$body")"
           if [[ ! "$count" =~ ^[0-9]+$ || "$count" -eq 0 ]]; then
             echo "::error::Environment '${ENVIRONMENT}' has no required reviewers: the gate would pass without anyone approving."
             exit 1
+          fi
+          # Self-review allowed and the actor the only reviewer: the actor
+          # approves their own run.
+          if [[ "$(jq -r "$rule | .prevent_self_review == true" <<< "$body")" != "true" ]]; then
+            others="$(jq --arg a "$ACTOR" "$rule | [.reviewers[] | select(.reviewer != null) | select(.type != \"User\" or ((.reviewer.login // \"\") | ascii_downcase) != (\$a | ascii_downcase))] | length" <<< "$body")"
+            if [[ "$others" == "0" ]]; then
+              echo "::error::Environment '${ENVIRONMENT}' has only '${ACTOR}' as reviewer and allows self-review: the run's own actor would approve it."
+              exit 1
+            fi
+            echo "::warning::Environment '${ENVIRONMENT}' allows self-review: a reviewer who started the run can approve it. Turn on 'Prevent self-review'."
+          fi
+          if [[ "$(jq -r '.can_admins_bypass == true' <<< "$body")" == "true" ]]; then
+            echo "::warning::Environment '${ENVIRONMENT}' lets administrators bypass its rules. Turn off 'Allow administrators to bypass configured protection rules' to hold admins too."
           fi
           echo "Environment '${ENVIRONMENT}' has ${count} required reviewer(s)."
 

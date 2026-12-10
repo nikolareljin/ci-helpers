@@ -4,7 +4,8 @@
 #              stand-in `gh` that answers with a fixed Environment. An
 #              Environment with required reviewers passes; one with none, a
 #              wait timer only, no Environment at all and an empty name are
-#              refused; allow_unprotected passes without asking the API.
+#              refused, as are an answer for another name and a
+#              self-approving actor; allow_unprotected skips the API.
 #              deploy.yml gates through approval-gate.yml, off by default.
 # USAGE: bash tests/approval_gate_verdicts.sh
 # ----------------------------------------------------
@@ -46,7 +47,7 @@ chmod +x "$work/bin/gh"
 run() {
   local name="$1" want="$2" rc=0
   printf '%s' "$5" > "$work/answer"; printf '%s' "$6" > "$work/rc"; : > "$work/calls"
-  PATH="$work/bin:$PATH" REPO=owner/repo ENVIRONMENT="$3" ALLOW_UNPROTECTED="$4" \
+  PATH="$work/bin:$PATH" REPO=owner/repo ACTOR=alice ENVIRONMENT="$3" ALLOW_UNPROTECTED="$4" \
     bash "$work/check.sh" > "$work/out" 2>&1 || rc=$?
   if [[ "$rc" != "$want" ]]; then
     echo "FAIL $name: exit $rc, expected $want"; sed 's/^/     | /' "$work/out"; fail=1
@@ -71,8 +72,25 @@ run "empty name refused" 1 "" false "$reviewers" 0
 run "allow_unprotected passes without the API" 0 staging true 'not called' 1
 [[ ! -s "$work/calls" ]] || { echo "FAIL allow_unprotected: gh was called"; fail=1; }
 
+run "branch policy only refused" 1 production false '{"name":"production","protection_rules":[{"type":"branch_policy"}]}' 0
+run "deleted reviewer refused" 1 production false '{"name":"production","protection_rules":[{"type":"required_reviewers","reviewers":[{"type":"User","reviewer":null}]}]}' 0
+# The API trims the name: `production ` reads `production`. Not the same name.
+run "answer for another Environment refused" 1 "production " false "$reviewers" 0
+grep -q "answered for Environment 'production'" "$work/out" || { echo "FAIL other name: wrong reason"; fail=1; }
+run "name differs only in case passes" 0 Production false "$reviewers" 0
+self='{"name":"production","protection_rules":[{"type":"required_reviewers","prevent_self_review":false,"reviewers":[{"type":"User","reviewer":{"login":"Alice"}}]}]}'
+run "actor as the only self-approving reviewer refused" 1 production false "$self" 0
+grep -q "only 'alice' as reviewer" "$work/out" || { echo "FAIL self review: wrong reason"; fail=1; }
+selfok='{"name":"production","protection_rules":[{"type":"required_reviewers","prevent_self_review":false,"reviewers":[{"type":"User","reviewer":{"login":"alice"}},{"type":"Team","reviewer":{"slug":"ops"}}]}]}'
+run "self-review allowed with another reviewer warns" 0 production false "$selfok" 0
+grep -q "::warning::.*allows self-review" "$work/out" || { echo "FAIL self review warning missing"; fail=1; }
+run "admin bypass warns" 0 production false '{"name":"production","can_admins_bypass":true,"protection_rules":[{"type":"required_reviewers","prevent_self_review":true,"reviewers":[{"type":"User","reviewer":{"login":"bob"}}]}]}' 0
+grep -q "::warning::.*bypass" "$work/out" || { echo "FAIL admin bypass warning missing"; fail=1; }
+run "non-JSON answer refused" 1 production false '<html>502</html>' 0
+run "API error refused" 1 production false '{"message":"API rate limit exceeded"}' 1
+
 # A name with a slash or space is sent URL-encoded, as one path segment.
-run "name is URL-encoded" 0 "prod/eu west" false "$reviewers" 0
+run "name is URL-encoded" 0 "prod/eu west" false "${reviewers/\"production\"/\"prod/eu west\"}" 0
 grep -qx "api repos/owner/repo/environments/prod%2Feu%20west" "$work/calls" || { echo "FAIL encoding: gh called as: $(cat "$work/calls")"; fail=1; }
 
 # deploy.yml stays backward compatible: off by default, and the deploy job
