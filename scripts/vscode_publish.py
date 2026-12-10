@@ -79,6 +79,8 @@ HOSTS = {
     "openvsx": ("OPENVSX_URL", "open-vsx.org"),
 }
 SECRET = ""
+# base64 of OAuth:<token>, the Basic credential: a server may echo the header.
+AUTH_PAIR = ""
 
 
 class Failed(Exception):
@@ -94,11 +96,35 @@ def refuse(msg: str, code: int = 1) -> None:
     sys.exit(code)
 
 
+def blank(text, values):
+    """text with every value blanked, longest first, in each form a server
+    may echo it: each character other than A-Z, a-z, 0-9 raw, percent-encoded
+    in either hex case, JSON-escaped, or "+" for a space. A 401 to a form can
+    hold key=S3cr%2Bt%2f, which a plain replace misses.
+    """
+    alts = []
+    for value in sorted({v for v in values if v}, key=len, reverse=True):
+        parts = []
+        for c in value:
+            if c.isascii() and c.isalnum():
+                parts.append(c)
+                continue
+            forms = [re.escape(c), "".join(f"%(?i:{b:02x})" for b in c.encode())]
+            if ord(c) < 0x10000:
+                forms.append(f"\\\\u(?i:{ord(c):04x})")
+            if c in '/"\\':
+                forms.append("\\\\" + re.escape(c))
+            if c == " ":
+                forms.append("\\+")
+            parts.append("(?:" + "|".join(forms) + ")")
+        alts.append("".join(parts))
+    return re.sub("|".join(alts), "***", text) if alts else text
+
+
 def clean(text) -> str:
     """Printable ASCII, the token blanked, at most 300 characters."""
     s = "".join(c if 32 <= ord(c) < 127 else "?" for c in str(text))
-    if SECRET:
-        s = s.replace(SECRET, "***")
+    s = blank(s, (SECRET, AUTH_PAIR))
     return s[:300]
 
 
@@ -305,7 +331,7 @@ def exists(registry: str, publisher: str, name: str, version: str) -> None:
 
 
 def publish(registry: str, path: str, publisher: str, name: str, version: str) -> None:
-    global SECRET
+    global SECRET, AUTH_PAIR
     var = "VSCE_PAT" if registry == "marketplace" else "OVSX_PAT"
     SECRET = os.environ.pop(var, "")
     if not SECRET or re.search(r"[\s\x00-\x1f\x7f]", SECRET):
@@ -316,7 +342,8 @@ def publish(registry: str, path: str, publisher: str, name: str, version: str) -
     headers = {"Content-Type": "application/octet-stream", "Content-Length": str(len(body))}
     try:
         if registry == "marketplace":
-            auth = "Basic " + base64.b64encode(f"OAuth:{SECRET}".encode()).decode()
+            AUTH_PAIR = base64.b64encode(f"OAuth:{SECRET}".encode()).decode()
+            auth = "Basic " + AUTH_PAIR
             api = Api(registry, auth)
             versions = marketplace_versions(api, publisher, name)
             if versions is not None and version in versions:

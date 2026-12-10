@@ -94,11 +94,35 @@ def open_file(path):
     return os.fdopen(fd, "rb")
 
 
+def blank(text, values):
+    """text with every value blanked, longest first, in each form a server
+    may echo it: each character other than A-Z, a-z, 0-9 raw, percent-encoded
+    in either hex case, JSON-escaped, or "+" for a space. A 401 to a form can
+    hold key=S3cr%2Bt%2f, which a plain replace misses.
+    """
+    alts = []
+    for value in sorted({v for v in values if v}, key=len, reverse=True):
+        parts = []
+        for c in value:
+            if c.isascii() and c.isalnum():
+                parts.append(c)
+                continue
+            forms = [re.escape(c), "".join(f"%(?i:{b:02x})" for b in c.encode())]
+            if ord(c) < 0x10000:
+                forms.append(f"\\\\u(?i:{ord(c):04x})")
+            if c in '/"\\':
+                forms.append("\\\\" + re.escape(c))
+            if c == " ":
+                forms.append("\\+")
+            parts.append("(?:" + "|".join(forms) + ")")
+        alts.append("".join(parts))
+    return re.sub("|".join(alts), "***", text) if alts else text
+
+
 def clean(text):
     """Text of the API for a message: no token, printable ASCII, cut short."""
     text = str(text)
-    if token:
-        text = text.replace(token, "***")
+    text = blank(text, (token,))
     return re.sub(r"[^\x20-\x7e]", "?", text)[:300]
 
 
