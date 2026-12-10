@@ -215,6 +215,14 @@ Inputs:
 - `go_version` (string, default `""`: no Go; `go.mod` reads `<working_directory>/go.mod`)
 - `php_version` (string, default `""`)
 - `deploy_command` (string, required)
+- `require_approval` (boolean, default `false`)
+- `environment` (string, default `""`)
+
+Secrets:
+
+- `environment_read_token` (optional; passed to approval-gate.yml)
+
+With `require_approval: true`, the `approval` job calls [approval-gate.yml](#approval-gateyml) for `environment`, and the deploy job runs only after it succeeds: an empty name, a missing Environment and one with no required reviewers are refused before the wait. The gate holds no permissions, so callers grant nothing new. In a private repository, pass `environment_read_token` (see approval-gate.yml).
 
 The job token is `contents: read` and the checkout keeps no credentials, so a `deploy_command` that pushes to a branch must bring its own credentials (a deploy key or token passed as a secret).
 
@@ -226,6 +234,48 @@ jobs:
     uses: nikolareljin/ci-helpers/.github/workflows/deploy.yml@production
     with:
       node_version: "22"
+      deploy_command: "./scripts/deploy.sh"
+```
+
+## approval-gate.yml
+
+Workflow: `.github/workflows/approval-gate.yml`
+
+Purpose: Hold a run until a required reviewer of a GitHub Environment approves it.
+
+Inputs:
+
+- `environment` (string, required)
+- `allow_unprotected` (boolean, default `false`)
+
+Secrets:
+
+- `environment_read_token` (optional): a token that can read the repository's Environments (fine-grained, Actions: read). Needed in a private repository only; empty uses the job token.
+
+`check` (no permissions) reads the Environment over the REST API and refuses an empty name, a name with no Environment, an Environment with no required reviewers, one whose only reviewer is the user who started the run while self-review is allowed, an API answer for a different name (the API trims spaces: `production ` reads `production`), and any read that fails, unless `allow_unprotected` is true. Self-review allowed and administrator bypass on are warnings. A public repository's Environments are readable by any token, so callers grant no permission. In a private repository a job token with no permissions may not read them; the gate then refuses, and `environment_read_token` is the fix. `approve` (no permissions) names the Environment; GitHub holds it until a reviewer approves, and fails it on a rejection. The workflow runs nothing else.
+
+There is no timeout input. A job-level `timeout-minutes` applies once the job runs, after approval, and GitHub holds a run waiting on approval for up to 30 days before it is cancelled. To end the wait sooner, a reviewer rejects the run or someone with write access cancels it. An Environment wait timer (1 to 43,200 minutes) delays a run; it does not reject one.
+
+Setup, once per repository:
+
+1. Settings, Environments, New environment, name it (for example `production`).
+2. Under Deployment protection rules, select Required reviewers and add up to six people or teams. Select Prevent self-review so the person who started the run cannot approve it, and clear Allow administrators to bypass configured protection rules.
+3. Optionally, under Deployment branches and tags, limit the Environment to `main` or to release tags.
+
+Required reviewers work in public repositories on every plan. In a private or internal repository they need GitHub Enterprise: on Free, Pro and Team they are available for public repositories only (see https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments).
+
+Example:
+
+```yaml
+jobs:
+  approval:
+    uses: nikolareljin/ci-helpers/.github/workflows/approval-gate.yml@production
+    with:
+      environment: production
+  deploy:
+    needs: approval
+    uses: nikolareljin/ci-helpers/.github/workflows/deploy.yml@production
+    with:
       deploy_command: "./scripts/deploy.sh"
 ```
 
