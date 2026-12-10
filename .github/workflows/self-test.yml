@@ -3679,6 +3679,16 @@ jobs:
   # scripts/amazon_appstore.sh and its REST client against a stand-in
   # Amazon token service and App Submission API on 127.0.0.1.
   distribute-amazon-appstore-real-verdicts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: The gate, the APK, the refusals and a submission
+        shell: bash
+        run: bash tests/amazon_appstore_verdicts.sh
+
   # distribute-facebook-instant-games end to end as far as a run without a
   # secret goes: the gate, the fixture built, tested and zipped, the zip
   # handed to the publish job, the sha256 check and the settings. dry_run
@@ -3728,9 +3738,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
         with:
           persist-credentials: false
-      - name: The gate, the APK, the refusals and a submission
-        shell: bash
-        run: bash tests/amazon_appstore_verdicts.sh
       - name: The gate, the zip, the refusals, an upload and a push
         shell: bash
         run: bash tests/facebook_instant_games_verdicts.sh
