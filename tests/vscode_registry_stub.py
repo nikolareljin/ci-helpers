@@ -21,8 +21,9 @@ publisher, name and version of an upload are read from the .vsix body.
 Names that misbehave: `broken` answers 500 to everything, `flaky` answers a
 write 429 (Retry-After: 0) once and then takes it, `slow` the same with
 Retry-After: 3, `lost` takes a write and
-answers 500, `moved` answers a write 302, and `huge` answers a write with 5
-MiB; `hidden` takes a write and never lists it. Each request is one line in the log: method, path, and whether its
+answers 500, `moved` answers a write 302, `huge` answers a write with 5
+MiB, `deep` answers a write with JSON nested 100000 deep;
+`hidden` takes a write and never lists it. Each request is one line in the log: method, path, and whether its
 credential was right. The port is written to the port file.
 """
 import base64
@@ -105,6 +106,8 @@ class Handler(BaseHTTPRequestHandler):
         listed[registry].setdefault(key, set()).add(ver)
         if name == "lost":
             return self._send(500, {"message": "stand-in failure after the write"})
+        if name == "deep":
+            return self._send(ok_code, b"[" * 100000 + b"]" * 100000)
         if name == "huge":
             return self._send(ok_code, b"{" + b" " * (5 << 20) + b"}")
         return self._send(ok_code, {"publisher": pub, "name": name, "version": ver})

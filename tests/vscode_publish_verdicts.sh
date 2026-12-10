@@ -13,8 +13,8 @@
 #              token at all fails.
 #              stage: the id, version and sha256 of a .vsix; no .vsix, two,
 #              a prerelease version, an entry twice (also by case), a path
-#              outside the package, a link and a manifest that is not the
-#              package.json's are refused.
+#              outside the package, a link, a manifest that is not the
+#              package.json's and a non-ASCII look-alike id are refused.
 #              plan against tests/vscode_registry_stub.py: a .vsix whose
 #              sha256, id or version is not the pack job's is refused, a
 #              version either registry has is refused, a registry that
@@ -24,7 +24,8 @@
 #              version (PUT), Open VSX, each with the right credential, the
 #              token in no argv and no log, the other token not passed; a
 #              wrong token, a version the registry has, a 429 tried again,
-#              and a 500, a redirect or an oversized answer to the upload
+#              and a 500, a redirect, an oversized or a deeply nested answer to
+#              the upload
 #              reported as unsure and not sent twice.
 #              No real registry is contacted.
 # USAGE: bash tests/vscode_publish_verdicts.sh
@@ -229,6 +230,7 @@ stage_refused "a link" "not a file or a directory" pub ext 1.0.0 link
 stage_refused "a manifest that is not the package.json's" "extension.vsixmanifest names" pub ext 1.0.0 mismatch
 stage_refused "no extension/package.json" "has no extension/package.json" pub ext 1.0.0 nopkg
 stage_refused "a publisher with a dot" "is not one the registries take" pub.x ext 1.0.0
+stage_refused "a publisher with a Kelvin sign" "is not one the registries take" $'\u212a'pub ext 1.0.0
 rm -rf "$work/sr"; mkdir "$work/sr"
 run sr stage OUT_DIR="$work/sr"; refused sr "no .vsix" "package_command wrote no .vsix"
 vsix "$work/sr/a.vsix" pub ext 1.0.0; vsix "$work/sr/b.vsix" pub ext 1.0.0
@@ -264,6 +266,7 @@ run p3 plan "${good[@]}" REGISTRY=marketplace EXPECT_ID=other.ext; refused p3 "a
 run p4 plan "${good[@]}" REGISTRY=npm; refused p4 "an unknown registry" "REGISTRY must be marketplace or openvsx"
 run p5 plan "${good[@]}" REGISTRY=openvsx OPENVSX_URL=http://example.invalid; refused p5 "a plain-http registry that is not loopback" "must be https://open-vsx.org"
 run p5 plan "${good[@]}" REGISTRY=marketplace MARKETPLACE_URL=https://evil.example; refused p5 "another https host" "must be https://marketplace.visualstudio.com"
+run p5 plan "${good[@]}" REGISTRY=marketplace MARKETPLACE_URL=http://127.0.0.1:99999; refused p5 "a loopback port over 65535" "must be https://marketplace.visualstudio.com"
 
 vsix "$work/old.vsix" pub old 1.0.0
 old=(VSIX="$work/old.vsix" EXPECT_SHA256="$(sum_of "$work/old.vsix")" EXPECT_ID=pub.old EXPECT_VERSION=1.0.0 "${urls[@]}")
@@ -324,7 +327,7 @@ run u8 publish "${one[@]}" "${pub[@]}" REGISTRY=openvsx OVSX_PAT="$vsce_token"
 ok_pub u8 "a 429 is waited out and tried again" POST "/api/-/publish"
 [[ "$(grep -c '^POST /api/-/publish auth=ok' "$work/registry.log")" -ge 2 ]] || bad "publish: the 429 was not tried again"
 
-for mode in lost moved huge; do
+for mode in lost moved huge deep; do
   mk "$mode" 1.0.0
   n="$(writes)"
   run u9 publish "${one[@]}" "${pub[@]}" REGISTRY=openvsx OVSX_PAT="$vsce_token"

@@ -64,7 +64,8 @@ import sys
 import time
 import zipfile
 
-ID_PART = re.compile(r"[a-z0-9][a-z0-9-]{0,127}", re.I)
+# re.ASCII: with re.I alone, [a-z] also takes U+212A (Kelvin) and U+017F.
+ID_PART = re.compile(r"[a-z0-9][a-z0-9-]{0,127}", re.I | re.ASCII)
 VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 MAX_VSIX = 256 << 20
 MAX_META = 1 << 20
@@ -187,7 +188,7 @@ class Api:
             self.plain, self.host, self.port = False, host, 443
         else:
             m = re.fullmatch(r"http://127\.0\.0\.1:([0-9]{1,5})/?", url)
-            if not m:
+            if not m or not 0 < int(m.group(1)) < 65536:
                 refuse(f"{var} must be https://{host} (or http://127.0.0.1:<port> for a test); got {url!r}", 2)
             self.plain, self.host, self.port = True, "127.0.0.1", int(m.group(1))
         self.auth = auth
@@ -244,7 +245,7 @@ class Api:
                 raise Unsure(text + "." + maybe) if write else Failed(text)
             try:
                 parsed = json.loads(data) if data else None
-            except ValueError:
+            except (ValueError, RecursionError):
                 parsed = None
             if write and 200 <= status < 300 and not isinstance(parsed, dict):
                 raise Unsure(f"{what}: the registry answered {status} with no JSON.{maybe}")
@@ -255,7 +256,7 @@ def message(data) -> str:
     if isinstance(data, (bytes, bytearray)):
         try:
             data = json.loads(data)
-        except ValueError:
+        except (ValueError, RecursionError):
             return ""
     if isinstance(data, dict):
         for key in ("message", "error"):
