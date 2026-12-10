@@ -79,6 +79,14 @@ on:
       timeout_minutes:
         type: number
         default: 20
+      # Runs the dependency audit of the matching *-scan.yml as a second job,
+      # with that workflow's lint, test and build stages off. Off by default.
+      # The job asks for `contents: read` only, which every caller of this
+      # preset already grants, so turning it on or leaving it off changes no
+      # permission. Severity threshold and SARIF: see trivy-scan.yml.
+      run_audit:
+        type: boolean
+        default: false
 
 jobs:
   ci:
@@ -108,3 +116,21 @@ jobs:
       timeout_minutes: ${{ inputs.timeout_minutes }}
       submodules: ${{ inputs.submodules }}
       cache: ${{ inputs.cache }}
+
+  audit:
+    if: ${{ inputs.run_audit }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/php-scan.yml
+    with:
+      runner: ${{ inputs.php_version != '' && inputs.runner == 'ubuntu-latest' && 'ubuntu-24.04' || inputs.runner }}
+      working_directory: ${{ inputs.working_directory }}
+      fetch_depth: ${{ inputs.fetch_depth }}
+      php_version: ${{ inputs.php_version }}
+      composer_command: ""
+      unit_command: ""
+      lint_wp_command: ""
+      lint_drupal_command: ""
+      lint_laravel_command: ""
+      lint_pimcore_command: ""
+      wp_cli_scan: false

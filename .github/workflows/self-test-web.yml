@@ -1536,6 +1536,23 @@ jobs:
         && test -f dist/bundle.js
         && echo "one install, and every step still ran"
 
+  # run_audit adds a job that calls node-scan.yml / python-scan.yml with the
+  # audit stage only. This workflow grants `contents: read`, so these legs
+  # load at all only if that job asks for no more.
+  node-audits-when-asked:
+    uses: ./.github/workflows/node.yml
+    with:
+      working_directory: tests/fixtures/node-app
+      concurrency_key: node-audits-when-asked
+      run_audit: true
+
+  python-audits-when-asked:
+    uses: ./.github/workflows/python.yml
+    with:
+      working_directory: tests/fixtures/python-install
+      concurrency_key: python-audits-when-asked
+      run_audit: true
+
   # The refusals, and the two properties the defaults rest on. A `uses:` job
   # cannot carry continue-on-error, so a case that must fail is driven here.
   node-refuses-what-it-must:
@@ -1695,6 +1712,8 @@ jobs:
       - node-defaults-can-pass
       - react-defaults-can-pass
       - node-installs-once-when-asked
+      - node-audits-when-asked
+      - python-audits-when-asked
       - node-refuses-what-it-must
     if: ${{ always() }}
     runs-on: ubuntu-latest

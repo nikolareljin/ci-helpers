@@ -644,6 +644,9 @@ jobs:
       - name: production moves run the library's create_production.sh copy
         shell: bash
         run: bash tests/production_library_copy_test.sh
+      - name: run_audit asks for contents read only and the auditors are pinned
+        shell: bash
+        run: bash tests/dependency_audit_opt_in_test.sh
       - name: java-scan keeps the NVD key out of the scan job
         shell: bash
         run: bash tests/java_scan_nvd_split_test.sh

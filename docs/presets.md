@@ -70,6 +70,7 @@ Pass-through inputs, forwarded to the job as-is:
 | `submodules` | string | `false` | `false`, `true` or `recursive`. |
 | `cache` | boolean | `true` | Dependency caching, detected from lockfiles. |
 | `timeout_minutes` | number | `20` | Job timeout. |
+| `run_audit` | boolean | `false` | Node, React, Python, Rust and PHP only: adds a dependency audit job. See [Dependency audit](#dependency-audit). |
 
 Command inputs, run in this order when non-empty:
 
@@ -87,6 +88,50 @@ Toolchain inputs (`node_version`, `java_version`, `python_version`,
 `go_version`, `php_version`, `rust_toolchain`, `rust_components`,
 `dotnet_version`) select the version `ci.yml` installs. Their full description
 is under [`ci.yml`](workflows.md#ciyml).
+
+## Dependency audit
+
+`node.yml`, `react.yml`, `python.yml`, `rust.yml` and `php.yml` take
+`run_audit` (boolean, default `false`). With it set, a second job, `audit`,
+calls the matching scan workflow with every stage but its audit turned off:
+
+| Preset | Calls | Auditor |
+|---|---|---|
+| `node.yml`, `react.yml` | `node-scan.yml` | `npm audit --audit-level=high` |
+| `python.yml` | `python-scan.yml` | `pip-audit` through `pipx`, pinned by `PIP_AUDIT_VERSION`, on `requirements.txt` or `pyproject.toml` |
+| `rust.yml` | `rust-scan.yml` | `cargo audit`, cargo-audit pinned by `CARGO_AUDIT_VERSION` |
+| `php.yml` | `php-scan.yml` | `composer audit` |
+
+The `audit` job asks for `contents: read`, the same as `ci`, so a caller
+grants nothing new whether it sets `run_audit` or not. Each auditor fails on
+any advisory it reports; only `npm audit` and `pnpm audit` (`pnpm-scan.yml`,
+`audit_level`) take a threshold. To change the auditor's flags, call the scan
+workflow directly and set its `audit_command`.
+
+For a severity threshold, SARIF in the Security tab, or a lockfile this list
+does not cover (Bundler's `Gemfile.lock` among them), add
+[`trivy-scan.yml`](workflows.md#trivy-scanyml) as a sibling job. Trivy finds
+every lockfile under `scan_path` itself; `severity` is the threshold and
+`fail_on_findings` makes it fail the run. It needs `security-events: write`,
+which is why it is not a `run_audit` job: a called workflow's permissions are
+checked when the caller loads, before any `if:`, so a preset that nested it
+would break every caller that grants `contents: read`.
+
+```yaml
+jobs:
+  ci:
+    uses: nikolareljin/ci-helpers/.github/workflows/node.yml@production
+    with:
+      run_audit: true
+  deps:
+    permissions:
+      contents: read
+      security-events: write
+    uses: nikolareljin/ci-helpers/.github/workflows/trivy-scan.yml@production
+    with:
+      severity: CRITICAL,HIGH
+      fail_on_findings: true
+```
 
 ## Shell
 
