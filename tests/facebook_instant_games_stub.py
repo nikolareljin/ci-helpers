@@ -27,6 +27,7 @@ Modes, by app id:
   1011 the session call waits 2 s                  1012 the list is JSON nested 100000 deep
   1013 a 401 that echoes the credential            1014 the list names the same cursor forever
   1015 the list answers 429 once, then lists it    1016 the list answers {"data": "x"}
+  1017 the list answers 500 with JSON nested 100000 deep
 Each request is one line in the log: method, path, and whether its
 credential was right. The port is written to the port file.
 """
@@ -152,9 +153,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(401, {"error": {"message": f"bad {self.headers.get('Authorization')}"}})
         if not ok:
             return self.reply(401, {"error": {"message": "bad app credentials"}})
-        if app == "1012":
+        if app in ("1012", "1017"):
             data = b"[" * 100000 + b"]" * 100000
-            self.send_response(200); self.send_header("Content-Length", str(len(data))); self.end_headers()
+            self.send_response(200 if app == "1012" else 500); self.send_header("Content-Length", str(len(data))); self.end_headers()
             return self.wfile.write(data)
         if app == "1014":
             return self.reply(200, {"data": [], "paging": {"cursors": {"after": "same"}, "next": "https://x/next"}})

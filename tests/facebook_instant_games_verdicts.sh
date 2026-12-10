@@ -320,6 +320,8 @@ push q8 1001 "12x"; refused q8 "a bundle id that is not a number" "BUNDLE_INSTAN
 upload u25 1012 "EAA$sec"; b12="$(out u25 bundle_instance_id)"
 push q9 1012 "$b12"; refused q9 "a bundle list nested 100000 deep" "for the bundle list of app 1012"
 grep -q 'RecursionError\|unexpected error' "$work/q9.log" && bad "push: deep JSON was not caught as a refusal"
+upload u31 1017 "EAA$sec"; b17="$(out u31 bundle_instance_id)"
+push q14 1017 "$b17"; refused q14 "a bundle list answered 500 with deep JSON" "Meta answered 500"
 upload u26 1016 "EAA$sec"; b16="$(out u26 bundle_instance_id)"
 push q10 1016 "$b16"; refused q10 "a bundle list whose data is not a list" "for the bundle list of app 1016"
 upload u27 1015 "EAA$sec"; b15="$(out u27 bundle_instance_id)"
