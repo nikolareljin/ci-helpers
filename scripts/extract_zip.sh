@@ -122,12 +122,13 @@ case "$mode" in
   list) printf '%s\n' "$names" ;;
   member)
     grep -qxF -- "$entry" <<< "$names" || die "$zip holds no entry '$entry'"
-    rm -f -- "$out"
+    # The redirection and Python both truncate <out-file>; a failure
+    # leaves it empty, never a partial binary.
     case "$tool" in
       unzip)  unzip -p "$zip" "$entry" > "$out" ;;
       bsdtar) native "$bsdtar_bin" -xOf "$zip" "$entry" > "$out" ;;
       python) native "$py" -I "$py_prog" member "$zip" "$entry" "$out" ;;
-    esac || { rm -f -- "$out"; die "$tool could not extract '$entry' from $zip"; }
+    esac || { : > "$out"; die "$tool could not extract '$entry' from $zip"; }
     ;;
   tree)
     mkdir -p -- "$dest"

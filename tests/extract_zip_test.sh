@@ -94,21 +94,21 @@ command -v unzip >/dev/null 2>&1 && readers+=(unzip)
 for t in bsdtar tar; do
   if command -v "$t" >/dev/null 2>&1 && "$t" --version 2>/dev/null | grep -q bsdtar; then readers+=(bsdtar); break; fi
 done
-ez() { EXTRACT_ZIP_TOOL="$tool" bash "$root/scripts/extract_zip.sh" "$@"; }
+ez="$root/scripts/extract_zip.sh"
 for tool in "${readers[@]}"; do
   d="$work/x-$tool"; mkdir -p "$d"
-  if ez member "$work/gitleaks.zip" gitleaks.exe "$d/one" 2>/dev/null && grep -q "fake gitleaks" "$d/one"; then ok "$tool: member"; else bad "$tool: member"; fi
-  if ez tree "$work/tree.zip" "$d/t" 2>/dev/null && [[ -x "$d/t/sdk/bin/tool" && -f "$d/t/sdk/lib/a.txt" && -L "$d/t/sdk/link" ]]; then ok "$tool: tree keeps the mode and the symlink"; else bad "$tool: tree"; fi
-  [[ "$(ez list "$work/tree.zip" 2>/dev/null | sort | tr '\n' ' ')" == "sdk/bin/tool sdk/lib/a.txt sdk/link " ]] && ok "$tool: list" || bad "$tool: list"
+  if EXTRACT_ZIP_TOOL="$tool" bash "$ez" member "$work/gitleaks.zip" gitleaks.exe "$d/one" 2>/dev/null && grep -q "fake gitleaks" "$d/one"; then ok "$tool: member"; else bad "$tool: member"; fi
+  if EXTRACT_ZIP_TOOL="$tool" bash "$ez" tree "$work/tree.zip" "$d/t" 2>/dev/null && [[ -x "$d/t/sdk/bin/tool" && -f "$d/t/sdk/lib/a.txt" && -L "$d/t/sdk/link" ]]; then ok "$tool: tree keeps the mode and the symlink"; else bad "$tool: tree"; fi
+  [[ "$(EXTRACT_ZIP_TOOL="$tool" bash "$ez" list "$work/tree.zip" 2>/dev/null | sort | tr '\n' ' ')" == "sdk/bin/tool sdk/lib/a.txt sdk/link " ]] && ok "$tool: list" || bad "$tool: list"
   for z in dotdot abs; do
-    if ez tree "$work/$z.zip" "$d/$z" 2>/dev/null; then bad "$tool: $z.zip extracted"; else ok "$tool: $z.zip refused"; fi
+    if EXTRACT_ZIP_TOOL="$tool" bash "$ez" tree "$work/$z.zip" "$d/$z" 2>/dev/null; then bad "$tool: $z.zip extracted"; else ok "$tool: $z.zip refused"; fi
   done
   [[ ! -e "$work/evil" && ! -e "$d/evil" ]] || bad "$tool: a file landed outside the destination"
-  if ez member "$work/gitleaks.zip" 'gitleaks*' "$d/p" 2>/dev/null; then bad "$tool: a pattern was taken as an entry"; else ok "$tool: a pattern as entry is refused"; fi
-  if ez member "$work/gitleaks.zip" missing.exe "$d/m" 2>/dev/null; then bad "$tool: a missing entry passed"; else ok "$tool: a missing entry fails"; fi
+  if EXTRACT_ZIP_TOOL="$tool" bash "$ez" member "$work/gitleaks.zip" 'gitleaks*' "$d/p" 2>/dev/null; then bad "$tool: a pattern was taken as an entry"; else ok "$tool: a pattern as entry is refused"; fi
+  if EXTRACT_ZIP_TOOL="$tool" bash "$ez" member "$work/gitleaks.zip" missing.exe "$d/m" 2>/dev/null; then bad "$tool: a missing entry passed"; else ok "$tool: a missing entry fails"; fi
 done
 tool=python
-if ez tree "$work/badlink.zip" "$work/bl/in" 2>/dev/null; then bad "python: a symlink out of the destination was made"; else ok "python: a symlink out of the destination is refused"; fi
+if EXTRACT_ZIP_TOOL="$tool" bash "$ez" tree "$work/badlink.zip" "$work/bl/in" 2>/dev/null; then bad "python: a symlink out of the destination was made"; else ok "python: a symlink out of the destination is refused"; fi
 
 # The fallback order, and no reader at all.
 mkdir -p "$work/fb"
