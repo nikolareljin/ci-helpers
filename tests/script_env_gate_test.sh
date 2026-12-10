@@ -87,6 +87,8 @@ refused "with a name assigned only in a one-line function body" '' 'f2() { zz=1;
 refused "with a name assigned only by getopts" '' 'getopts ab zz'
 refused 'with a name assigned only by ${name:=}' '' ': "${zz:=1}"'
 refused "with a name assigned only in (( ))" '' '(( zz += 1 ))'
+refused "with a name assigned only by read with no option" '' 'read zz < /dev/null || :'
+refused "with a name assigned only as an array element" '' 'zz[0]=1'
 
 # Upper-case names: one the script keeps must be unset or listed as an input
 # in tests/script_env_inputs.txt; an input must not be unset. A name set for
@@ -112,6 +114,18 @@ judged refused "with an upper-case name kept by a chain of assignments" '' '' 'z
 judged refused "with an upper-case name assigned only by read" '' '' 'read -r ZZ_NAME < /dev/null || :'
 judged refused 'with an upper-case name assigned only by ${NAME:=}' '' '' ': "${ZZ_NAME:=1}"'
 judged refused "with an upper-case name assigned only by for" '' '' 'for ZZ_NAME in a; do :; done'
+judged refused "with an upper-case name assigned only by read with no option" '' '' 'while read ZZ_NAME; do :; done < /dev/null'
+judged refused "with an upper-case name assigned only by mapfile with no option" '' '' 'mapfile ZZ_NAME < /dev/null'
+judged refused "with an upper-case name assigned only as an array element" '' '' 'ZZ_NAME[0]=1'
+judged refused "with an upper-case name assigned only by let" '' '' 'let ZZ_NAME=1'
+judged refused "with an upper-case name assigned after a quoted <<" '' '' "echo '<<EOF'
+ZZ_NAME=1"
+judged ok "with an upper-case name only in a here-document" '' '' 'cat <<EOF
+ZZ_NAME=1
+EOF'
+judged ok "with an upper-case name only in a quoted here-document" '' '' "cat <<'EOF'
+ZZ_NAME=1
+EOF"
 judged refused "with an input it unsets" 'sample.sh ZZ_NAME' \
   's/^unset -v actual /unset -v actual ZZ_NAME /' 'ZZ_NAME="${ZZ_NAME:-1}"'
 judged refused "with an input listed that it never assigns" 'sample.sh ZZ_NAME' ''

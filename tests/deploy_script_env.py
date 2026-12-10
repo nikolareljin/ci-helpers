@@ -5,8 +5,9 @@
     python3 tests/deploy_script_env.py --inputs inputs.txt sample.sh
 
 Prints the script's own variable names, one per line: every assignment,
-`local`, `declare`, `for`, `read`, `printf -v`, `mapfile`, `getopts`,
-`${name:=}` and `(( name = ))` in it. An upper-case name counts when the
+`local`, `declare`, `for`, `read`, `printf -v`, `mapfile`, `getopts`, `let`,
+`name[i]=`, `${name:=}` and `(( name = ))` in it; here-document text is not
+read. An upper-case name counts when the
 script keeps it (`NAME=x`, `export NAME=x`, `local NAME`), not when it is
 set for one command only (`NAME=x cmd`) or listed as an input. Exit 1,
 with a FAIL line on stderr for each, unless the script:
@@ -92,12 +93,30 @@ def blank_quoted(plain: str) -> str:
     return "".join(chars)
 
 
+def drop_heredocs(text: str) -> str:
+    """The text without the body of each here-document: `cat <<EOF` text assigns nothing."""
+    out, delim, strip = [], None, False
+    for line in text.split("\n"):
+        if delim is not None:
+            if (line.lstrip("\t") if strip else line) == delim:
+                delim = None
+            out.append("")
+            continue
+        out.append(line)
+        # A `<<` inside single quotes starts nothing.
+        for m in re.finditer(r"(?<!<)<<(-?)[ \t]*(['\"]?)([A-Za-z_]\w*)\2|'[^'\n]*'", line):
+            if m.group(3):
+                delim, strip = m.group(3), m.group(1) == "-"
+                break
+    return "\n".join(out)
+
+
 def kept_upper(plain: str) -> set[str]:
     """Upper-case names a statement made only of assignments keeps."""
     kept = set()
-    for m in re.finditer(r"(?m)(?:^|[;&|){]|(?<!=)\(|\b(?:then|do|else)\b)[ \t]*(?=[A-Za-z_]\w*\+?=)", plain):
+    for m in re.finditer(r"(?m)(?:^|[;&|){]|(?<!=)\(|\b(?:then|do|else)\b)[ \t]*(?=[A-Za-z_]\w*(?:\[[^]\n]*\])?\+?=)", plain):
         i, names = m.end(), []
-        while (a := re.compile(r"([A-Za-z_]\w*)\+?=").match(plain, i)):
+        while (a := re.compile(r"([A-Za-z_]\w*)(?:\[[^]\n]*\])?\+?=").match(plain, i)):
             names.append(a.group(1))
             i = skip(plain, a.end())
             while i < len(plain) and plain[i] in " \t":
@@ -109,7 +128,7 @@ def kept_upper(plain: str) -> set[str]:
 
 def check(label: str, text: str, inputs: set[str] | None = None) -> tuple[list[str], list[str]]:
     errs = []
-    text = re.sub(r"(?m)^\s*#.*$", "", text)
+    text = drop_heredocs(re.sub(r"(?m)^\s*#.*$", "", text))
     if [line for line in text.splitlines() if line.strip()][:len(FIRST)] != FIRST:
         errs.append(f"{label} must start by unsetting every function it inherited: one the caller "
                     "exported would run in place of a command of that name")
@@ -123,16 +142,18 @@ def check(label: str, text: str, inputs: set[str] | None = None) -> tuple[list[s
         rest = re.sub(r'=(?:"[^"]*"|\S*)', "=", rest.replace("\\\n", " "))
         upper.update(n for n, eq in re.findall(r"(?:^|\s)([A-Z_][A-Z0-9_]*)(=?)", rest)
                      if re.search("[A-Z]", n) and (eq or word != "export"))
-    own = set(re.findall(r"(?m)(?:^|[;&|(){]|\b(?:then|do|else)\b)\s*([a-z_][a-z0-9_]*)\+?=", plain))
+    own = set(re.findall(r"(?m)(?:^|[;&|(){]|\b(?:then|do|else)\b)\s*([a-z_][a-z0-9_]*)(?:\[[^]\n]*\])?\+?=", plain))
     # The same forms with an upper-case name, outside quotes; a plain
     # assignment is kept_upper's.
     for name_re, found, src in ((r"[a-z_][a-z0-9_]*", own, plain), (r"[A-Z_][A-Z0-9_]*", upper, quiet)):
-        for rest in re.findall(r"(?<![\w-])(?:(?:local|declare|typeset|readonly)\s+|(?:read|mapfile|readarray)\s+(?=-))([^;<\n]*)", src):
+        for rest in re.findall(r"(?<![\w-])(?:(?:local|declare|typeset|readonly)\s+|(?:read|mapfile|readarray)\s+(?=-)"
+                             r"|(?m:^|[;&|({]|\b(?:then|do|else|while|until|if)\b)[ \t]*(?:read|mapfile|readarray)[ \t]+)([^;<\n]*)", src):
             if re.match(r"-[fF]\b", rest):  # declare -f, -F: a function, not a variable
                 continue
             rest = re.sub(r'=(?:"[^"]*"|\S*)', "", rest)
             found.update(n for n in re.findall(r"(?:^|\s)(" + name_re + r")", rest) if n != "_")
-        for pair in re.findall(r"\bfor\s+(" + name_re + r")\s+in\b|\bprintf\s+-v\s+(" + name_re + r")", src):
+        for pair in re.findall(r"\bfor\s+(" + name_re + r")\s+in\b|\bprintf\s+-v\s+(" + name_re + r")"
+                          r"|(?m:^|[;&|({]|\b(?:then|do|else)\b)[ \t]*let[ \t]+(" + name_re + r")\b", src):
             found.update(n for n in pair if n)
         # getopts NAME, ${name:=...}, (( name = ... )) and (( name++ )) assign too.
         # ${NAME:=...} assigns inside double quotes as well.
