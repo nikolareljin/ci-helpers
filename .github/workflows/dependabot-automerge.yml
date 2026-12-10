@@ -1,0 +1,145 @@
+name: Dependabot auto-merge
+
+# Approves a Dependabot pull request and turns on auto-merge when every update
+# in it is a semver patch (minor too with allow_minor; major never). The merge
+# itself waits for the branch protection's required checks.
+#
+# Call it from a workflow on `pull_request`. Nothing from the pull request is
+# checked out or run: the update type is read from the head commit's
+# `updated-dependencies` block through the API.
+on:
+  workflow_call:
+    inputs:
+      allow_minor:
+        description: >
+          Also auto-merge semver-minor updates. Off by default. A grouped
+          pull request is merged only when every update in it is a patch,
+          whatever this says. Major updates are never merged.
+        type: boolean
+        default: false
+      merge_method:
+        description: Merge method for auto-merge, one of merge, squash or rebase.
+        type: string
+        default: squash
+
+permissions: {}
+
+jobs:
+  automerge:
+    # Dependabot opened the pull request, Dependabot triggered the run, and the
+    # head branch is in this repository (not a fork).
+    if: >-
+      ${{ github.event_name == 'pull_request'
+      && github.actor == 'dependabot[bot]'
+      && github.event.pull_request.user.login == 'dependabot[bot]'
+      && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # A Dependabot run gets a read-only token unless the job asks for more.
+    # The caller's job must grant the same two scopes.
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Read the pull request's commits
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${REPO}/pulls/${PR_NUMBER}/commits?per_page=100" > "${RUNNER_TEMP}/dependabot-commits.json"
+
+      - name: Decide whether to auto-merge
+        id: decide
+        shell: bash
+        env:
+          COMMITS_FILE: ${{ runner.temp }}/dependabot-commits.json
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          ALLOW_MINOR: ${{ inputs.allow_minor }}
+          MERGE_METHOD: ${{ inputs.merge_method }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import json
+          import os
+          import sys
+
+          BOT = "dependabot[bot]"
+          PATCH = "version-update:semver-patch"
+          MINOR = "version-update:semver-minor"
+
+
+          def parse_updates(message):
+              """Entries of the `updated-dependencies:` block, in order."""
+              lines = message.splitlines()
+              try:
+                  start = lines.index("updated-dependencies:")
+              except ValueError:
+                  return []
+              entries = []
+              for line in lines[start + 1:]:
+                  if line.startswith("- "):
+                      entries.append({})
+                      line = "  " + line[2:]
+                  elif not line.startswith("  "):
+                      break
+                  if not entries:
+                      break
+                  key, sep, value = line.strip().partition(":")
+                  if sep:
+                      entries[-1][key.strip()] = value.strip().strip("'\"")
+              return entries
+
+
+          def decide(commits, head_sha, allow_minor):
+              """(merge, reason). Anything not shown to be safe is refused."""
+              if len(commits) != 1:
+                  return False, f"{len(commits)} commits; only a single Dependabot commit is merged"
+              commit = commits[0]
+              if commit.get("sha") != head_sha:
+                  return False, "the commit is not the pull request's head"
+              if (commit.get("author") or {}).get("login") != BOT:
+                  return False, "the commit is not authored by Dependabot"
+              if not ((commit.get("commit") or {}).get("verification") or {}).get("verified"):
+                  return False, "the commit signature is not verified"
+              updates = parse_updates((commit.get("commit") or {}).get("message") or "")
+              if not updates:
+                  return False, "no updated-dependencies block in the commit message"
+              allowed = {PATCH}
+              if allow_minor and len(updates) == 1:
+                  allowed.add(MINOR)
+              for u in updates:
+                  kind = u.get("update-type", "")
+                  if kind not in allowed:
+                      name = u.get("dependency-name", "?")
+                      return False, f"{name}: update-type {kind or 'missing'} is not auto-merged"
+              return True, f"{len(updates)} update(s), all {' or '.join(sorted(allowed))}"
+
+
+          method = os.environ["MERGE_METHOD"]
+          if method not in ("merge", "squash", "rebase"):
+              print(f"::error::merge_method must be merge, squash or rebase, not {method!r}")
+              sys.exit(1)
+          with open(os.environ["COMMITS_FILE"], encoding="utf-8") as fh:
+              commits = json.load(fh)
+          merge, reason = decide(commits, os.environ["HEAD_SHA"], os.environ["ALLOW_MINOR"] == "true")
+          print(("Auto-merge: " if merge else "Not auto-merged: ") + reason)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"merge={'true' if merge else 'false'}\n")
+          PY
+
+      - name: Approve and enable auto-merge
+        if: ${{ steps.decide.outputs.merge == 'true' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_METHOD: ${{ inputs.merge_method }}
+        run: |
+          set -euo pipefail
+          gh pr review --approve "$PR_URL"
+          # --match-head-commit: a push after the decision does not get merged.
+          gh pr merge --auto "--${MERGE_METHOD}" --match-head-commit "$HEAD_SHA" "$PR_URL"
