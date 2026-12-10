@@ -127,32 +127,59 @@ jobs:
           python3 -I - <<'PY'
           import json
           import os
+          import re
           import sys
 
           BOT = "dependabot[bot]"
+          COMMITTER = "web-flow"
           PATCH = "version-update:semver-patch"
           MINOR = "version-update:semver-minor"
+          MAX_MESSAGE = 64 * 1024
+          KEYS = {"dependency-name", "dependency-version", "dependency-type", "update-type", "dependency-group"}
+          REQUIRED = {"dependency-name", "dependency-type", "update-type"}
+          LINE = re.compile(r"(- |  )([a-z-]+): (.*)")
+          VALUE = re.compile(r"[A-Za-z0-9._:/@+-]+")
 
 
           def parse_updates(message):
-              """Entries of the `updated-dependencies:` block, in order."""
-              lines = message.splitlines()
-              try:
-                  start = lines.index("updated-dependencies:")
-              except ValueError:
-                  return []
+              """Entries of the one `updated-dependencies:` block, or None.
+
+              Not a YAML parser: only the exact shape Dependabot writes is read
+              (`---`, the header, `- key: value` / `  key: value` lines, `...`).
+              Anything else, such as a second block, a blank line, a duplicate
+              or unknown key, an anchor, or a missing terminator, is None.
+              """
+              if len(message) > MAX_MESSAGE:
+                  return None
+              lines = message.split("\n")
+              if sum("updated-dependencies" in l for l in lines) != 1:
+                  return None
+              start = lines.index("updated-dependencies:") if "updated-dependencies:" in lines else -1
+              if start < 1 or lines[start - 1] != "---":
+                  return None
               entries = []
               for line in lines[start + 1:]:
-                  if line.startswith("- "):
+                  if line == "...":
+                      break
+                  m = LINE.fullmatch(line)
+                  if not m:
+                      return None
+                  lead, key, value = m.groups()
+                  if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+                      value = value[1:-1]
+                  if key not in KEYS or not VALUE.fullmatch(value):
+                      return None
+                  if lead == "- ":
                       entries.append({})
-                      line = "  " + line[2:]
-                  elif not line.startswith("  "):
-                      break
-                  if not entries:
-                      break
-                  key, sep, value = line.strip().partition(":")
-                  if sep:
-                      entries[-1][key.strip()] = value.strip().strip("'\"")
+                  elif not entries:
+                      return None
+                  if key in entries[-1]:
+                      return None
+                  entries[-1][key] = value
+              else:
+                  return None
+              if not entries or any(not REQUIRED <= set(e) for e in entries):
+                  return None
               return entries
 
 
@@ -167,19 +194,20 @@ jobs:
                   return False, "the commit is not the pull request's head"
               if (commit.get("author") or {}).get("login") != BOT:
                   return False, "the commit is not authored by Dependabot"
+              if (commit.get("committer") or {}).get("login") != COMMITTER:
+                  return False, "the commit was not committed by GitHub for Dependabot"
               if not ((commit.get("commit") or {}).get("verification") or {}).get("verified"):
                   return False, "the commit signature is not verified"
               updates = parse_updates((commit.get("commit") or {}).get("message") or "")
               if not updates:
-                  return False, "no updated-dependencies block in the commit message"
+                  return False, "no well-formed updated-dependencies block in the commit message"
               allowed = {PATCH}
               if allow_minor and len(updates) == 1:
                   allowed.add(MINOR)
               for u in updates:
-                  kind = u.get("update-type", "")
+                  kind = u["update-type"]
                   if kind not in allowed:
-                      name = u.get("dependency-name", "?")
-                      return False, f"{name}: update-type {kind or 'missing'} is not auto-merged"
+                      return False, f"{u['dependency-name']}: update-type {kind} is not auto-merged"
               return True, f"{len(updates)} update(s), all {' or '.join(sorted(allowed))}"
 
 
@@ -187,9 +215,19 @@ jobs:
           if method not in ("merge", "squash", "rebase"):
               print(f"::error::merge_method must be merge, squash or rebase, not {method!r}")
               sys.exit(1)
+          allow_minor = os.environ["ALLOW_MINOR"]
+          if allow_minor not in ("true", "false"):
+              print(f"::error::allow_minor must be true or false, not {allow_minor!r}")
+              sys.exit(1)
+          if not re.fullmatch(r"[0-9a-f]{40}", os.environ["HEAD_SHA"]):
+              print("::error::the pull request head is not a commit SHA")
+              sys.exit(1)
           with open(os.environ["COMMITS_FILE"], encoding="utf-8") as fh:
               commits = json.load(fh)
-          merge, reason = decide(os.environ["ACTOR"], commits, os.environ["HEAD_SHA"], os.environ["ALLOW_MINOR"] == "true")
+          if not isinstance(commits, list) or not all(isinstance(c, dict) for c in commits):
+              print("::error::the commits response is not a list of commits")
+              sys.exit(1)
+          merge, reason = decide(os.environ["ACTOR"], commits, os.environ["HEAD_SHA"], allow_minor == "true")
           print(("Auto-merge: " if merge else "Not auto-merged: ") + reason)
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"merge={'true' if merge else 'false'}\n")
@@ -200,11 +238,21 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_URL: ${{ github.event.pull_request.html_url }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           MERGE_METHOD: ${{ inputs.merge_method }}
         run: |
           set -euo pipefail
-          gh pr review --approve "$PR_URL"
+          live="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq .head.sha)"
+          if [[ "$live" != "$HEAD_SHA" ]]; then
+            echo "Not auto-merged: the head moved after the decision; the run for the new head decides"
+            exit 0
+          fi
+          # commit_id binds the approval to the checked commit, not to whatever
+          # the head is when the request lands.
+          gh api --method POST "repos/${REPO}/pulls/${PR_NUMBER}/reviews" \
+            -f commit_id="$HEAD_SHA" -f event=APPROVE --silent
           # --match-head-commit: a push after the decision does not get merged.
           gh pr merge --auto "--${MERGE_METHOD}" --match-head-commit "$HEAD_SHA" "$PR_URL"

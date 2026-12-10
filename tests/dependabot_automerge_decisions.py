@@ -12,7 +12,7 @@ import tempfile
 
 import yaml
 
-WORKFLOW = ".github/workflows/dependabot-automerge.yml"
+WORKFLOW = os.environ.get("WORKFLOW", ".github/workflows/dependabot-automerge.yml")
 STEP = "Decide whether to auto-merge"
 HEAD = "a" * 40
 BOT = "dependabot[bot]"
@@ -30,9 +30,20 @@ def message(*updates, extra=""):
     return "\n".join(lines) + extra
 
 
-def commit(msg, sha=HEAD, login=BOT, verified=True):
-    return {"sha": sha, "author": {"login": login},
+def commit(msg, sha=HEAD, login=BOT, verified=True, committer="web-flow"):
+    return {"sha": sha, "author": {"login": login}, "committer": {"login": committer},
             "commit": {"message": msg, "verification": {"verified": verified}}}
+
+
+def raw(*block):
+    """A message whose metadata block is exactly these lines."""
+    return "\n".join(["Bump lodash", "", "---", *block])
+
+
+PATCH_ENTRY = ["- dependency-name: lodash", "  dependency-type: direct:production",
+               "  update-type: version-update:semver-patch"]
+MAJOR_ENTRY = ["- dependency-name: evil", "  dependency-type: direct:production",
+               "  update-type: version-update:semver-major"]
 
 
 ONE_PATCH = commit(message(("lodash", "patch")))
@@ -70,6 +81,35 @@ CASES = [
     ([ONE_PATCH], "false", "squash", "false", "a run someone else triggered", "someone"),
     ([ONE_PATCH], "false", "rebase", "true", "rebase is a merge method"),
     ([ONE_PATCH], "false", "squash; rm -rf /", None, "an unknown merge method fails the step"),
+    ([ONE_PATCH], "yes", "squash", None, "allow_minor that is not true or false fails the step"),
+    ([commit(raw("updated-dependencies:", *PATCH_ENTRY, "..."))], "false", "squash", "true",
+     "a minimal block"),
+    ([commit(raw("updated-dependencies:", *PATCH_ENTRY, "...", "---", "updated-dependencies:",
+                 *MAJOR_ENTRY, "..."))], "false", "squash", "false", "a second metadata block"),
+    ([commit(raw("updated-dependencies:", *PATCH_ENTRY, "", *MAJOR_ENTRY, "..."))], "false", "squash",
+     "false", "a blank line inside the block"),
+    ([commit(raw("updated-dependencies:", *PATCH_ENTRY))], "false", "squash", "false",
+     "a block with no ... terminator"),
+    ([commit(raw("updated-dependencies:", "- dependency-name: lodash",
+                 "  dependency-type: direct:production", "  update-type: version-update:semver-major",
+                 "  update-type: version-update:semver-patch", "..."))], "false", "squash", "false",
+     "a duplicate update-type key"),
+    ([commit(raw("updated-dependencies:", "- dependency-name: lodash",
+                 "  update-type: version-update:semver-patch", "..."))], "false", "squash", "false",
+     "an entry without dependency-type"),
+    ([commit(raw("updated-dependencies:", "- dependency-name: lodash", "  dependency-type: direct:production",
+                 "  update-type: &p version-update:semver-patch", "..."))], "false", "squash", "false",
+     "a YAML anchor in a value"),
+    ([commit(raw("updated-dependencies:", "- dependency-name: lodash", "  dependency-type: direct:production",
+                 "  update-type: Version-Update:Semver-Patch", "..."))], "false", "squash", "false",
+     "an update-type in another case"),
+    ([commit(raw("updated-dependencies:", "- dependency-name: lodash", "  dependency-type: direct:production",
+                 "  update-type: version-update:semver-patch", "  extra-key: x", "..."))], "false", "squash",
+     "false", "an unknown key"),
+    ([commit(raw("updated-dependencies:", *PATCH_ENTRY, "...") + "\n" + "x" * (1 << 20))], "false",
+     "squash", "false", "a message over the size limit"),
+    ([commit(message(("lodash", "patch")), committer="someone")], "false", "squash", "false",
+     "a commit someone else committed"),
 ]
 
 
@@ -101,6 +141,13 @@ def check_shape():
             problems.append(f"job if: lacks {need}")
     if " || " in cond:
         problems.append("job if: has an ||")
+    approve = next((s.get("run", "") for s in job["steps"] if s.get("name") == "Approve and enable auto-merge"), "")
+    for need in ('[[ "$live" != "$HEAD_SHA" ]]', '-f commit_id="$HEAD_SHA" -f event=APPROVE',
+                 '--match-head-commit "$HEAD_SHA"'):
+        if need not in approve:
+            problems.append(f"approve step lacks {need}; the approval or merge is not bound to the checked head")
+    if "gh pr review" in approve:
+        problems.append("approve step uses gh pr review, which approves whatever the head is")
     for step in job["steps"]:
         uses = step.get("uses")
         if uses is None or uses == "./.ci-helpers-security/.github/actions/publication-guard":

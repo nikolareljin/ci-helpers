@@ -6549,11 +6549,16 @@ out nothing from the pull request and runs none of its code; the only checkout
 is this library's outbound guard, at the workflow's commit. It refuses unless
 `github.actor` is `dependabot[bot]`, then reads the pull request's commits
 through the API and refuses unless there is exactly one, it is the head,
-Dependabot authored it, its signature is
-verified, and the `update-type` of every entry in its `updated-dependencies`
-block is allowed. An entry without `update-type` is refused. It then runs
-`gh pr review --approve` and `gh pr merge --auto --match-head-commit <sha>`, so
-a later push to the branch is not merged.
+Dependabot authored it, `web-flow` committed it, its signature is verified,
+and the `update-type` of every entry in its `updated-dependencies` block is
+allowed. The block is read by a strict line grammar, not a YAML parser: one
+block between `---` and `...`, known keys only, each entry with
+`dependency-name`, `dependency-type` and `update-type`, no duplicate keys,
+and a message under 64 KiB. Anything else is refused. `allow_minor` must
+reach the step as `true` or `false`. Before approving it reads the head again
+and stops if it moved; the approval is posted with `commit_id` set to the
+checked commit, and `gh pr merge --auto --match-head-commit <sha>` means a
+later push to the branch is not merged.
 
 Repository settings this needs:
 
