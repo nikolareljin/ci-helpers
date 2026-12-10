@@ -1,0 +1,79 @@
+name: ci-helpers-approval-gate
+# A manual approval step before a deploy. The `approve` job names the GitHub
+# Environment in `environment`; GitHub holds it until a required reviewer of
+# that Environment approves, and fails it on a rejection. The job does
+# nothing else. Put the deploy job after it with `needs:`.
+#
+# Only the Environment's rules gate anything. An Environment name that does
+# not exist is created on first use with no rules and passes at once, so
+# `check` first reads the Environment over the REST API and refuses one with
+# no required reviewers, unless `allow_unprotected` is true. That read needs
+# `actions: read` on the calling job.
+#
+# There is no timeout input. GitHub does not apply `timeout-minutes` to a job
+# that waits for approval, and a waiting run is held for up to 30 days. A
+# reviewer rejects the run, or anyone with write access cancels it.
+on:
+  workflow_call:
+    inputs:
+      # The GitHub Environment to wait on, e.g. `production`.
+      environment:
+        type: string
+        required: true
+      # true skips the check that the Environment has required reviewers.
+      # For an Environment gated only by a wait timer or a custom rule, and
+      # for tests.
+      allow_unprotected:
+        type: boolean
+        default: false
+
+jobs:
+  check:
+    permissions:
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Environment has required reviewers
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          ALLOW_UNPROTECTED: ${{ inputs.allow_unprotected }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$ENVIRONMENT" ]]; then
+            echo "::error::environment is empty: the gate job would run with no Environment and pass."
+            exit 1
+          fi
+          if [[ "$ALLOW_UNPROTECTED" == "true" ]]; then
+            echo "allow_unprotected: the rules of '${ENVIRONMENT}' are not checked."
+            exit 0
+          fi
+          name="$(jq -rn --arg v "$ENVIRONMENT" '$v|@uri')"
+          if ! body="$(gh api "repos/${REPO}/environments/${name}" 2>&1)"; then
+            echo "::error::cannot read Environment '${ENVIRONMENT}': ${body}"
+            echo "::error::It may not exist (it would be created with no rules and pass), or the calling job lacks 'actions: read'."
+            exit 1
+          fi
+          count="$(jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]?] | length' <<< "$body")"
+          if [[ ! "$count" =~ ^[0-9]+$ || "$count" -eq 0 ]]; then
+            echo "::error::Environment '${ENVIRONMENT}' has no required reviewers: the gate would pass without anyone approving."
+            exit 1
+          fi
+          echo "Environment '${ENVIRONMENT}' has ${count} required reviewer(s)."
+
+  approve:
+    needs: check
+    permissions: {}
+    runs-on: ubuntu-latest
+    # Applies once the job starts, after approval. The wait is not counted.
+    timeout-minutes: 5
+    environment: ${{ inputs.environment }}
+    steps:
+      - name: Approved
+        shell: bash
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+        run: echo "Approved for '${ENVIRONMENT}'."

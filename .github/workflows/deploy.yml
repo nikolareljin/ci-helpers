@@ -35,9 +35,44 @@ on:
       deploy_command:
         type: string
         required: true
+      # true holds the deploy until a required reviewer of the GitHub
+      # Environment `environment` approves (see approval-gate.yml).
+      require_approval:
+        type: boolean
+        default: false
+      environment:
+        type: string
+        default: ""
 
 jobs:
+  # Inline rather than a call to approval-gate.yml: its rules check needs
+  # `actions: read`, which a caller granting only `contents: read` would
+  # refuse at load time, even with require_approval false.
+  approval:
+    if: ${{ inputs.require_approval }}
+    permissions: {}
+    runs-on: ubuntu-latest
+    # Applies once the job starts, after approval. The wait is not counted.
+    timeout-minutes: 5
+    environment: ${{ inputs.environment }}
+    steps:
+      - name: Approved
+        shell: bash
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$ENVIRONMENT" ]]; then
+            echo "::error::require_approval is true but environment is empty: nothing would hold the deploy."
+            exit 1
+          fi
+          echo "Approved for '${ENVIRONMENT}'."
+
   deploy:
+    needs: approval
+    # Runs after an approval, or with no gate asked for. A rejected, failed or
+    # cancelled gate stops it.
+    if: ${{ !cancelled() && (needs.approval.result == 'success' || (needs.approval.result == 'skipped' && !inputs.require_approval)) }}
     permissions:
       contents: read
     runs-on: ${{ inputs.php_version != '' && inputs.runner == 'ubuntu-latest' && 'ubuntu-24.04' || inputs.runner }}
