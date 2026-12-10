@@ -6665,6 +6665,64 @@ jobs:
     secrets: inherit
 ```
 
+## dependabot-automerge.yml
+
+Workflow: `.github/workflows/dependabot-automerge.yml`
+
+Purpose: Approve a Dependabot pull request and turn on auto-merge when every
+update in it is a semver patch. The merge waits for the checks that branch
+protection requires; this workflow does not run them.
+
+Inputs:
+
+- `allow_minor` (boolean, default `false`) - also auto-merge a semver-minor update. A grouped pull request is merged only when every update in it is a patch, whatever this says. A major update is never merged.
+- `merge_method` (string, default `squash`) - `merge`, `squash` or `rebase`; any other value fails the job
+
+The job runs only when the event is `pull_request`, the pull request's author
+is `dependabot[bot]` and the head branch is in the same repository. It checks
+out nothing from the pull request and runs none of its code; the only checkout
+is this library's outbound guard, at the workflow's commit. It refuses unless
+`github.actor` is `dependabot[bot]`, then reads the pull request's commits
+through the API and refuses unless there is exactly one, it is the head,
+Dependabot authored it, `web-flow` committed it, its signature is verified,
+and the `update-type` of every entry in its `updated-dependencies` block is
+allowed. The block is read by a strict line grammar, not a YAML parser: one
+block between `---` and `...`, known keys only, each entry with
+`dependency-name`, `dependency-type` and `update-type`, no duplicate keys,
+and a message under 64 KiB. Anything else is refused. `allow_minor` must
+reach the step as `true` or `false`. Before approving it reads the head again
+and stops if it moved; the approval is posted with `commit_id` set to the
+checked commit, and `gh pr merge --auto --match-head-commit <sha>` means a
+later push to the branch is not merged.
+
+Repository settings this needs:
+
+- Allow auto-merge (Settings, General).
+- Allow GitHub Actions to create and approve pull requests (Settings, Actions, General), or the approval is refused.
+- Branch protection or a ruleset on the base branch with the required checks. Without one, auto-merge merges at once.
+
+A workflow Dependabot triggers on `pull_request` gets a read-only
+`GITHUB_TOKEN` and only Dependabot secrets. The job asks for `contents: write`
+and `pull-requests: write`, which raises the token for that job, and the
+caller's job must grant the same two scopes. If the base branch uses a merge
+queue, `GITHUB_TOKEN` cannot add the pull request to it.
+
+Example:
+
+```yaml
+name: dependabot-automerge
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  automerge:
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: nikolareljin/ci-helpers/.github/workflows/dependabot-automerge.yml@production
+```
+
 ## Pinning versions
 
 You should pin to a tag or commit SHA:
