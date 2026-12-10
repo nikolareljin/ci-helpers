@@ -56,6 +56,14 @@ on:
       timeout_minutes:
         type: number
         default: 20
+      # Runs the dependency audit of the matching *-scan.yml as a second job,
+      # with that workflow's lint, test and build stages off. Off by default.
+      # The job asks for `contents: read` only, which every caller of this
+      # preset already grants, so turning it on or leaving it off changes no
+      # permission. Severity threshold and SARIF: see trivy-scan.yml.
+      run_audit:
+        type: boolean
+        default: false
 
 jobs:
   ci:
@@ -79,3 +87,17 @@ jobs:
       timeout_minutes: ${{ inputs.timeout_minutes }}
       submodules: ${{ inputs.submodules }}
       cache: ${{ inputs.cache }}
+
+  audit:
+    if: ${{ inputs.run_audit }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/rust-scan.yml
+    with:
+      runner: ${{ inputs.runner }}
+      working_directory: ${{ inputs.working_directory }}
+      fetch_depth: ${{ inputs.fetch_depth }}
+      rust_toolchain: ${{ inputs.rust_toolchain }}
+      rust_components: ""
+      lint_command: ""
+      test_command: ""

@@ -983,7 +983,7 @@ jobs:
     with:
       working_directory: tests/fixtures/python-install
       python_version: "3.13"
-      audit_command: 'if [ -f requirements.txt ]; then pipx run pip-audit -r requirements.txt; elif [ -f pyproject.toml ]; then pipx run pip-audit .; else echo "::error::audit_command is set but $(pwd) has neither requirements.txt nor pyproject.toml, so nothing was audited"; exit 1; fi'
+      audit_command: 'if [ -f requirements.txt ]; then pipx run --spec pip-audit==2.10.1 pip-audit -r requirements.txt; elif [ -f pyproject.toml ]; then pipx run --spec pip-audit==2.10.1 pip-audit .; else echo "::error::audit_command is set but $(pwd) has neither requirements.txt nor pyproject.toml, so nothing was audited"; exit 1; fi'
       bandit_command: "pipx run bandit -q -r . -ll --exclude ./.venv,./venv,./node_modules,./build,./dist"
 
   python-refuses-what-it-must:
@@ -1536,6 +1536,49 @@ jobs:
         && test -f dist/bundle.js
         && echo "one install, and every step still ran"
 
+  # run_audit adds a job that calls node-scan.yml / python-scan.yml with the
+  # audit stage only. This workflow grants `contents: read`, so these legs
+  # load at all only if that job asks for no more.
+  node-audits-when-asked:
+    uses: ./.github/workflows/node.yml
+    with:
+      working_directory: tests/fixtures/node-app
+      concurrency_key: node-audits-when-asked
+      run_audit: true
+
+  python-audits-when-asked:
+    uses: ./.github/workflows/python.yml
+    with:
+      working_directory: tests/fixtures/python-install
+      concurrency_key: python-audits-when-asked
+      run_audit: true
+
+  # composer audit reads vendor/, so this leg fails if the audit job turns
+  # php-scan.yml's install off. The fixture has no phpcs or phpunit, so the
+  # ci job only installs.
+  php-audits-when-asked:
+    uses: ./.github/workflows/php.yml
+    with:
+      working_directory: tests/fixtures/php-clean
+      concurrency_key: php-audits-when-asked
+      lint_command: "composer install --no-interaction --prefer-dist"
+      test_command: ""
+      run_audit: true
+
+  # The sibling Trivy job from docs/presets.md, as written there except
+  # scan_path (this repository holds vulnerable fixtures on purpose) and
+  # upload_sarif (the self-tests keep the Security tab clean).
+  trivy-sibling-from-presets-doc:
+    permissions:
+      contents: read
+      security-events: write
+    uses: ./.github/workflows/trivy-scan.yml
+    with:
+      scan_path: tests/fixtures/node-app
+      severity: CRITICAL,HIGH
+      fail_on_findings: true
+      upload_sarif: false
+
   # The refusals, and the two properties the defaults rest on. A `uses:` job
   # cannot carry continue-on-error, so a case that must fail is driven here.
   node-refuses-what-it-must:
@@ -1695,6 +1738,10 @@ jobs:
       - node-defaults-can-pass
       - react-defaults-can-pass
       - node-installs-once-when-asked
+      - node-audits-when-asked
+      - python-audits-when-asked
+      - php-audits-when-asked
+      - trivy-sibling-from-presets-doc
       - node-refuses-what-it-must
     if: ${{ always() }}
     runs-on: ubuntu-latest

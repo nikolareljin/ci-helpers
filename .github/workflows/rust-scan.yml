@@ -104,6 +104,7 @@ jobs:
       # The runner's rustup; a runner without one gets rustup-init pinned by
       # version and sha256 in the library's toolchain-pins.env.
       - name: Setup Rust
+        id: rust
         shell: sh
         env:
           LIB: ${{ steps.ci_lib.outputs.lib }}
@@ -147,6 +148,9 @@ jobs:
           . "$run_lib/scripts/lib_path.sh"
           export TOOLCHAIN_PINS="$run_lib/toolchain-pins.env"
           /bin/bash "$run_lib/scripts/setup_rust.sh"
+          cargo_audit="$(/usr/bin/awk -F= '$1 == "CARGO_AUDIT_VERSION" { print $2; exit }' "$TOOLCHAIN_PINS")"
+          [[ "$cargo_audit" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::CARGO_AUDIT_VERSION in toolchain-pins.env is '$cargo_audit', not X.Y.Z."; exit 1; }
+          echo "cargo_audit_version=$cargo_audit" >> "$GITHUB_OUTPUT"
           CI_HELPERS_RUN
           )"
 
@@ -169,9 +173,12 @@ jobs:
       - name: Install cargo-audit
         if: ${{ inputs.audit_command != '' }}
         shell: bash
+        env:
+          CARGO_AUDIT_VERSION: ${{ steps.rust.outputs.cargo_audit_version }}
         run: |
           set -euo pipefail
-          cargo install cargo-audit --locked
+          [[ "$CARGO_AUDIT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::no pinned cargo-audit version from the Setup Rust step."; exit 1; }
+          cargo install cargo-audit --version "=$CARGO_AUDIT_VERSION" --locked
 
       - name: Cargo audit
         if: ${{ inputs.audit_command != '' }}

@@ -792,6 +792,15 @@ jobs:
       working_directory: tests/fixtures/rust-crate
       concurrency_key: rust-defaults-can-pass
 
+  # run_audit adds a job that calls rust-scan.yml with the audit stage only,
+  # which installs cargo-audit at CARGO_AUDIT_VERSION with --locked.
+  rust-audits-when-asked:
+    uses: ./.github/workflows/rust.yml
+    with:
+      working_directory: tests/fixtures/rust-crate
+      concurrency_key: rust-audits-when-asked
+      run_audit: true
+
   rust-scan-defaults-can-pass:
     uses: ./.github/workflows/rust-scan.yml
     with:
@@ -1594,6 +1603,7 @@ jobs:
   assert-ran:
     needs:
       - rust-defaults-can-pass
+      - rust-audits-when-asked
       - rust-scan-defaults-can-pass
       - rust-refuses-what-it-must
       - rust-setup-installs-and-caches

@@ -4028,7 +4028,7 @@ repository, where the finding can be looked at:
 
 ```yaml
 with:
-  audit_command: "if [ -f requirements.txt ]; then pipx run pip-audit -r requirements.txt; elif [ -f pyproject.toml ]; then pipx run pip-audit .; else echo "::error::audit_command is set but $(pwd) has neither requirements.txt nor pyproject.toml, so nothing was audited"; exit 1; fi"
+  audit_command: "if [ -f requirements.txt ]; then pipx run --spec pip-audit==2.10.1 pip-audit -r requirements.txt; elif [ -f pyproject.toml ]; then pipx run --spec pip-audit==2.10.1 pip-audit .; else echo "::error::audit_command is set but $(pwd) has neither requirements.txt nor pyproject.toml, so nothing was audited"; exit 1; fi"
   bandit_command: "pipx run bandit -q -r . -ll --exclude ./.venv,./venv,./node_modules,./build,./dist"
 ```
 

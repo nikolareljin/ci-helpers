@@ -53,6 +53,14 @@ on:
       timeout_minutes:
         type: number
         default: 20
+      # Runs the dependency audit of the matching *-scan.yml as a second job,
+      # with that workflow's lint, test and build stages off. Off by default.
+      # The job asks for `contents: read` only, which every caller of this
+      # preset already grants, so turning it on or leaving it off changes no
+      # permission. Severity threshold and SARIF: see trivy-scan.yml.
+      run_audit:
+        type: boolean
+        default: false
 
 jobs:
   ci:
@@ -75,3 +83,21 @@ jobs:
       timeout_minutes: ${{ inputs.timeout_minutes }}
       submodules: ${{ inputs.submodules }}
       cache: ${{ inputs.cache }}
+
+  audit:
+    if: ${{ inputs.run_audit }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/python-scan.yml
+    with:
+      runner: ${{ inputs.runner }}
+      working_directory: ${{ inputs.working_directory }}
+      fetch_depth: ${{ inputs.fetch_depth }}
+      python_version: ${{ inputs.python_version }}
+      install_command: ""
+      lint_command: ""
+      unit_command: ""
+      django_command: ""
+      # The value python-scan.yml recommends, with pip-audit pinned to
+      # PIP_AUDIT_VERSION in toolchain-pins.env (tests/dependency_audit_opt_in_test.sh).
+      audit_command: 'if [ -f requirements.txt ]; then pipx run --spec pip-audit==2.10.1 pip-audit -r requirements.txt; elif [ -f pyproject.toml ]; then pipx run --spec pip-audit==2.10.1 pip-audit .; else echo "::error::audit_command is set but $(pwd) has neither requirements.txt nor pyproject.toml, so nothing was audited"; exit 1; fi'
