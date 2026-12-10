@@ -69,6 +69,12 @@ on:
       generate_release_notes:
         type: boolean
         default: true
+    outputs:
+      # The tag the release job published to, for sign-release.yml's
+      # release_tag. Empty when the release job did not run.
+      release_tag:
+        description: Tag of the published release
+        value: ${{ jobs.release.outputs.release_tag }}
 
 # Opt into Node.js 24 early — Node 20 actions deprecated (removed Sep 2026)
 env:
@@ -498,6 +504,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+    outputs:
+      release_tag: ${{ inputs.release_tag != '' && inputs.release_tag || github.ref_name }}
     steps:
       - name: Check out trusted outbound guard
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
