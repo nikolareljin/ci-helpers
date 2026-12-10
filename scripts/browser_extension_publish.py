@@ -499,10 +499,10 @@ def jwt(key: str, secret: str) -> str:
     claims = b64(json.dumps({"iss": key, "jti": secrets.token_hex(16), "iat": now, "exp": now + 60},
                             separators=(",", ":")).encode())
     sig = hmac.new(secret.encode(), f"{head}.{claims}".encode(), hashlib.sha256).digest()
-    token = f"{head}.{claims}.{b64(sig)}"
+    signed = f"{head}.{claims}.{b64(sig)}"
     # A bearer for 60 s: blanked like the key if an answer echoes the header.
-    SECRETS.append(token)
-    return token
+    SECRETS.append(signed)
+    return signed
 
 
 def amo_version_path(gecko: str, version: str) -> str:

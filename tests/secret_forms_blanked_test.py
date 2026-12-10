@@ -13,7 +13,8 @@ import unittest
 import urllib.parse
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-SECRET = "S3cr+t/Va=l~x"
+# The value a stand-in server echoes: "+", "/", "=" and "~" all encode.
+PLANTED = "S3cr+t/Va=l~x"
 USER = "ci-user"
 
 
@@ -26,13 +27,13 @@ def load(name):
 
 def answers(extra=()):
     """Error answers a stand-in server gives, each echoing the secret."""
-    lower = re.sub(r"%[0-9A-F]{2}", lambda m: m.group().lower(), urllib.parse.quote(SECRET, safe=""))
+    lower = re.sub(r"%[0-9A-F]{2}", lambda m: m.group().lower(), urllib.parse.quote(PLANTED, safe=""))
     out = [
-        "401 invalid_client: " + urllib.parse.urlencode({"client_id": "id-x", "client_secret": SECRET}),
-        "403 bad token in /v1/auth?key=" + urllib.parse.quote(SECRET, safe=""),
-        "403 bad token in /v1/auth?key=" + urllib.parse.quote(SECRET),
+        "401 invalid_client: " + urllib.parse.urlencode({"client_id": "id-x", "client_secret": PLANTED}),
+        "403 bad token in /v1/auth?key=" + urllib.parse.quote(PLANTED, safe=""),
+        "403 bad token in /v1/auth?key=" + urllib.parse.quote(PLANTED),
         "400 request: token=" + lower,
-        "401 raw: " + SECRET,
+        "401 raw: " + PLANTED,
     ]
     for pair in extra:
         out += ["401 Authorization: Basic " + pair,
@@ -41,7 +42,7 @@ def answers(extra=()):
 
 
 def pair(user):
-    return base64.b64encode(f"{user}:{SECRET}".encode()).decode()
+    return base64.b64encode(f"{user}:{PLANTED}".encode()).decode()
 
 
 def leaks(text, pairs=()):
@@ -60,40 +61,40 @@ class SecretFormsBlanked(unittest.TestCase):
         for name in ("aws_s3", "azure_blob", "gcp_run", "railway_api", "render_api", "alicloud_oss"):
             with self.subTest(name):
                 mod = load(name)
-                mod.hidden.append(SECRET)
+                mod.hidden.append(PLANTED)
                 self.check(mod)
 
     def test_netlify(self):
         mod = load("netlify_api")
-        mod.token = SECRET
+        mod.token = PLANTED
         self.check(mod)
 
     def test_browser_extension(self):
         mod = load("browser_extension_publish")
-        mod.SECRETS.append(SECRET)
+        mod.SECRETS.append(PLANTED)
         self.check(mod)
 
     def test_browser_extension_firefox_jwt(self):
         mod = load("browser_extension_publish")
-        token = mod.jwt("user:1:2", SECRET)
+        token = mod.jwt("user:1:2", PLANTED)
         got = mod.clean("401 Authorization: JWT " + token)
         self.assertNotIn(token.rsplit(".", 1)[1], got)
 
     def test_amazon_appstore(self):
         mod = load("amazon_appstore")
-        mod.SECRETS.append(SECRET)
+        mod.SECRETS.append(PLANTED)
         self.check(mod)
 
     def test_artifactory_basic_pair(self):
         mod = load("artifactory_api")
         p = pair(USER)
         mod.secrets.append(p)
-        mod.secrets.append(SECRET)
+        mod.secrets.append(PLANTED)
         self.check(mod, [p])
 
     def test_vscode_token_and_basic_pair(self):
         mod = load("vscode_publish")
-        mod.SECRET = SECRET
+        mod.SECRET = PLANTED
         mod.AUTH_PAIR = pair("OAuth")
         self.check(mod, [mod.AUTH_PAIR])
 
