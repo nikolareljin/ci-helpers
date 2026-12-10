@@ -75,10 +75,10 @@ def skip(s: str, i: int, close: str = "") -> int:
     return i
 
 
-def kept_upper(plain: str) -> set[str]:
-    """Upper-case names a statement made only of assignments keeps."""
-    # Text in double quotes on one line is blanked: `echo "(X=1)"` assigns
-    # nothing. A run that does not close on its line is left as it is.
+def blank_quoted(plain: str) -> str:
+    """The text with what is inside double quotes on one line blanked."""
+    # `echo "(X=1)"` assigns nothing. A run that does not close on its line
+    # is left as it is.
     chars, i = list(plain), 0
     while i < len(plain):
         if plain[i] == "\\":
@@ -88,7 +88,12 @@ def kept_upper(plain: str) -> set[str]:
             i = j
         else:
             i += 1
-    plain, kept = "".join(chars), set()
+    return "".join(chars)
+
+
+def kept_upper(plain: str) -> set[str]:
+    """Upper-case names a statement made only of assignments keeps."""
+    kept = set()
     for m in re.finditer(r"(?m)(?:^|[;&|){]|(?<!=)\(|\b(?:then|do|else)\b)[ \t]*(?=[A-Za-z_]\w*\+?=)", plain):
         i, names = m.end(), []
         while (a := re.compile(r"([A-Za-z_]\w*)\+?=").match(plain, i)):
@@ -108,34 +113,43 @@ def check(label: str, text: str, inputs: set[str] | None = None) -> tuple[list[s
         errs.append(f"{label} must start by unsetting every function it inherited: one the caller "
                     "exported would run in place of a command of that name")
     plain = re.sub(r"'[^'\n]*'", "''", text)
-    upper = kept_upper(plain)
+    quiet = blank_quoted(plain)
+    upper = kept_upper(quiet)
     # `export NAME` alone keeps the caller's value; `local NAME` alone empties it.
-    for word, rest in re.findall(r"(?<![\w-])(local|declare|typeset|readonly|export)\s+((?:\\\n|[^;<\n])*)", plain):
+    for word, rest in re.findall(r"(?<![\w-])(local|declare|typeset|readonly|export)\s+((?:\\\n|[^;<\n])*)", quiet):
         if re.match(r"-[fF]\b", rest):
             continue
         rest = re.sub(r'=(?:"[^"]*"|\S*)', "=", rest.replace("\\\n", " "))
         upper.update(n for n, eq in re.findall(r"(?:^|\s)([A-Z_][A-Z0-9_]*)(=?)", rest)
                      if re.search("[A-Z]", n) and (eq or word != "export"))
     own = set(re.findall(r"(?m)(?:^|[;&|(){]|\b(?:then|do|else)\b)\s*([a-z_][a-z0-9_]*)\+?=", plain))
-    # The same forms with an upper-case name; a plain assignment is kept_upper's.
-    for name_re, found in ((r"[a-z_][a-z0-9_]*", own), (r"[A-Z_][A-Z0-9_]*", upper)):
-        for rest in re.findall(r"(?<![\w-])(?:(?:local|declare|typeset|readonly)\s+|(?:read|mapfile|readarray)\s+(?=-))([^;<\n]*)", plain):
+    # The same forms with an upper-case name, outside quotes; a plain
+    # assignment is kept_upper's.
+    for name_re, found, src in ((r"[a-z_][a-z0-9_]*", own, plain), (r"[A-Z_][A-Z0-9_]*", upper, quiet)):
+        for rest in re.findall(r"(?<![\w-])(?:(?:local|declare|typeset|readonly)\s+|(?:read|mapfile|readarray)\s+(?=-))([^;<\n]*)", src):
             if re.match(r"-[fF]\b", rest):  # declare -f, -F: a function, not a variable
                 continue
             rest = re.sub(r'=(?:"[^"]*"|\S*)', "", rest)
             found.update(n for n in re.findall(r"(?:^|\s)(" + name_re + r")", rest) if n != "_")
-        for pair in re.findall(r"\bfor\s+(" + name_re + r")\s+in\b|\bprintf\s+-v\s+(" + name_re + r")", plain):
+        for pair in re.findall(r"\bfor\s+(" + name_re + r")\s+in\b|\bprintf\s+-v\s+(" + name_re + r")", src):
             found.update(n for n in pair if n)
         # getopts NAME, ${name:=...}, (( name = ... )) and (( name++ )) assign too.
+        # ${NAME:=...} assigns inside double quotes as well.
         for pair in re.findall(r"\bgetopts\s+\S+\s+(" + name_re + r")\b|\$\{(" + name_re + r"):?=", plain):
             found.update(n for n in pair if n)
-        for expr in re.findall(r"\(\((.*?)\)\)", plain):
+        for expr in re.findall(r"\(\((.*?)\)\)", src):
             for pair in re.findall(r"(?:^|[,\s(])(" + name_re + r")\s*(?:[-+*/%&|^]|<<|>>)?=(?!=)"
                                    r"|(" + name_re + r")\s*(?:\+\+|--)|(?:\+\+|--)\s*(" + name_re + r")", expr):
                 found.update(n for n in pair if n)
-    first = re.search(r"(?m)^(?!POSIXLY_CORRECT=)[A-Za-z_]\w*=|^[A-Za-z_]\w*\(\)", text)
+    # `export NAME=x`, `readonly NAME=x` and `declare NAME=x` assign too.
+    first = re.search(r"(?m)^(?:(?:export|readonly|declare|typeset)(?:\s+-\w+)*\s+)?(?!POSIXLY_CORRECT=)"
+                      r"[A-Za-z_]\w*=|^[A-Za-z_]\w*\(\)", text)
     head = text[:first.start()] if first else text
     unset = set(" ".join(re.findall(r"(?m)^unset -v (.*)$", head)).split()) - {"POSIXLY_CORRECT"}
+    late = set(" ".join(re.findall(r"(?m)^unset -v (.*)$", text[len(head):])).split())
+    if late & (own | upper) - unset:
+        errs.append(f"{label} unsets {sorted(late & (own | upper) - unset)} only after its first assignment: "
+                    "the caller's value is in use until then, and the script's own value is lost after")
     inputs = inputs or set()
     upper = {n for n in upper if re.search("[A-Z]", n)} - {"POSIXLY_CORRECT"}
     if own - unset:

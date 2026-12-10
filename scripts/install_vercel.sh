@@ -33,12 +33,12 @@ set -f; for fn in $(compgen -A function); do unset -f -- "$fn"; done
 set +f; unset -v fn
 shopt -u inherit_errexit 2>/dev/null || :
 set -euo pipefail
-export LC_ALL=C
 
 # This script's own variables first: one the caller exported under the same
 # name would stay exported and hand its value to every child.
 unset -v version os arch pkg_os pkg_arch key_os key_arch package archive expected tool hash_cmd dest installed url actual vercel
 unset -v LC_ALL
+export LC_ALL=C
 
 fail() { echo "::error::install_vercel: $*" >&2; exit 1; }
 refuse() { echo "::error::install_vercel: $*" >&2; exit 2; }

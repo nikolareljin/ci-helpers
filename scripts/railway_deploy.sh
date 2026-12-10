@@ -47,7 +47,6 @@ set +f; unset -v fn
 shopt -u inherit_errexit 2>/dev/null || :
 set -euo pipefail
 set +xv
-export LC_ALL=C
 
 # This script's own variables first: one the caller exported under the same
 # name would stay exported and hand its value to python3 and sed. run_api
@@ -55,6 +54,7 @@ export LC_ALL=C
 unset -v here token api_script api_home py project environment service image kind wait_seconds target
 unset -v cleanup_dir here_v checked args item tmp rc url deployment
 unset -v LC_ALL
+export LC_ALL=C
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fail() { echo "::error::railway_deploy: $*" >&2; exit 1; }

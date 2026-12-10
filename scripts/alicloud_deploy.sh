@@ -77,7 +77,6 @@ set +f; unset -v fn
 shopt -u inherit_errexit 2>/dev/null || :
 set -euo pipefail
 set +xv
-export LC_ALL=C
 
 # This script's own variables first: one the caller exported under the same
 # name would stay exported and hand its value to rsync, tar and python3.
@@ -86,6 +85,7 @@ unset -v here nl cr oidc_token oidc_url api_script api_home py payload bucket re
 unset -v target files bytes cleanup_dir here_v src root out tree found list item pypath checked excludes args
 unset -v tmp rc uploaded deleted whole max_deletes
 unset -v LC_ALL
+export LC_ALL=C
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fail() { echo "::error::alicloud_deploy: $*" >&2; exit 1; }

@@ -116,6 +116,19 @@ judged refused "with an input it unsets" 'sample.sh ZZ_NAME' \
   's/^unset -v actual /unset -v actual ZZ_NAME /' 'ZZ_NAME="${ZZ_NAME:-1}"'
 judged refused "with an input listed that it never assigns" 'sample.sh ZZ_NAME' ''
 judged refused "with a lower-case name in the inputs list" 'sample.sh zz_name' '' 'zz_name=1'
+judged refused "with an upper-case name unset only after its export" '' '' 'export ZZ_NAME=1
+unset -v ZZ_NAME'
+# An export before the unset lines, as `export LC_ALL=C` once stood: the
+# later `unset -v LC_ALL` emptied the script's own value.
+awk '/^unset -v actual / && !done { print "export ZZ_NAME=1"; done = 1 } { print }' "$sample" \
+  | sed 's/^unset -v actual /unset -v actual ZZ_NAME /' > "$work/sample.sh"
+if python3 "$checker" --inputs /dev/null "$work/sample.sh" > /dev/null 2>&1; then
+  bad "premise: the static check passes ${sample##*/} with an export before the unset of that name"
+else
+  echo "ok   the static check refuses ${sample##*/} with an export before the unset of that name"
+fi
+judged refused "with a name unset only after its declare" '' '' 'declare zz=1
+unset -v zz'
 judged ok "with an upper-case name it unsets first" '' \
   's/^unset -v actual /unset -v actual ZZ_NAME /' 'ZZ_NAME=1'
 judged ok "with an upper-case input it lists and keeps" 'sample.sh ZZ_NAME' '' 'ZZ_NAME="${ZZ_NAME:-1}"'
@@ -123,6 +136,7 @@ judged ok "with PATH listed as an input and extended" 'sample.sh PATH' '' 'PATH=
 judged ok "with an upper-case name set for one command only" '' '' 'ZZ_NAME=1 true'
 judged ok "with an upper-case name only exported" '' '' 'export ZZ_NAME'
 judged ok "with an upper-case name only in a quoted string" '' '' 'echo "kept (ZZ_NAME=1)"'
+judged ok "with an upper-case export only in a quoted string" '' '' 'echo "run: export ZZ_NAME=1; read -r ZZ_OTHER"'
 
 # Every script the inputs list names is one this gate checks.
 while read -r listed _; do

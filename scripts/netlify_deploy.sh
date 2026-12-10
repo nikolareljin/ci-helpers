@@ -67,7 +67,6 @@ set +f; unset -v fn
 shopt -u inherit_errexit 2>/dev/null || :
 set -euo pipefail
 set +xv
-export LC_ALL=C
 
 # This script's own variables first: one the caller exported under the same
 # name would stay exported and hand its value to rsync, tar and python3.
@@ -75,6 +74,7 @@ export LC_ALL=C
 unset -v here nl cr token api_origin api_script api_home py site_id production target payload files bytes cleanup_dir here_v
 unset -v candidate src root project out tree found list item pypath tomlpy checked excludes tmp rc url deploy_id uploaded
 unset -v LC_ALL
+export LC_ALL=C
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fail() { echo "::error::netlify_deploy: $*" >&2; exit 1; }
