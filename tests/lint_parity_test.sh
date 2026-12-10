@@ -5,7 +5,8 @@
 #              in shell.yml, self-test.yml and workflow-yaml-check.yml; the
 #              hook runs it; an info note passes and a warning fails; a
 #              missing shellcheck or actionlint fails by name, and so does
-#              an actionlint other than the ACTIONLINT_IMAGE tag.
+#              an actionlint other than the ACTIONLINT_IMAGE tag. With --rev
+#              it checks that commit, not the working tree.
 # USAGE: bash tests/lint_parity_test.sh
 # EXIT CODES:
 #   0  Every case passed.
@@ -36,7 +37,7 @@ grep -q "SHELLCHECK_OPTS=\"-S $(value severity)\"" "$root/.github/workflows/work
 # self-test.yml checks this repository with the shell.yml defaults: no overrides.
 awk '/^  shell-checks-this-repository:/ { f = 1; next } f && /^  [a-z]/ { exit } f' "$root/.github/workflows/self-test.yml" \
   | grep -q -E 'shellcheck_(paths|severity)|exclude_glob' && bad "self-test.yml overrides the shell.yml defaults"
-grep -q 'scripts/lint_shell_and_workflows.sh" || exit' "$root/.githooks/pre-push" || bad "pre-push does not run the lint"
+grep -q 'scripts/lint_shell_and_workflows.sh" --rev "$sha"' "$root/.githooks/pre-push" || bad "pre-push does not lint the pushed commits"
 
 # A scratch repository with the script, an info-only script and a vendored one.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
@@ -61,7 +62,7 @@ chmod +x "$stubs"/*
 # A PATH with only the commands the script needs, and neither tool.
 bare="$work/bare"
 mkdir -p "$bare"
-for c in bash git find sort sed env awk; do ln -s "$(command -v "$c")" "$bare/$c"; done
+for c in bash git find sort sed env awk mktemp tar rm mkdir; do ln -s "$(command -v "$c")" "$bare/$c"; done
 
 (cd "$repo" && PATH="$stubs:$bare" bash scripts/lint_shell_and_workflows.sh) >/dev/null 2>&1 || bad "stub run failed"
 [[ "$(cat "$work/shellcheck.args" 2>/dev/null)" == "-S warning scripts/info.sh scripts/lint_shell_and_workflows.sh" ]] \
@@ -98,6 +99,20 @@ if command -v shellcheck >/dev/null 2>&1; then
   printf '#!/usr/bin/env bash\nunused=1\n' > "$repo/scripts/warn.sh"                 # SC2034, warning
   (cd "$repo" && PATH="$real:$bare" bash scripts/lint_shell_and_workflows.sh) >/dev/null 2>&1 \
     && bad "a warning passed the lint"
+
+  # --rev checks the commit: the untracked warn.sh does not fail it, and a
+  # warning committed and then fixed only in the working tree is not missed.
+  git -C "$repo" add scripts/info.sh scripts/lint_shell_and_workflows.sh toolchain-pins.env
+  git -C "$repo" -c user.name=t -c user.email=t@example.invalid commit -q -m clean
+  (cd "$repo" && PATH="$real:$bare" bash scripts/lint_shell_and_workflows.sh --rev HEAD) >/dev/null 2>&1 \
+    || bad "--rev: an untracked file failed the commit"
+  git -C "$repo" add scripts/warn.sh
+  git -C "$repo" -c user.name=t -c user.email=t@example.invalid commit -q -m warn
+  rm "$repo/scripts/warn.sh"
+  (cd "$repo" && PATH="$real:$bare" bash scripts/lint_shell_and_workflows.sh --rev HEAD) >/dev/null 2>&1 \
+    && bad "--rev: a warning in the commit passed"
+  (cd "$repo" && PATH="$real:$bare" bash scripts/lint_shell_and_workflows.sh --rev nosuchrev) >/dev/null 2>&1; rc=$?
+  [[ "$rc" -eq 2 ]] || bad "--rev nosuchrev: exit $rc, want 2"
 else
   echo "skip: no shellcheck on PATH for the real-tool cases"
 fi

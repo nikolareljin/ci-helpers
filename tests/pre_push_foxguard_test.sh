@@ -60,9 +60,9 @@ new_repo() {
   git init -q -b main "$repo"
   mkdir -p "$repo/.githooks" "$repo/vendor/script-helpers/scripts" "$repo/scripts"
   cp "$root/.githooks/pre-push" "$repo/.githooks/pre-push"
-  # The lint after the security steps passes here; tests/lint_parity_test.sh
-  # covers it.
-  printf '#!/usr/bin/env bash\nexit 0\n' > "$repo/scripts/lint_shell_and_workflows.sh"
+  # The lint after the security steps passes here and records its arguments;
+  # tests/lint_parity_test.sh covers the lint itself.
+  printf '#!/usr/bin/env bash\necho "$*" >> "%s.lint"\n' "$repo" > "$repo/scripts/lint_shell_and_workflows.sh"
   chmod +x "$repo/scripts/lint_shell_and_workflows.sh"
   cat > "$repo/vendor/script-helpers/scripts/security_hooks.sh" <<EOF
 source "$root/vendor/script-helpers/scripts/security_hooks.sh" || return 1
@@ -127,7 +127,15 @@ printf 'def sub(a, b):\n    return a - b\n' >> "$repo/clean.py"
 commit_change
 check "no foxguard refuses the push" refuse "$(push_rc "$bare_path")" "foxguard is not installed"
 git -C "$repo" config security.foxguardBlock off
+rm -f "$repo.lint"
 check "no foxguard passes at level off" pass "$(push_rc "$bare_path")"
+# The hook lints the commit it pushes, not the working tree.
+if [[ "$(cat "$repo.lint" 2>/dev/null)" == "--rev $(git -C "$repo" rev-parse HEAD)" ]]; then
+  echo "PASS the lint runs on the pushed commit"
+else
+  echo "FAIL the lint ran with: $(cat "$repo.lint" 2>/dev/null)" >&2
+  failures=$((failures + 1))
+fi
 git -C "$repo" config security.foxguardBlock none
 check "a level that is not one refuses the push" refuse "$(push_rc "$bare_path")" "invalid block level"
 

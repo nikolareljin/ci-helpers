@@ -8,14 +8,18 @@
 #              A tool missing from PATH is a failure, never a skip, and so
 #              is an actionlint other than the ACTIONLINT_IMAGE tag in
 #              toolchain-pins.env. CI pins no shellcheck version.
-# USAGE: ./scripts/lint_shell_and_workflows.sh
+#              With --rev it checks the files of that commit, as CI checks
+#              them out, not the working tree.
+# USAGE: ./scripts/lint_shell_and_workflows.sh [--rev <commit>]
 # PARAMETERS:
-#   -h, --help  Show this help message.
+#   --rev <commit>  Check this commit's tree (the pre-push hook passes each
+#                   commit it pushes). Default: the working tree.
+#   -h, --help      Show this help message.
 # EXIT CODES:
 #   0  Both tools ran and found nothing at warning or above.
 #   1  A finding.
 #   2  shellcheck or actionlint is not on PATH, actionlint is not the
-#      pinned version, or nothing to check.
+#      pinned version, the commit cannot be read, or nothing to check.
 # ----------------------------------------------------
 # Functions the caller exported, before the first command: one named as a
 # command this script starts, or as `set`, would run in place of it. The
@@ -34,21 +38,44 @@ set -euo pipefail
 
 # This script's own variables first: one the caller exported under the same
 # name would stay exported and hand its value to every child.
-unset -v f files have missing pin rc root tool severity shell_paths exclude
+unset -v f files have missing pin rc rev root tool tree severity shell_paths exclude
 
 # Kept equal to CI by tests/lint_parity_test.sh.
 severity="warning"
 shell_paths="scripts"
 exclude="*/script-helpers/*"
 
+rev=""
 case "${1:-}" in
-  -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-  "") ;;
+  -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  --rev)
+    [[ $# -eq 2 && -n "$2" ]] || { echo "usage: $0 [--rev <commit>]" >&2; exit 2; }
+    rev="$2" ;;
+  "") [[ $# -eq 0 ]] || { echo "unknown argument: $1" >&2; exit 2; } ;;
   *) echo "unknown argument: $1" >&2; exit 2 ;;
 esac
 
 root="$(git rev-parse --show-toplevel)"
 cd "$root"
+
+# The commit's own tree, unpacked: an untracked or uncommitted file must not
+# fail a push, and one fixed only in the working tree must not pass it.
+# actionlint finds the project by a .git directory, so the copy gets an empty
+# one; not `git init`, which in a hook with GIT_DIR set would init the repo.
+if [[ -n "$rev" ]]; then
+  if ! git rev-parse -q --verify "$rev^{tree}" >/dev/null; then
+    echo "lint: $rev is not a commit in this repository" >&2
+    exit 2
+  fi
+  tree="$(mktemp -d)"
+  trap 'rm -rf "$tree"' EXIT
+  if ! git archive --format=tar "$rev" | tar -x -C "$tree"; then
+    echo "lint: could not unpack $rev" >&2
+    exit 2
+  fi
+  mkdir "$tree/.git"
+  cd "$tree"
+fi
 
 missing=0
 for tool in shellcheck actionlint; do
