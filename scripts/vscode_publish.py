@@ -16,16 +16,17 @@ exists  Asks a registry whether publisher.name has that version, with no
         credential. Exit 0 it has, 1 it has not, 3 no clear answer.
         MARKETPLACE_URL (default
         https://marketplace.visualstudio.com/_apis/public/gallery) and
-        OPENVSX_URL (default https://open-vsx.org) point it elsewhere;
-        https only, except http on 127.0.0.1.
+        OPENVSX_URL (default https://open-vsx.org) name another path on
+        those two hosts, over https, or http://127.0.0.1:<port> for a test.
+        No other host is contacted and no redirect is followed.
 """
+import http.client
 import json
 import os
 import re
+import ssl
 import stat
 import sys
-import urllib.error
-import urllib.request
 import zipfile
 
 ID_PART = re.compile(r"[a-z0-9][a-z0-9-]{0,127}", re.I)
@@ -37,7 +38,7 @@ def refuse(msg: str, code: int = 1) -> None:
     sys.exit(code)
 
 
-def info(path: str) -> None:
+def vsix_info(path: str) -> None:
     try:
         zf = zipfile.ZipFile(path)
         members = zf.infolist()
@@ -82,21 +83,39 @@ def info(path: str) -> None:
     print(f"{publisher}\t{name}\t{version}")
 
 
-def base_url(var: str, default: str) -> str:
+# The only hosts asked, over https. MARKETPLACE_URL and OPENVSX_URL may
+# name another path on them, or http://127.0.0.1:<port> for a test.
+HOSTS = {"MARKETPLACE_URL": "marketplace.visualstudio.com", "OPENVSX_URL": "open-vsx.org"}
+
+
+def base_url(var: str, default: str) -> tuple[str, str, int, str]:
+    """(scheme, host, port, path prefix) of the registry, or a refusal."""
     url = os.environ.get(var) or default
-    if not (url.startswith("https://") or re.match(r"http://127\.0\.0\.1:[0-9]+(/|$)", url)):
-        refuse(f"{var} must be https:// (http only on 127.0.0.1); got {url!r}", 2)
-    return url.rstrip("/")
+    m = re.fullmatch(r"https://([a-z0-9.-]+)(/[A-Za-z0-9._/-]*)?", url)
+    if m and m.group(1) == HOSTS[var]:
+        return "https", m.group(1), 443, (m.group(2) or "").rstrip("/")
+    m = re.fullmatch(r"http://127\.0\.0\.1:([0-9]{1,5})(/[A-Za-z0-9._/-]*)?", url)
+    if m:
+        return "http", "127.0.0.1", int(m.group(1)), (m.group(2) or "").rstrip("/")
+    refuse(f"{var} must be https://{HOSTS[var]}/... (or http://127.0.0.1:<port> for a test); got {url!r}", 2)
+    raise AssertionError  # refuse exits
 
 
-def fetch(req: urllib.request.Request) -> tuple[int, bytes]:
+def fetch(var: str, default: str, method: str, path: str, body: bytes | None = None,
+          headers: dict | None = None) -> tuple[int, bytes]:
+    scheme, host, port, prefix = base_url(var, default)
+    if scheme == "https":
+        conn = http.client.HTTPSConnection(host, port, timeout=30, context=ssl.create_default_context())
+    else:
+        conn = http.client.HTTPConnection(host, port, timeout=30)
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:  # noqa: S310 - scheme checked above
-            return r.status, r.read(4 << 20)
-    except urllib.error.HTTPError as e:
-        return e.code, e.read(1 << 16)
-    except Exception as e:  # noqa: BLE001
-        refuse(f"no answer from {req.full_url}: {e}", 3)
+        conn.request(method, prefix + path, body=body, headers=headers or {})
+        r = conn.getresponse()
+        return r.status, r.read(4 << 20)
+    except (OSError, http.client.HTTPException) as e:
+        refuse(f"no answer from {host}: {e}", 3)
+    finally:
+        conn.close()
     return 0, b""
 
 
@@ -105,14 +124,14 @@ def exists(registry: str, publisher: str, name: str, version: str) -> None:
         refuse("exists takes a publisher, a name and an X.Y.Z version", 2)
     ext = f"{publisher}.{name}"
     if registry == "marketplace":
-        url = base_url("MARKETPLACE_URL", "https://marketplace.visualstudio.com/_apis/public/gallery")
         # filterType 7 is the extension name (publisher.name); flags 1 asks
         # for every version.
         body = json.dumps({"filters": [{"criteria": [{"filterType": 7, "value": ext}],
                                         "pageNumber": 1, "pageSize": 1}], "flags": 1}).encode()
-        req = urllib.request.Request(f"{url}/extensionquery", data=body, method="POST", headers={
-            "Content-Type": "application/json", "Accept": "application/json;api-version=3.0-preview.1"})
-        code, data = fetch(req)
+        code, data = fetch("MARKETPLACE_URL", "https://marketplace.visualstudio.com/_apis/public/gallery",
+                           "POST", "/extensionquery", body, {
+                               "Content-Type": "application/json",
+                               "Accept": "application/json;api-version=3.0-preview.1"})
         if code != 200:
             refuse(f"the Marketplace answered HTTP {code} for {ext}", 3)
         try:
@@ -123,9 +142,8 @@ def exists(registry: str, publisher: str, name: str, version: str) -> None:
             refuse(f"the Marketplace answer for {ext} is not one this script reads: {e}", 3)
         sys.exit(0 if version in versions else 1)
     if registry == "openvsx":
-        url = base_url("OPENVSX_URL", "https://open-vsx.org")
-        code, data = fetch(urllib.request.Request(f"{url}/api/{publisher}/{name}/{version}",
-                                                  headers={"Accept": "application/json"}))
+        code, data = fetch("OPENVSX_URL", "https://open-vsx.org", "GET",
+                           f"/api/{publisher}/{name}/{version}", None, {"Accept": "application/json"})
         if code == 404:
             sys.exit(1)
         if code != 200:
@@ -141,7 +159,7 @@ def exists(registry: str, publisher: str, name: str, version: str) -> None:
 def main() -> None:
     a = sys.argv[1:]
     if len(a) == 2 and a[0] == "info":
-        info(a[1])
+        vsix_info(a[1])
     elif len(a) == 5 and a[0] == "exists":
         exists(*a[1:])
     else:

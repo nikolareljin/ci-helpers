@@ -98,17 +98,18 @@ fi
 chmod 700 "$prefix"
 cp -P -- "$here/vscode-publish/package.json" "$here/vscode-publish/package-lock.json" "$prefix/"
 
-# check <url> <sha256> <sha512 base64> <name>
-check() {
-  curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "$prefix/tool.tgz" "$1" || fail "cannot download $4 from registry.npmjs.org."
+# verify <sha256> <sha512 base64> <name>: the downloaded tool.tgz.
+verify() {
   got="$(sha256sum "$prefix/tool.tgz" | cut -d' ' -f1)"
-  [[ "$got" == "$2" ]] || fail "$4 has sha256 $got, expected $2."
+  [[ "$got" == "$1" ]] || fail "$3 has sha256 $got, expected $1."
   got512="$(openssl dgst -sha512 -binary "$prefix/tool.tgz" | base64 | tr -d '\n')"
-  [[ "$got512" == "$3" ]] || fail "$4 does not match the lockfile's sha512 integrity."
+  [[ "$got512" == "$2" ]] || fail "$3 does not match the lockfile's sha512 integrity."
   rm -f -- "$prefix/tool.tgz"
 }
-check "$vsce_url" "$vsce_digest" "${integrities%% *}" "vsce-$vsce_version.tgz"
-check "$ovsx_url" "$ovsx_digest" "${integrities#* }" "ovsx-$ovsx_version.tgz"
+curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "$prefix/tool.tgz" "$vsce_url" || fail "cannot download vsce from registry.npmjs.org."
+verify "$vsce_digest" "${integrities%% *}" "vsce-$vsce_version.tgz"
+curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "$prefix/tool.tgz" "$ovsx_url" || fail "cannot download ovsx from registry.npmjs.org."
+verify "$ovsx_digest" "${integrities#* }" "ovsx-$ovsx_version.tgz"
 
 printf 'registry=%s\nignore-scripts=true\naudit=false\nfund=false\nupdate-notifier=false\n' "$registry" > "$prefix/.npmrc"
 (
