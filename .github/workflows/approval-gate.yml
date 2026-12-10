@@ -10,8 +10,8 @@ name: ci-helpers-approval-gate
 # no required reviewers, unless `allow_unprotected` is true. Any failed read
 # is a refusal. `check` holds no permissions, so callers grant nothing new:
 # a public repository's Environments are readable by any token. A private
-# repository passes `environment_read_token` (Actions: read); without it the
-# read fails and the gate refuses.
+# repository passes `environment_read_token` (Actions: read) when the job
+# token cannot read them; a failed read refuses.
 #
 # There is no timeout input. `timeout-minutes` applies once a job runs, after
 # approval, and GitHub holds a run waiting on approval for up to 30 days. A
