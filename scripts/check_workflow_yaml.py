@@ -76,6 +76,7 @@ _UniqueKeyLoader.add_constructor(
     yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_unique_mapping
 )
 
+
 def _load(text):
     """Parse one document with _UniqueKeyLoader, the steps yaml.load takes."""
     loader = _UniqueKeyLoader(text)
