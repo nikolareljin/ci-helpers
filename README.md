@@ -45,6 +45,7 @@ See detailed usage, inputs, and examples in:
 - [Usage guide](docs/usage.md)
 - [App Store (Fastlane)](docs/APPLE_FASTLANE_PUBLISH.md)
 - [Google Play (Fastlane)](docs/GOOGLE_PLAY_PUBLISH.md)
+- [App platforms (Amazon, Meta, Facebook, Unity, LinkedIn)](docs/distribute.md)
 - [About](docs/about.md) — the rest of this author's public work
 
 ## Quick Start
