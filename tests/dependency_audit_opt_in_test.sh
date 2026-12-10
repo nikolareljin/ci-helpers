@@ -43,7 +43,7 @@ presets = {
     "react.yml": ("node-scan.yml", {"install_command": "", "lint_command": "", "test_command": "", "build_command": ""}),
     "python.yml": ("python-scan.yml", {"install_command": "", "lint_command": "", "unit_command": "", "django_command": ""}),
     "rust.yml": ("rust-scan.yml", {"lint_command": "", "test_command": ""}),
-    "php.yml": ("php-scan.yml", {"composer_command": "", "unit_command": "", "lint_wp_command": "",
+    "php.yml": ("php-scan.yml", {"unit_command": "", "lint_wp_command": "",
                                  "lint_drupal_command": "", "lint_laravel_command": "",
                                  "lint_pimcore_command": "", "wp_cli_scan": False}),
 }
@@ -79,6 +79,10 @@ for preset, (scan, off) in presets.items():
     for k, v in off.items():
         if w.get(k, object()) != v:
             fail.append(f"{preset}: audit job must set {k}: {v!r}, got {w.get(k)!r}")
+    # `composer audit` reads vendor/, so with composer_command off it exits 1
+    # on every project: "No installed packages found".
+    if scan == "php-scan.yml" and "composer_command" in w:
+        fail.append(f"{preset}: audit job sets composer_command, but composer audit needs the install")
     if "audit_command" in w and not w["audit_command"]:
         fail.append(f"{preset}: audit job turns the audit itself off")
     if scan == "python-scan.yml":
@@ -87,6 +91,12 @@ for preset, (scan, off) in presets.items():
         want = f"pip-audit=={pins.get('PIP_AUDIT_VERSION')}"
         if not runs or any(r != want for r in runs):
             fail.append(f"{preset}: every pip-audit run must be `pipx run --spec {want} pip-audit`, got {runs!r}")
+
+# node.yml and react.yml call the same scan workflow and must stay identical.
+nd, ni = load("node.yml")
+rd_, ri_ = load("react.yml")
+if nd["jobs"].get("audit") != rd_["jobs"].get("audit") or ni.get("run_audit") != ri_.get("run_audit"):
+    fail.append("node.yml and react.yml: run_audit or the audit job differ")
 
 # Every other copy of the pip-audit command: python-scan.yml's recommended
 # value, the self-test leg that runs it, and docs/workflows.md.

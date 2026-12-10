@@ -93,7 +93,9 @@ is under [`ci.yml`](workflows.md#ciyml).
 
 `node.yml`, `react.yml`, `python.yml`, `rust.yml` and `php.yml` take
 `run_audit` (boolean, default `false`). With it set, a second job, `audit`,
-calls the matching scan workflow with every stage but its audit turned off:
+calls the matching scan workflow with every stage but its audit turned off
+(`php.yml` keeps the Composer install, since `composer audit` reads
+`vendor/`):
 
 | Preset | Calls | Auditor |
 |---|---|---|
