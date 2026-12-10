@@ -32,6 +32,7 @@ strict = [
     ".github/workflows/wp-org-deploy.yml",
     ".github/workflows/ssh-deploy.yml",
     ".github/workflows/npm-publish.yml",
+    ".github/workflows/artifactory-publish.yml",
     ".github/workflows/fly-deploy.yml",
     ".github/workflows/vercel-deploy.yml",
     ".github/workflows/netlify-deploy.yml",

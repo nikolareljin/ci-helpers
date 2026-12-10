@@ -3093,6 +3093,95 @@ jobs:
       npm_token: ${{ secrets.NPM_TOKEN }}
 ```
 
+## artifactory-publish.yml
+
+Workflow: `.github/workflows/artifactory-publish.yml`
+
+Purpose: Upload built files to a JFrog Artifactory repository. The `pack` job
+(`contents: read`, no secret) checks out the caller, runs `build_command`,
+copies the files `source_pattern` matches and records a manifest with the
+sha256 of each. The `publish` job (`contents: read`) checks out nothing of the
+caller's and runs none of its code: it checks the files against that manifest,
+checks the settings, asks Artifactory whether a file already exists at the
+target, and then one step, the only one that reads the secrets, uploads each
+file and reads it back.
+
+There is no JFrog CLI. `scripts/artifactory_api.py` speaks the Artifactory
+REST API with the Python standard library, to the host of `artifactory_url`
+only: TLS is verified, a redirect is an error and never followed, and an
+answer over 1 MiB is refused. Each upload is a checksum deploy: a `PUT` with
+`X-Checksum-Deploy`, `X-Checksum-Sha256` and `X-Checksum-Sha1` and no body,
+then, when Artifactory does not hold that content yet, the file with the same
+headers, which Artifactory checks. The read-back (`GET /api/storage/...`)
+must show the file's sha256, sha1 and size. Build-info is not published.
+
+Inputs:
+- `source_pattern` (string, required) -- the files to upload, one glob per line, relative to `working_directory` (`dist/*.tar.gz`). Files are uploaded flat into `target_path`
+- `artifactory_url` (string, required) -- `https://<host>/artifactory`, with an ASCII host name or IPv4 address; http only on 127.0.0.1
+- `repository` (string, required) -- the repository key, such as `libs-release-local`
+- `target_path` (string, default `""`) -- the folder in the repository, such as `com/example/app/1.2.0`; empty for its root
+- `allow_overwrite` (boolean, default `false`) -- replace a file that already exists at the target
+- `max_file_bytes` (number, default `2147483648`) -- the largest file taken
+- `working_directory` (string, default `"."`)
+- `build_command` (string, default `""`) -- run before the files are collected, e.g. `make dist`
+- `dry_run` (boolean, default `false`) -- every check, and Artifactory asked whether a file exists; nothing is uploaded
+- `environment` (string, default `""`) -- GitHub Environment for the `publish` job, not used by a dry run
+- `runner`, `publish_runner` (string, default `ubuntu-latest`)
+- `fetch_depth` (number, default `1`), `submodules` (string, default `"false"`)
+- `concurrency_key` (string, default `""`, which keys on `repository` and `target_path`)
+- `timeout_minutes` (number, default `30`)
+
+Secrets (pass one form):
+- `artifactory_token` -- an access token with deploy permission on the repository, sent as a bearer token
+- `artifactory_user` and `artifactory_password` -- basic auth; the password may be an API key
+
+Outputs: `published` (`true` or `false`), `files`, `uploaded`, `manifest_sha256`.
+
+Refused before anything is sent: a pattern that is absolute, holds `..` or
+matches nothing, a match that is a folder or a symlink, two files with one
+name, a name with a character other than letters, digits and `._+~-`, a file
+over `max_file_bytes`, files that are not the ones the `pack` job collected, an
+`artifactory_url` with a user, a query, plain http or a host name that is not
+ASCII, and a `target_path` with
+`.` or `..`. A file that already exists at the target fails the run, in a dry
+run too, unless `allow_overwrite: true`. A server that lists nothing without a
+credential is asked again by the publish step, with it.
+
+Only a 429 is retried, after its `Retry-After`. An upload that gets no answer,
+a 5xx, a redirect or an answer that is not JSON is not sent again: Artifactory
+may have taken it, so the step fails with a message that the target may have
+changed and names how many files were uploaded before it. Look at the target in
+Artifactory before running again; a second run is refused for the files that
+arrived unless `allow_overwrite` is set. The existence check and the upload
+are separate requests: to make a published file immutable whatever runs
+against it, also deny overwrite (delete permission) to the deploy user in
+Artifactory.
+
+Tagging and the GitHub Release stay with `auto-tag-release.yml` and
+`create-github-release.yml`. Declare both triggers in the caller, so a version
+whose push event was lost can be published by hand:
+
+```yaml
+on:
+  push:
+    tags: ["*.*.*"]
+  workflow_dispatch:
+
+jobs:
+  publish-artifactory:
+    permissions:
+      contents: read
+    uses: nikolareljin/ci-helpers/.github/workflows/artifactory-publish.yml@production
+    with:
+      build_command: make dist
+      source_pattern: dist/*.tar.gz
+      artifactory_url: https://example.jfrog.io/artifactory
+      repository: generic-release-local
+      target_path: example-app/${{ github.ref_name }}
+    secrets:
+      artifactory_token: ${{ secrets.ARTIFACTORY_TOKEN }}
+```
+
 ## rust-release-tarballs.yml
 
 Workflow: `.github/workflows/rust-release-tarballs.yml`
