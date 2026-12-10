@@ -3828,8 +3828,216 @@ jobs:
     with:
       deploy_command: echo "nothing deployed"
 
+  # sign-release.yml end to end: a file built here, attested by the
+  # workflow with this run's OIDC token, then checked with
+  # `gh attestation verify` against the attestations store and against the
+  # bundle the workflow uploaded. A fork's pull request gets no id-token, so
+  # the attest leg fails there.
+  sign-release-subject:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      artifact_id: ${{ steps.up.outputs.artifact-id }}
+    steps:
+      - name: Build a file to attest
+        shell: bash
+        env:
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/sign-release-subject"
+          printf 'ci-helpers sign-release self-test %s.%s\n' "$RUN_ID" "$RUN_ATTEMPT" > "${RUNNER_TEMP}/sign-release-subject/subject.txt"
+      - name: Reserve trusted publication action directory
+        id: ci_publication_prepare
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -e .ci-helpers-publication || -L .ci-helpers-publication ]]; then
+            echo "Security checks failed. Run repository checks locally first. https://nikolareljin.github.io/leak-lock/"
+            exit 1
+          fi
+
+      - name: Check out trusted publication action
+        id: ci_publication_checkout
+        if: ${{ always() && steps.ci_publication_prepare.outcome == 'success' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-helpers-publication
+          sparse-checkout: |
+            .github/actions/publication-check
+            vendor/script-helpers
+          persist-credentials: false
+
+      - name: Verify publication action revision
+        id: ci_publication_verify
+        if: ${{ always() && steps.ci_publication_checkout.outcome == 'success' }}
+        shell: /bin/bash --noprofile --norc -e -o pipefail {0}
+        env:
+          TRUSTED_SHA: ${{ job.workflow_sha }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+        run: |
+          set -euo pipefail
+          git=; for g in /usr/bin/git /mingw64/bin/git.exe /clangarm64/bin/git.exe /cmd/git.exe; do if [[ -x "$g" ]]; then git="$g"; break; fi; done; [[ -n "$git" ]] || { echo "::error::no git at a fixed path"; exit 1; }
+          genv=(/usr/bin/env -i PATH=/usr/bin:/bin); [[ ! -x /usr/bin/cygpath ]] || genv=(/usr/bin/env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_COMMON_DIR -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_EXEC_PATH)
+          [[ "$TRUSTED_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$("${genv[@]}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$git" -c core.fsmonitor= -c core.hooksPath=/dev/null -C .ci-helpers-publication rev-parse HEAD)" == "$TRUSTED_SHA" ]] || exit 1
+          if [[ -L .git || ( -e .git && ! -d .git ) ]]; then
+            echo "::warning::.git is not a plain directory; not adding the publication checkout to its exclude file"
+          elif [[ -d .git ]]; then
+            gd="$(pwd -P)/.git"; exclude=$("${genv[@]}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$git" -c core.fsmonitor= -c core.hooksPath=/dev/null rev-parse --git-path info/exclude) || { echo "::error::git cannot read .git; refusing to edit its exclude file"; exit 1; }
+            [[ "$exclude" == ".git/info/exclude" && ! -L "$gd/info" && ! -L "$gd/info/exclude" ]] || { echo "::error::.git/info/exclude resolves outside .git or through a symlink; refusing to edit it"; exit 1; }
+            exclude="$gd/info/exclude"
+            [[ -d "$gd/info" ]] || /bin/mkdir "$gd/info" || { echo "::error::cannot create .git/info; refusing to edit its exclude file"; exit 1; }
+            [[ ! -e "$exclude" || ( -f "$exclude" && -z "$(/usr/bin/find "$exclude" -prune -links +1)" ) ]] || { echo "::error::.git/info/exclude is not a plain file with one link; refusing to edit it"; exit 1; }
+            printf '\n/.ci-helpers-publication/\n' >> "$exclude"
+          fi
+
+      - name: Check publication files
+        id: ci_publication_check_1
+        if: ${{ (success()) && steps.ci_publication_verify.outcome == 'success' }}
+        uses: ./.ci-helpers-publication/.github/actions/publication-check
+        env:
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+        with:
+          metadata: |
+            name: sign-release-subject
+          mode: artifact
+          paths: ${{ runner.temp }}/sign-release-subject
+
+      - name: Upload the file
+        id: up
+        if: ${{ (success()) && steps.ci_publication_check_1.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 @ 2026-10-07
+        with:
+          name: sign-release-subject
+          path: ${{ steps.ci_publication_check_1.outputs.paths }}
+          if-no-files-found: error
+          retention-days: 1
+
+  sign-release-attests-an-artifact:
+    needs: sign-release-subject
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/sign-release.yml
+    with:
+      artifact_id: ${{ needs.sign-release-subject.outputs.artifact_id }}
+      bundle_artifact_name: sign-release-self-test-bundle
+
+  sign-release-verifies-the-attestation:
+    needs:
+      - sign-release-subject
+      - sign-release-attests-an-artifact
+    permissions:
+      contents: read
+      attestations: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download the file
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2 @ 2026-10-16
+        with:
+          artifact-ids: ${{ needs.sign-release-subject.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/subject
+      - name: Download the bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2 @ 2026-10-16
+        with:
+          artifact-ids: ${{ needs.sign-release-attests-an-artifact.outputs.bundle_artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/bundle
+      - name: gh attestation verify accepts the file and refuses a changed one
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SUBJECTS: ${{ needs.sign-release-attests-an-artifact.outputs.subjects }}
+          ATTESTATION_URL: ${{ needs.sign-release-attests-an-artifact.outputs.attestation_url }}
+        run: |
+          set -euo pipefail
+          if [[ "$SUBJECTS" != 1 || -z "$ATTESTATION_URL" ]]; then
+            echo "::error::outputs: subjects '${SUBJECTS}', attestation_url '${ATTESTATION_URL}'; expected 1 and a URL"
+            exit 1
+          fi
+          file="${RUNNER_TEMP}/subject/subject.txt"
+          bundle="${RUNNER_TEMP}/bundle/provenance.sigstore.json"
+          signer="${REPO}/.github/workflows/sign-release.yml"
+          gh attestation verify "$file" --repo "$REPO" --signer-workflow "$signer"
+          gh attestation verify "$file" --repo "$REPO" --signer-workflow "$signer" --bundle "$bundle"
+          printf 'changed\n' >> "$file"
+          if gh attestation verify "$file" --repo "$REPO" --signer-workflow "$signer" --bundle "$bundle"; then
+            echo "::error::a changed file verified against the bundle"
+            exit 1
+          fi
+          echo "the attestation verifies the file and refuses a changed copy"
+
+  # The input check, the digest step and scripts/install_cosign.sh, run as
+  # written, and the permissions of the release workflows.
+  sign-release-verdicts:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: The check and digest verdicts, the installer and the permissions
+        shell: bash
+        run: bash tests/sign_release_verdicts.sh
+      - name: The pinned cosign installs and runs
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$(TOOLCHAIN_PINS=toolchain-pins.env bash scripts/install_cosign.sh)"
+          cosign="$(sed -n 's/^cosign=//p' <<< "$out")"
+          version="$(sed -n 's/^version=//p' <<< "$out")"
+          "$cosign" version 2>&1 | grep -F "v${version}"
+
   assert-ran:
     needs:
+      - sign-release-attests-an-artifact
+      - sign-release-verifies-the-attestation
+      - sign-release-verdicts
       - deploy-without-approval-runs-for-a-contents-read-caller
       - approval-gate-passes-an-unprotected-environment
       - approval-gate-refuses-a-missing-environment
