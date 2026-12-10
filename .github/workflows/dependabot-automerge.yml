@@ -55,7 +55,7 @@ jobs:
           persist-credentials: false
 
       - name: Verify outbound guard revision
-        shell: bash
+        shell: /bin/bash --noprofile --norc -e -o pipefail {0}
         env:
           TRUSTED_SHA: ${{ job.workflow_sha }}
           BASH_ENV: ""
