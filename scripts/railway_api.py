@@ -72,6 +72,9 @@ POLL_MAX = 10           # seconds between two reads of it
 MIN_WAIT, MAX_WAIT = 30, 3000
 NAMES = ("project", "environment", "service", "image", "token_kind", "wait")
 
+# An ASCII host name or IPv4 address and an optional port. http.client would
+# IDNA-encode a look-alike such as U+FF45 into another, real host name.
+NETLOC_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}(:[0-9]{1,5})?")
 ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 PART = r"[a-z0-9]+(?:(?:\.|_|__|-+)[a-z0-9]+)*"
 HOST = r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?::[0-9]{1,5})?"
@@ -184,7 +187,8 @@ class Api:
         except ValueError:
             raise Failed("the address is not https://<host>")
         plain = parts.scheme == "http" and parts.hostname == "127.0.0.1"
-        if (parts.scheme != "https" and not plain) or not parts.hostname or parts.username or parts.password \
+        if (parts.scheme != "https" and not plain) or not parts.hostname or not NETLOC_RE.fullmatch(parts.netloc) \
+                or port == 0 or parts.username or parts.password \
                 or parts.path or parts.query or parts.fragment:
             raise Failed("the address is not https://<host>")
         self.plain = plain

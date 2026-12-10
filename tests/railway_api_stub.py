@@ -17,7 +17,8 @@ and body. <conf file> is read for each request:
                     body), "drop" (the connection is closed before the
                     request is applied), "late" (applied, then closed),
                     "error" (a GraphQL error), "false" (an update answers
-                    false), "redirect" (a 307 to <redirect>) or "ok".
+                    false), "redirect" (a 307 to <redirect>), "deep" (200
+                    and JSON nested 100000 deep, not applied) or "ok".
     statuses        what deployment(id) answers, one per read; the last
                     one repeats
     static_url      the staticUrl of the deployment
@@ -103,6 +104,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(action)
         if action == "redirect":
             return self.answer(307, None, [("Location", cfg.get("redirect", "http://127.0.0.1:1/"))])
+        if action == "deep":
+            data = b"[" * 100000 + b"]" * 100000
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if action == "drop":
             self.close_connection = True
             self.connection.shutdown(2)

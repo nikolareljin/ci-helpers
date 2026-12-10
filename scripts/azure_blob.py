@@ -106,6 +106,9 @@ MAX_PAGES = 10000       # of a listing
 NAMES = ("payload", "account", "prefix", "tenant", "client", "delete", "whole", "max")
 MAX_DELETES = 1000000   # the most max_deletes takes
 
+# An ASCII host name or IPv4 address and an optional port. http.client would
+# IDNA-encode a look-alike such as U+FF45 into another, real host name.
+NETLOC_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}(:[0-9]{1,5})?")
 BAD_CHARS = re.compile("[\\x00-\\x1f\\x7f-\\x9f\\\\\ufffe\uffff]")
 ACCOUNT_RE = re.compile(r"[a-z0-9]{3,24}")
 PREFIX_RE = re.compile(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*/?")
@@ -332,7 +335,8 @@ class Origin:
         except ValueError:
             raise Failed("an address is not https://<host>")
         plain = parts.scheme == "http" and parts.hostname == "127.0.0.1"
-        if (parts.scheme != "https" and not plain) or not parts.hostname or parts.username or parts.password \
+        if (parts.scheme != "https" and not plain) or not parts.hostname or not NETLOC_RE.fullmatch(parts.netloc) \
+                or port == 0 or parts.username or parts.password \
                 or parts.fragment:
             raise Failed("an address is not https://<host>")
         self.plain = plain

@@ -43,6 +43,8 @@ changes:
                    kind and close the connection with no answer
     drop_stores    true: an upload or a delete that is dropped is done first
     redirect       {kind: url}: answer 307 there
+    deep           [kind, ...]: answer 200 with a body nested 100000 deep:
+                   JSON for oidc and login, XML for the others
     put_status     what an upload that is stored is answered (default 201)
     delete_status  what a delete that is done is answered (default 202)
     list_extra     a name added to each page of a listing as it is
@@ -172,6 +174,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if kind in (conf.get("redirect") or {}):
                 return self.send(307, xml_error("TemporaryRedirect", "elsewhere"),
                                  headers=[("location", conf["redirect"][kind])])
+            if kind in (conf.get("deep") or []):
+                if kind in ("oidc", "login"):
+                    return self.send(200, "[" * 100000 + "]" * 100000, "application/json")
+                return self.send(200, "<a>" * 100000 + "</a>" * 100000)
             status, times = (conf.get("fail") or {}).get(kind, [0, 0])
             if status and STATE["failed"].get(kind, 0) < times:
                 STATE["failed"][kind] = STATE["failed"].get(kind, 0) + 1

@@ -836,13 +836,14 @@ sys.exit(netlify_api.main(['netlify_api.py', 'deploy', sys.argv[2], sys.argv[3],
 }
 # An address with credentials in it, put together here.
 with_login="https://user:pw$(printf '\100')api.netlify.com"
-for origin in "http://192.0.2.1" "http://localhost:$port" "$with_login" "https://api.netlify.com/other" "ftp://api.netlify.com" "api.netlify.com" "https://api.netlify.com:port" "https://[api"; do
+for origin in "http://192.0.2.1" "http://localhost:$port" "$with_login" "https://api.netlify.com/other" "ftp://api.netlify.com" "api.netlify.com" "https://api.netlify.com:port" "https://[api" \
+              "https://api.netlify.com:0" "https://api.netlif$(printf '\357\275\231').com" "https://api.netlify.com:65536"; do
   api_py a1 "$origin"
   if [[ "$rc" != 1 || -s "$work/stub.api" ]] || ! grep -q "the API origin is not https://<host>" "$work/a1.log"; then
     bad "netlify_api.py takes the origin $origin: exit $rc"; show a1
   fi
 done
-echo "ok   netlify_api.py: plain http for 127.0.0.1 only, and no credentials or path in the address"
+echo "ok   netlify_api.py: plain http for 127.0.0.1 only, an ASCII host, a port of 1-65535, and no credentials or path in the address"
 conf "{\"token\": \"$token\", \"processing_polls\": 100000}"
 api_py a2 "http://127.0.0.1:$port" "netlify_api.READY_TIMEOUT = 1"
 if [[ "$rc" != 1 || "$(api count cancel)" != 1 || "$(tail -n 1 "$work/a2.out")" != created=true ]] || grep -q -E '^(deploy_id|url|uploaded|state)=' "$work/a2.out" \
@@ -877,6 +878,30 @@ api_py a4c "http://127.0.0.1:$port"
 if [[ "$rc" != 1 || "$(api kinds)" != "create" || "$(tail -n 1 "$work/a4c.out")" != created=maybe ]] || ! grep -q "answered 202 with no usable deploy id. Netlify may have created a deploy" "$work/a4c.log"; then
   bad "a create answered 202 with no deploy: exit $rc, requests: $(api kinds), stdout: $(tr '\n' ' ' < "$work/a4c.out")"; show a4c
 fi
+# JSON nested too deep to parse is not JSON: on the create a deploy may
+# exist, on a read the deploy fails cleanly. Neither is a traceback.
+conf "{\"token\": \"$token\", \"deep\": [\"create\"]}"
+api_py a4e "http://127.0.0.1:$port"
+if [[ "$rc" != 1 || "$(api kinds)" != "create" || "$(tail -n 1 "$work/a4e.out")" != created=maybe ]] || grep -q -E 'Traceback|stopped on' "$work/a4e.log" \
+   || ! grep -q "answered 200 with no usable deploy id. Netlify may have created a deploy" "$work/a4e.log"; then
+  bad "a create answered with JSON nested 100000 deep: exit $rc, requests: $(api kinds), stdout: $(tr '\n' ' ' < "$work/a4e.out")"; show a4e
+fi
+conf "{\"token\": \"$token\", \"deep\": [\"poll\"]}"
+api_py a4f "http://127.0.0.1:$port"
+if [[ "$rc" != 1 || "$(api count poll)" == 0 || "$(api count upload)" != 0 ]] || grep -q -E 'Traceback|stopped on' "$work/a4f.log" || ! grep -q '::error::netlify_api' "$work/a4f.log"; then
+  bad "a read answered with JSON nested 100000 deep: exit $rc, requests: $(api kinds)"; show a4f
+else
+  echo "ok   netlify_api.py: JSON nested too deep is not JSON, on a write and on a read"
+fi
+# A Retry-After int() refuses: not a traceback, the default wait.
+for after in "$(printf '\302\262')" "$(printf '9%.0s' {1..5000})"; do
+  conf "{\"token\": \"$token\", \"fail\": {\"create\": [429, 1]}, \"retry_after\": \"$after\"}"
+  api_py a4g "http://127.0.0.1:$port" "import time; time.sleep = lambda s: print(f'wait={s}')"
+  if [[ "$rc" != 0 || "$(api count create)" != 2 ]] || ! grep -q '^wait=15$' "$work/a4g.out" || grep -q -E 'Traceback|stopped on' "$work/a4g.log"; then
+    bad "a 429 with Retry-After '${after:0:8}': exit $rc, requests: $(api kinds)"; show a4g
+  fi
+done
+echo "ok   netlify_api.py: a Retry-After that is not a short ASCII number waits the default"
 conf "{\"token\": \"$token\", \"fail\": {\"create\": [429, 100000]}}"
 api_py a4d "http://127.0.0.1:$port" "netlify_api.RATE_WAITS = 1"
 if [[ "$rc" != 1 || "$(api kinds)" != "create create" || "$(tail -n 1 "$work/a4d.out")" != created=false ]]; then
@@ -900,7 +925,7 @@ fi
 # A token that is not printable ASCII: refused, not sent and not a traceback.
 : > "$work/stub.api"
 rc=0; env -i NETLIFY_AUTH_TOKEN="tok$(printf '\342\200\231')en" LANG=C.UTF-8 /usr/bin/python3 -I "$lib/netlify_api.py" deploy "http://127.0.0.1:$port" "$site" production "$payload" > "$work/a7.log" 2>&1 || rc=$?
-if [[ "$rc" != 1 || -s "$work/stub.api" ]] || grep -q Traceback "$work/a7.log" || ! grep -q "not one word of printable ASCII" "$work/a7.log"; then
+if [[ "$rc" != 1 || -s "$work/stub.api" ]] || grep -q -E 'Traceback|stopped on' "$work/a7.log" || ! grep -q "not one word of printable ASCII" "$work/a7.log"; then
   bad "netlify_api.py with a token that is not ASCII: exit $rc, requests: $(api kinds)"; show a7
 else
   echo "ok   netlify_api.py: a token that is not printable ASCII is refused before any request"
@@ -909,7 +934,7 @@ fi
 rm -rf "$work/latin"; mkdir "$work/latin"; echo x > "$work/latin/index.html"; echo y > "$work/latin/$(printf 'caf\351.html')"
 : > "$work/stub.api"
 rc=0; env -i NETLIFY_AUTH_TOKEN="$token" LANG=C.UTF-8 /usr/bin/python3 -I "$lib/netlify_api.py" deploy "http://127.0.0.1:$port" "$site" production "$work/latin" > "$work/a8.log" 2>&1 || rc=$?
-if [[ "$rc" != 1 || -s "$work/stub.api" ]] || grep -q Traceback "$work/a8.log" || ! grep -q "is not a UTF-8 name" "$work/a8.log"; then
+if [[ "$rc" != 1 || -s "$work/stub.api" ]] || grep -q -E 'Traceback|stopped on' "$work/a8.log" || ! grep -q "is not a UTF-8 name" "$work/a8.log"; then
   bad "netlify_api.py on a name that is not UTF-8: exit $rc, requests: $(api kinds)"; show a8
 else
   echo "ok   netlify_api.py: a name that is not UTF-8 is refused before any request"

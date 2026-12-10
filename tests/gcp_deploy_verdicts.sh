@@ -721,13 +721,24 @@ deploy d4 DEPLOY_IMAGE="${image%@*}:latest"; refused d4 "an image named by a tag
 deploy d5 ACTIONS_ID_TOKEN_REQUEST_TOKEN= ACTIONS_RUNTIME_TOKEN="$rtoken" GOOGLE_OAUTH_ACCESS_TOKEN="$rtoken"
 refused d5 "a token under a name the runner does not use for it" "the job has no OIDC request token"
 for origin in "http://192.0.2.1/token?x=1" "http://localhost:$oidc_port/token?x=1" "https://user:pw$(printf '\100')127.0.0.1/token" \
-    "ftp://127.0.0.1/token" "127.0.0.1:$oidc_port/token" "https://127.0.0.1:port/token" "https://[127"; do
+    "ftp://127.0.0.1/token" "127.0.0.1:$oidc_port/token" "https://127.0.0.1:port/token" "https://[127" \
+    "https://127.0.0.1:0/token" "https://127.0.0.1:65536/token"; do
   deploy d5b ACTIONS_ID_TOKEN_REQUEST_URL="$origin"
   if [[ "$rc" != 1 || -s "$work/stub.api" || -s "$work/other.api" ]] || ! grep -q "an address is not https://<host>" "$work/d5b.log"; then
     bad "the request token would go to $origin: exit $rc"; show d5b
   fi
 done
-echo "ok   refused: an address for the OIDC token that is not https, or plain http anywhere but 127.0.0.1, or holds a login"
+echo "ok   refused: an address for the OIDC token that is not https, or plain http anywhere but 127.0.0.1, holds a login or a port outside 1-65535"
+# gcp_run.Origin by itself: the shell refuses a non-ASCII address first.
+for origin in "https://$(printf '\357\275\205')xample.com/token" "https://127.0.0.1:0/token" "https://127.0.0.1:65536/token"; do
+  rc=0; env -i /usr/bin/python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import gcp_run as m
+try:
+    m.Origin(sys.argv[2])
+except m.Failed as exc:
+    print(exc); sys.exit(1)' "$lib" "$origin" > "$work/o1.log" 2>&1 || rc=$?
+  if [[ "$rc" != 1 ]] || ! grep -q "an address is not https://<host>" "$work/o1.log"; then bad "gcp_run.Origin takes $origin: exit $rc"; show o1; fi
+done
+echo "ok   gcp_run.Origin: a host that is not ASCII, or a port outside 1-65535, is refused"
 if [[ "$(held web template.containers.0.image)" != "$old_image" ]]; then bad "a refused deploy changed the service"; fi
 
 conf "$services, \"pending\": 1"
@@ -888,6 +899,12 @@ conf "$services, \"fail\": {\"patch\": [403, 1]}, \"echo\": true"
 deploy d14c
 failed d14c "a write Cloud Run refuses names the roles, and a token in its message is blanked" "oidc sts iam get patch" \
   "Cloud Run answered 403: STAND_IN - *** is the token of this request" "roles/iam.serviceAccountUser"
+# A read answered with JSON nested 100000 deep is not JSON: a clean failure.
+conf "$services, \"deep\": {\"oidc\": 200}"; deploy d14g
+failed d14g "an OIDC token answered with JSON nested 100000 deep fails cleanly" "oidc" "the answer holds no token"
+conf "$services, \"deep\": {\"get\": 200}"; deploy d14h
+failed d14h "a read of the service answered with JSON nested 100000 deep fails cleanly" "oidc sts iam get" "::error::"
+if grep -q -E 'Traceback|stopped on' "$work/d14g.log" "$work/d14h.log"; then bad "a read answered with JSON nested 100000 deep: a traceback"; fi
 conf "$services, \"fail\": {\"patch\": [400, 1]}"
 deploy d14d
 failed d14d "a write Cloud Run finds invalid fails with its message" "oidc sts iam get patch" "changing the service: Cloud Run answered 400: STAND_IN" \
@@ -898,11 +915,14 @@ failed d14d "a write Cloud Run finds invalid fails with its message" "oidc sts i
 # drops the answer of.
 for kind in patch create; do
   for how in "a 503:\"fail\": {\"$kind\": [503, 1]}" "no answer:\"drop\": {\"$kind\": 1}" "a 202:\"fail\": {\"$kind\": [202, 1]}" \
+             "a 503 nested 100000 deep:\"deep\": {\"$kind\": 503}" "a 200 nested 100000 deep:\"deep\": {\"$kind\": 200}" \
              "a redirect:\"redirect\": {\"$kind\": \"http://127.0.0.1:$other_port/elsewhere\"}"; do
     if [[ "$kind" == patch ]]; then conf "$services, ${how#*:}"; deploy d14e
     else conf "\"services\": {}, ${how#*:}"; deploy d14e DEPLOY_CREATE=true; fi
     failed d14e "a $kind that gets ${how%%:*} is not sent again" "oidc sts iam get $kind" "may have taken it" "may have been taken"
-    if grep -q "The service was not changed" "$work/d14e.log"; then
+    if grep -q -E 'Traceback|stopped on' "$work/d14e.log"; then
+      bad "a $kind that gets ${how%%:*}: a traceback"; show d14e
+    elif grep -q "The service was not changed" "$work/d14e.log"; then
       bad "a $kind that gets ${how%%:*}: the step says the service was not changed"; show d14e
     elif [[ "$how" == "no answer:"* && "$(held web template.containers.0.image)" != "$image" ]]; then
       bad "premise: the stand-in did not take the $kind it dropped the answer of"

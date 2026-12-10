@@ -723,13 +723,14 @@ deploy d4 DEPLOY_BUCKET=--help; refused d4 "a setting plan refuses, in deploy to
 deploy d5 ACTIONS_ID_TOKEN_REQUEST_TOKEN= ACTIONS_RUNTIME_TOKEN="$rtoken" AWS_WEB_IDENTITY_TOKEN="$rtoken"
 refused d5 "a token under a name the runner does not use for it" "the job has no OIDC request token"
 for origin in "http://192.0.2.1/token?x=1" "http://localhost:$oidc_port/token?x=1" "https://user:pw$(printf '\100')127.0.0.1/token" \
-    "ftp://127.0.0.1/token" "127.0.0.1:$oidc_port/token" "https://127.0.0.1:port/token" "https://[127"; do
+    "ftp://127.0.0.1/token" "127.0.0.1:$oidc_port/token" "https://127.0.0.1:port/token" "https://[127" \
+    "https://127.0.0.1:0/token" "https://127.0.0.1:65536/token"; do
   deploy d5b ACTIONS_ID_TOKEN_REQUEST_URL="$origin"
   if [[ "$rc" != 1 || -s "$work/stub.api" || -s "$work/other.api" ]] || ! grep -q "an address is not https://<host>" "$work/d5b.log"; then
     bad "the request token would go to $origin: exit $rc"; show d5b
   fi
 done
-echo "ok   refused: an address for the OIDC token that is not https, or plain http anywhere but 127.0.0.1, or holds a login"
+echo "ok   refused: an address for the OIDC token that is not https, or plain http anywhere but 127.0.0.1, holds a login, a host that is not ASCII or a port outside 1-65535"
 
 conf '"objects": ["keep/me.txt", "old.html", "assets/old.css"]'
 deploy d6 ACTIONS_ID_TOKEN_REQUEST_TOKEN="$rtoken"$'\r\n'
@@ -984,6 +985,23 @@ if [[ "$rc" != 1 || "$(api count invalidate)" != 1 || -n "$(out d19f invalidatio
   bad "an invalidation answered 200 with no ID: exit $rc, $(api count invalidate) request(s)"; show d19f
 fi
 echo "ok   deploy: an invalidation that gets no answer or a 5xx four times, or a 2xx with no ID, fails the step, which says it may have been created"
+# An answer nested 100000 deep is not an answer: on the invalidation a
+# write may have happened, on a read the step fails. Neither is a traceback
+# or the catch-all "stopped on RecursionError".
+conf '"deep": ["invalidate"]'
+deploy d19g DEPLOY_DISTRIBUTION="$dist"
+if [[ "$rc" != 1 || "$(api count invalidate)" != 1 || -n "$(out d19g invalidation_id)" ]] || grep -q -E 'Traceback|stopped on' "$work/d19g.log" \
+   || ! grep -q "the invalidation got no clear answer and may have been created" "$work/d19g.log"; then
+  bad "an invalidation answered with XML nested 100000 deep: exit $rc, $(api count invalidate) request(s)"; show d19g
+fi
+for kind in oidc list; do
+  conf "\"objects\": [\"old.html\"], \"deep\": [\"$kind\"]"
+  deploy d19h DEPLOY_SYNC_DELETE=true
+  if [[ "$rc" != 1 || "$(api count delete)" != 0 ]] || grep -q -E 'Traceback|stopped on' "$work/d19h.log" || ! grep -q '::error::' "$work/d19h.log"; then
+    bad "a $kind read answered nested 100000 deep: exit $rc, requests: $(api kinds)"; show d19h
+  fi
+done
+echo "ok   deploy: an answer nested 100000 deep is no answer: the invalidation may exist, a token or listing read fails cleanly"
 conf '"objects": ["old.html"], "drop": {"delete": 100000}'
 deploy d19c DEPLOY_SYNC_DELETE=true
 if [[ "$rc" != 1 || "$(api count delete)" != 4 || "$(out d19c uploaded)" != 6 || "$(out d19c deleted)" != 0 || "$(objects)" != "$(expected "$payload")" ]] \
@@ -1032,6 +1050,13 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 a.LIMIT = 10
 origin = a.Origin(f"http://127.0.0.1:{server.server_address[1]}")
 errs = []
+# The shell refuses these first; Origin refuses them by itself too.
+for bad in ("https://s3.us-east-1.amaz\uff4fnaws.com", "https://127.0.0.1:0", "https://127.0.0.1:65536"):
+    try:
+        a.Origin(bad)
+        errs.append(f"Origin takes {bad!a}")
+    except a.Failed:
+        pass
 try:
     origin.call("w", "PUT", "/", dict, body=b"x", write=True)
     errs.append("a long answer to a write was taken")
