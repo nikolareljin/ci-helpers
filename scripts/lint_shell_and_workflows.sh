@@ -5,14 +5,17 @@
 #              scripts/*.sh minus */script-helpers/* (shell.yml defaults, as
 #              self-test.yml calls it), and actionlint on the repository with
 #              SHELLCHECK_OPTS="-S warning" (workflow-yaml-check.yml).
-#              A tool missing from PATH is a failure, never a skip.
+#              A tool missing from PATH is a failure, never a skip, and so
+#              is an actionlint other than the ACTIONLINT_IMAGE tag in
+#              toolchain-pins.env. CI pins no shellcheck version.
 # USAGE: ./scripts/lint_shell_and_workflows.sh
 # PARAMETERS:
 #   -h, --help  Show this help message.
 # EXIT CODES:
 #   0  Both tools ran and found nothing at warning or above.
 #   1  A finding.
-#   2  shellcheck or actionlint is not on PATH, or nothing to check.
+#   2  shellcheck or actionlint is not on PATH, actionlint is not the
+#      pinned version, or nothing to check.
 # ----------------------------------------------------
 # Functions the caller exported, before the first command: one named as a
 # command this script starts, or as `set`, would run in place of it. The
@@ -31,7 +34,7 @@ set -euo pipefail
 
 # This script's own variables first: one the caller exported under the same
 # name would stay exported and hand its value to every child.
-unset -v f files missing rc root tool severity shell_paths exclude
+unset -v f files have missing pin rc root tool severity shell_paths exclude
 
 # Kept equal to CI by tests/lint_parity_test.sh.
 severity="warning"
@@ -39,7 +42,7 @@ shell_paths="scripts"
 exclude="*/script-helpers/*"
 
 case "${1:-}" in
-  -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   "") ;;
   *) echo "unknown argument: $1" >&2; exit 2 ;;
 esac
@@ -55,6 +58,23 @@ for tool in shellcheck actionlint; do
   fi
 done
 [[ "$missing" -eq 0 ]] || exit 2
+
+# The version CI runs: the tag of ACTIONLINT_IMAGE, e.g. 1.7.12 from
+# docker.io/rhysd/actionlint:1.7.12@sha256:...
+pin="$(awk -F= '$1 == "ACTIONLINT_IMAGE" { print $2; exit }' toolchain-pins.env)"
+pin="${pin%%@*}"
+pin="${pin##*:}"
+if [[ ! "$pin" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "lint: no actionlint version in ACTIONLINT_IMAGE of toolchain-pins.env" >&2
+  exit 2
+fi
+have="$(actionlint -version 2>/dev/null | awk 'NR == 1 { print; exit }')"
+have="${have#v}"
+if [[ "$have" != "$pin" ]]; then
+  echo "lint: actionlint ${have:-unknown} on PATH, CI runs $pin" >&2
+  echo "lint: install it with: go install github.com/rhysd/actionlint/cmd/actionlint@v$pin" >&2
+  exit 2
+fi
 
 files=()
 while IFS= read -r f; do

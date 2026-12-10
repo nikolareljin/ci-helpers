@@ -4,7 +4,8 @@
 #              exclude in scripts/lint_shell_and_workflows.sh equal the ones
 #              in shell.yml, self-test.yml and workflow-yaml-check.yml; the
 #              hook runs it; an info note passes and a warning fails; a
-#              missing shellcheck or actionlint fails by name.
+#              missing shellcheck or actionlint fails by name, and so does
+#              an actionlint other than the ACTIONLINT_IMAGE tag.
 # USAGE: bash tests/lint_parity_test.sh
 # EXIT CODES:
 #   0  Every case passed.
@@ -43,6 +44,9 @@ repo="$work/repo"
 mkdir -p "$repo/scripts/script-helpers"
 git init -q "$repo"
 cp "$script" "$repo/scripts/"
+cp "$root/toolchain-pins.env" "$repo/"
+pin="$(awk -F= '$1 == "ACTIONLINT_IMAGE" { print $2; exit }' "$root/toolchain-pins.env")"
+pin="${pin%%@*}"; pin="${pin##*:}"
 printf '#!/usr/bin/env bash\nx="a b"\necho $x\n' > "$repo/scripts/info.sh"            # SC2086, info
 printf '#!/usr/bin/env bash\nfor f in $(ls); do :; done\n' > "$repo/scripts/script-helpers/v.sh"  # SC2045, error
 
@@ -50,19 +54,28 @@ printf '#!/usr/bin/env bash\nfor f in $(ls); do :; done\n' > "$repo/scripts/scri
 stubs="$work/stubs"
 mkdir -p "$stubs"
 printf '#!/usr/bin/env bash\necho "$*" > "%s/shellcheck.args"\n' "$work" > "$stubs/shellcheck"
-printf '#!/usr/bin/env bash\necho "$SHELLCHECK_OPTS|$*" > "%s/actionlint.args"\n' "$work" > "$stubs/actionlint"
+# actionlint -version prints the version first, as the real one does.
+printf '#!/usr/bin/env bash\nif [[ "$1" == -version ]]; then echo "${STUB_VERSION:-%s}"; exit 0; fi\necho "$SHELLCHECK_OPTS|$*" > "%s/actionlint.args"\n' "$pin" "$work" > "$stubs/actionlint"
 chmod +x "$stubs"/*
 
 # A PATH with only the commands the script needs, and neither tool.
 bare="$work/bare"
 mkdir -p "$bare"
-for c in bash git find sort sed env; do ln -s "$(command -v "$c")" "$bare/$c"; done
+for c in bash git find sort sed env awk; do ln -s "$(command -v "$c")" "$bare/$c"; done
 
 (cd "$repo" && PATH="$stubs:$bare" bash scripts/lint_shell_and_workflows.sh) >/dev/null 2>&1 || bad "stub run failed"
 [[ "$(cat "$work/shellcheck.args" 2>/dev/null)" == "-S warning scripts/info.sh scripts/lint_shell_and_workflows.sh" ]] \
   || bad "shellcheck args: $(cat "$work/shellcheck.args" 2>/dev/null)"
 [[ "$(cat "$work/actionlint.args" 2>/dev/null)" == "-S warning|-color=false" ]] \
   || bad "actionlint args: $(cat "$work/actionlint.args" 2>/dev/null)"
+
+# The v prefix of a go-built actionlint matches; another version does not.
+(cd "$repo" && STUB_VERSION="v$pin" PATH="$stubs:$bare" bash scripts/lint_shell_and_workflows.sh) >/dev/null 2>&1 \
+  || bad "actionlint v$pin was refused"
+out="$(cd "$repo" && STUB_VERSION=0.0.1 PATH="$stubs:$bare" bash scripts/lint_shell_and_workflows.sh 2>&1)"; rc=$?
+[[ "$rc" -eq 2 ]] || bad "actionlint 0.0.1: exit $rc, want 2"
+[[ "$out" == *"0.0.1"*"$pin"* && "$out" == *"go install github.com/rhysd/actionlint/cmd/actionlint@v$pin"* ]] \
+  || bad "actionlint 0.0.1: message lacks both versions or the install command"
 
 for tool in shellcheck actionlint; do
   only="$work/only-$tool"
