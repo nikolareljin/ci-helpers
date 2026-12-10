@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "ci-helpers browser-extension-publish fixture",
+  "description": "Zipped by the browser-extension-publish.yml self-test. Never published.",
+  "version": "0.0.1",
+  "background": { "service_worker": "background.js" },
+  "browser_specific_settings": {
+    "gecko": { "id": "browser-extension-publish-fixture@ci-helpers.invalid" }
+  }
+}

@@ -3191,6 +3191,132 @@ jobs:
       ovsx_pat: ${{ secrets.OVSX_PAT }}
 ```
 
+## browser-extension-publish.yml
+
+Workflow: `.github/workflows/browser-extension-publish.yml`
+
+Purpose: Publish a browser extension to the Chrome Web Store, Firefox AMO and
+Edge Add-ons. The `pack` job (`contents: read`, no secret) checks out the
+caller, runs `build_command` and `test_command`, zips `extension_dir` (every
+regular file, sorted, with fixed times; a link is refused) and records the
+zip's sha256 and the `version` and gecko id read from `manifest.json` in the
+zip. The `chrome`, `firefox` and `edge` jobs (`contents: read`) check out
+nothing of the caller's, run none of its code and have no Node,
+chrome-webstore-upload-cli or web-ext: each checks the zip against that
+sha256 and its store settings, and then one step, the only one that reads the
+store's secrets, uploads it with `scripts/browser_extension_publish.py`
+(Python standard library).
+
+| Store | Auth | Calls |
+|---|---|---|
+| Chrome Web Store API v2 | refresh token -> access token at `oauth2.googleapis.com/token` | `fetchStatus`, `upload`, `publish` on `/v2/publishers/<id>/items/<item>` |
+| AMO API v5 | JWT, HS256 over `amo_api_secret`, issuer `amo_api_key`, one per request | `POST /api/v5/addons/upload/`, poll the upload, `PUT /api/v5/addons/addon/<guid>/`, poll the version |
+| Edge Add-ons API v1.1 | `Authorization: ApiKey`, `X-ClientID` | upload to `/v1/products/<id>/submissions/draft/package`, then `POST /v1/products/<id>/submissions`; both operations polled |
+
+The client talks to those four hosts only, over https with TLS verified,
+follows no redirect, and refuses an answer over 4 MiB and a zip over 256 MiB.
+Only a 429 is tried again. A write that gets no answer, a 5xx, a redirect or
+an unreadable answer is not sent again, and the job says the store may have
+taken it.
+
+A version the store already has:
+- Chrome: refused. The Publish step reads `fetchStatus` (published and
+  submitted `crxVersion`) before the upload; the read needs the OAuth token,
+  so a dry run does not make it.
+- AMO: refused. AMO is asked without a credential in every run, dry runs
+  included (listed versions), and again with the key before the upload
+  (unlisted versions too).
+- Edge: not checked. The Edge Add-ons API has no call that reads the
+  published version; Edge fails the publish with `NoModulesUpdated`.
+
+AMO signs asynchronously. The `firefox` job polls the version until its file
+is `public`, for at most 600 seconds; a version still in review then is
+reported as pending (a warning and `firefox_pending: signing`), not as a
+failure: AMO took it.
+
+Which stores a run publishes to is decided by the `gate` job (no permissions,
+no checkout), which reads each secret only as `secrets.<name> != ''`, since a
+job-level `if:` cannot read `secrets`. A store with none of its secrets is
+skipped with a notice. A store with only some of them fails the run. With no
+store configured, and no `dry_run`, the run fails: it would publish nothing.
+
+Each store's item must exist before the first run: the Chrome item and the
+Edge product are created on their dashboards (the Edge API refuses with
+`CreateNotAllowed`), and a new listed AMO add-on needs the metadata AMO asks
+for on its first submission.
+
+Inputs:
+- `working_directory` (string, default `"."`) -- where the commands run, for a monorepo
+- `extension_dir` (string, default `dist`) -- the built extension, with `manifest.json` at its root, relative to `working_directory`; a tree holding `.git` (a checkout) is refused
+- `node_version` (string, default `"22"`) -- Node for the `pack` job
+- `build_command` (string, default `""`) -- builds the extension; empty for none
+- `test_command` (string, default `""`) -- run after `build_command`; empty for none
+- `publish_chrome`, `publish_firefox`, `publish_edge` (boolean, default `true`) -- `false` turns a store off
+- `chrome_publisher_id` (string) -- the publisher id from the Chrome Developer Dashboard
+- `chrome_extension_id` (string) -- the 32-letter item id
+- `amo_channel` (string, default `listed`) -- `listed` or `unlisted` (signed for self-distribution)
+- `edge_product_id` (string) -- the Partner Center product id (a GUID)
+- `dry_run` (boolean, default `false`) -- pack, check the zip and each store's settings and ask AMO whether the version is listed; nothing is published and no secret is needed. A store with no secrets is checked when its id is set (Firefox always)
+- `environment` (string, default `""`) -- GitHub Environment for the store jobs, not used by a dry run
+- `runner`, `publish_runner` (string, default `ubuntu-latest`)
+- `fetch_depth` (number, default `1`), `submodules` (string, default `"false"`)
+- `concurrency_key` (string, default `""`, which keys on `working_directory`)
+- `timeout_minutes` (number, default `30`)
+
+Secrets, all optional; a store needs all of its own:
+- Chrome: `chrome_client_id`, `chrome_client_secret`, `chrome_refresh_token`
+  (scope `https://www.googleapis.com/auth/chromewebstore`)
+- Firefox: `amo_api_key`, `amo_api_secret` (AMO API credentials)
+- Edge: `edge_client_id`, `edge_api_key` (Partner Center, Publish API)
+
+Outputs: `version`, `zip_sha256`, `chrome_published`, `firefox_published`,
+`edge_published` (`true` or `false`) and `firefox_pending` (`signing` or
+empty).
+
+The calling job grants `contents: read`. Each store's secrets reach its
+Publish step as environment, and the client as environment only, with
+nothing else of the step's; they are never an argument, a file or a log line.
+
+Refused before anything is sent: no `manifest.json` in `extension_dir`, a
+link, a special file or `.git` in it, a `manifest_version` other than 2 or 3, a
+version Chrome refuses (1 to 4 dot-separated integers 0-65535, no leading
+zero), a malformed gecko id, a Firefox publish with no gecko id, a zip whose
+sha256 or version is not the `pack` job's, a malformed store id or channel,
+and a version the store has, where its API can say so. A store that gives no
+clear answer fails the job.
+
+Declare both triggers in the caller. `workflow_dispatch` is not optional: when
+GitHub drops a push event, no run is created and the event is not replayed,
+so a merged version stays unpublished until it is published by hand:
+
+```yaml
+on:
+  push:
+    tags: ["*.*.*"]
+  workflow_dispatch:
+
+jobs:
+  publish-extension:
+    permissions:
+      contents: read
+    uses: nikolareljin/ci-helpers/.github/workflows/browser-extension-publish.yml@production
+    with:
+      build_command: npm ci && npm run build
+      extension_dir: dist
+      chrome_publisher_id: ${{ vars.CHROME_PUBLISHER_ID }}
+      chrome_extension_id: ${{ vars.CHROME_EXTENSION_ID }}
+      edge_product_id: ${{ vars.EDGE_PRODUCT_ID }}
+    # Leave a store's secrets out to skip that store.
+    secrets:
+      chrome_client_id: ${{ secrets.CHROME_CLIENT_ID }}
+      chrome_client_secret: ${{ secrets.CHROME_CLIENT_SECRET }}
+      chrome_refresh_token: ${{ secrets.CHROME_REFRESH_TOKEN }}
+      amo_api_key: ${{ secrets.AMO_API_KEY }}
+      amo_api_secret: ${{ secrets.AMO_API_SECRET }}
+      edge_client_id: ${{ secrets.EDGE_CLIENT_ID }}
+      edge_api_key: ${{ secrets.EDGE_API_KEY }}
+```
+
 ## artifactory-publish.yml
 
 Workflow: `.github/workflows/artifactory-publish.yml`
