@@ -12,7 +12,7 @@ import tempfile
 
 import yaml
 
-WORKFLOW = os.environ.get("WORKFLOW", ".github/workflows/dependabot-automerge.yml")
+WORKFLOW = ".github/workflows/dependabot-automerge.yml"
 STEP = "Decide whether to auto-merge"
 HEAD = "a" * 40
 BOT = "dependabot[bot]"
