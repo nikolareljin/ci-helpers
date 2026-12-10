@@ -68,7 +68,10 @@ if [[ ! "$pin" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "lint: no actionlint version in ACTIONLINT_IMAGE of toolchain-pins.env" >&2
   exit 2
 fi
-have="$(actionlint -version 2>/dev/null | awk 'NR == 1 { print; exit }')"
+# Read whole, then cut: awk exiting early in a pipe can kill actionlint with
+# SIGPIPE, and pipefail would end the script on it.
+have="$(actionlint -version 2>/dev/null || true)"
+have="${have%%$'\n'*}"
 have="${have#v}"
 if [[ "$have" != "$pin" ]]; then
   echo "lint: actionlint ${have:-unknown} on PATH, CI runs $pin" >&2
