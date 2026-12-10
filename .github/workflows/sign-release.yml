@@ -192,6 +192,8 @@ jobs:
           dir="${RUNNER_TEMP}/sign-release-in"
           out="${RUNNER_TEMP}/sign-release-subjects.txt"
           [[ -d "$dir" ]] || { echo "::error::nothing was downloaded."; exit 1; }
+          # macOS has shasum, not sha256sum.
+          if command -v sha256sum >/dev/null 2>&1; then hash_cmd=(sha256sum); else hash_cmd=(shasum -a 256); fi
           cd "$dir"
           : > "$out"
           count=0
@@ -201,6 +203,9 @@ jobs:
             # matches `/` here, so `*` takes the files in subdirectories too.
             # shellcheck disable=SC2053
             [[ "$name" == $FILES ]] || continue
+            # A bundle an earlier run attached to the release is not a
+            # release file.
+            [[ "$name" != *.sigstore.json ]] || continue
             if [[ -L "$path" ]]; then
               echo "::error::${name} is a symlink; refusing to attest it."
               exit 1
@@ -213,7 +218,7 @@ jobs:
               echo "::error::'${name}' holds a character outside letters, digits and '. _ + @ - /'; refusing to attest it."
               exit 1
             fi
-            sum="$(sha256sum < "$path" | cut -d' ' -f1)"
+            sum="$("${hash_cmd[@]}" < "$path" | cut -d' ' -f1)"
             printf '%s  %s\n' "$sum" "$name" >> "$out"
             count=$((count + 1))
           done < <(find . \( -type f -o -type l \) -print0 | LC_ALL=C sort -z)

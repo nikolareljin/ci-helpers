@@ -101,6 +101,11 @@ want="$(printf '%s  %s\n%s  %s\n%s  %s\n' \
   || bad "digests: every file: subjects are '$(cat "$work/rt/sign-release-subjects.txt")', expected '$want'"
 grep -qx 'count=3' "$work/rt/out" || bad "digests: every file: no count=3 in GITHUB_OUTPUT"
 
+printf '{}\n' > "$work/rt/sign-release-in/provenance.sigstore.json"
+digest_case "a bundle is skipped" 0 "" '*'
+grep -q 'sigstore' "$work/rt/sign-release-subjects.txt" && bad "digests: a bundle is skipped: provenance.sigstore.json was attested"
+grep -qx 'count=3' "$work/rt/out" || bad "digests: a bundle is skipped: no count=3 in GITHUB_OUTPUT"
+
 digest_case "one glob" 0 "" 'app-*'
 grep -qx 'count=1' "$work/rt/out" || bad "digests: one glob: no count=1 in GITHUB_OUTPUT"
 grep -q '  app-linux-amd64$' "$work/rt/sign-release-subjects.txt" || bad "digests: one glob: app-linux-amd64 not attested"
