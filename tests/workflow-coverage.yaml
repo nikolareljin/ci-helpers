@@ -468,6 +468,19 @@ notes:
     stand-in `gh`. What no test here reaches is the real `gh pr create`, the
     push with the job token, and the commit under the outbound guard's hooks
     on a runner.
+  browser-extension-publish.yml: >-
+    Driven as a dry run on `tests/fixtures/browser-extension-publish`: the
+    gate (a dry run checks all three stores with no secret), a build and a
+    test command, the zip made from `extension_dir`, the zip handed to the
+    `chrome`, `firefox` and `edge` jobs, the sha256 check, each store's
+    settings, and AMO asked whether the version is listed (it is not), with
+    the outputs asserted (version, a sha256, nothing published). The steps
+    that read the secrets are skipped there.
+    `tests/browser_extension_publish_verdicts.sh` runs the gate step as
+    written for each mix of secrets, and `scripts/browser_extension_publish.sh`
+    with its REST client against a stand-in Google OAuth, Chrome Web Store,
+    AMO and Edge Add-ons on 127.0.0.1: a publish to each, a 429, async
+    upload and signing, and writes with no clear answer.
   vscode-publish.yml: >-
     Driven as a dry run on `tests/fixtures/vscode-publish`: the gate (a dry
     run checks both registries with no token), a build and a test command,

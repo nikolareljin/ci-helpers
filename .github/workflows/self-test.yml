@@ -3567,6 +3567,68 @@ jobs:
         shell: bash
         run: bash tests/vscode_publish_verdicts.sh
 
+  # browser-extension-publish end to end as far as a run without a secret
+  # goes: the gate (a dry run checks all three stores), the fixture built,
+  # tested and zipped, the zip handed to the chrome, firefox and edge jobs,
+  # the sha256 check, each store's settings checked, and AMO asked whether
+  # the version is listed (it is not). dry_run skips the steps that read the
+  # secrets; none is passed. A failure that names `no answer` or an HTTP 5xx
+  # from AMO is that host, not the code; browser-extension-publish-real-verdicts
+  # covers the code offline.
+  browser-extension-publish-dry-run-publishes-nothing:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/browser-extension-publish.yml
+    with:
+      working_directory: tests/fixtures/browser-extension-publish
+      extension_dir: dist
+      build_command: mkdir -p dist && cp manifest.json background.js dist/ && echo 7 > dist/BUILD
+      test_command: grep -qx 7 dist/BUILD
+      chrome_publisher_id: ci-helpers-fixture
+      chrome_extension_id: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      edge_product_id: 00000000-0000-0000-0000-000000000000
+      dry_run: true
+
+  # What the leg above reported. A run that zipped nothing would be green
+  # too.
+  browser-extension-publish-reports-the-dry-run:
+    needs: browser-extension-publish-dry-run-publishes-nothing
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: The fixture's version, a sha256, nothing published
+        shell: bash
+        env:
+          VERSION: ${{ needs.browser-extension-publish-dry-run-publishes-nothing.outputs.version }}
+          SHA256: ${{ needs.browser-extension-publish-dry-run-publishes-nothing.outputs.zip_sha256 }}
+          CHROME: ${{ needs.browser-extension-publish-dry-run-publishes-nothing.outputs.chrome_published }}
+          FIREFOX: ${{ needs.browser-extension-publish-dry-run-publishes-nothing.outputs.firefox_published }}
+          EDGE: ${{ needs.browser-extension-publish-dry-run-publishes-nothing.outputs.edge_published }}
+        run: |
+          set -euo pipefail
+          if [[ "$VERSION" != "0.0.1" || ! "$SHA256" =~ ^[0-9a-f]{64}$ \
+                || "$CHROME" != "false" || "$FIREFOX" != "false" || "$EDGE" != "false" ]]; then
+            echo "::error::outputs: version '${VERSION}', sha256 '${SHA256}', chrome '${CHROME}', firefox '${FIREFOX}', edge '${EDGE}'"
+            exit 1
+          fi
+          echo "the fixture was zipped as ${VERSION} and checked for all three stores; nothing was published"
+
+  # The failing direction, the gate's decisions and the steps with the
+  # secrets, which `uses:` cannot express: the gate step as written and
+  # scripts/browser_extension_publish.sh and its REST client against a
+  # stand-in Google OAuth, Chrome Web Store, AMO and Edge Add-ons on
+  # 127.0.0.1.
+  browser-extension-publish-real-verdicts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: The gate, the zip, the refusals and a publish to each store
+        shell: bash
+        run: bash tests/browser_extension_publish_verdicts.sh
+
   # A correct caller passes, with a missing concurrency group made an error.
   # tests/check_caller_workflows_test.sh covers the callers it must refuse.
   workflow-lint-passes-a-correct-caller:
@@ -3598,6 +3660,9 @@ jobs:
       - vscode-publish-dry-run-publishes-nothing
       - vscode-publish-reports-the-dry-run
       - vscode-publish-real-verdicts
+      - browser-extension-publish-dry-run-publishes-nothing
+      - browser-extension-publish-reports-the-dry-run
+      - browser-extension-publish-real-verdicts
       - workflow-coverage-is-declared
       - docs-cover-the-tree
       - engine-inputs-gate-refuses-a-dropped-forward
