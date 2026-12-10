@@ -73,7 +73,6 @@ set +f; unset -v fn
 shopt -u inherit_errexit 2>/dev/null || :
 set -euo pipefail
 set +xv
-export LC_ALL=C
 
 # This script's own variables first: one the caller exported under the same
 # name would stay exported, a `local` included, and hand its value to ssh,
@@ -81,6 +80,8 @@ export LC_ALL=C
 unset -v nl cr cleanup_dir excludes payload remote_path port sync_delete post_shell files home_check
 unset -v list item src root out tree found seg rest host user known tmp target rtarget rc q opts rsync_opts
 unset -v missing sudo
+unset -v LC_ALL
+export LC_ALL=C
 
 fail() { echo "::error::ssh_deploy: $*" >&2; exit 1; }
 output() { if [[ -n "${GITHUB_OUTPUT:-}" ]]; then echo "$1" >> "$GITHUB_OUTPUT"; fi; }

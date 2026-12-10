@@ -34,6 +34,7 @@ set -euo pipefail
 # This script's own variables first: one the caller exported under the same
 # name would stay exported and hand its value to every child.
 unset -v errlog f l paths report
+unset -v ZIZMOR_IMAGE
 
 # zizmor 1.33.1, by digest: a tag can be repointed, a digest cannot.
 # https://github.com/zizmorcore/zizmor/releases/tag/v1.33.1 (2026-11-22)

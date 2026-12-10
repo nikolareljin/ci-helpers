@@ -38,6 +38,8 @@ set -euo pipefail
 # This script's own variables first: one the caller exported under the same
 # name would stay exported and hand its value to every child.
 unset -v a argv f here home mode py token v
+unset -v CF_COMMAND_KEPT CF_ENV_KEPT CF_WORKDIR_KEPT CLOUDFLARE_ENV LC_ALL NO_UPDATE_NOTIFIER
+unset -v NPM_CONFIG_GLOBALCONFIG NPM_CONFIG_USERCONFIG WRANGLER_SEND_METRICS
 
 export LC_ALL=C
 fail() { echo "::error::$*" >&2; exit 1; }
