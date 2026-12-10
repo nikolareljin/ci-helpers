@@ -3381,6 +3381,69 @@ jobs:
           SSH_DEPLOY_REQUIRE_SSHD: "1"
         run: bash tests/ssh_deploy_verdicts.sh
 
+  # npm-publish end to end as far as a run without a credential goes: the
+  # fixture built and packed, the tarball handed to the publish job, the
+  # sha256 check, the settings check, the registry asked whether the version
+  # exists, and `npm publish --dry-run`. dry_run skips the one step that
+  # reads the secret; none is passed. The publish job asks for id-token:
+  # write, so this job grants it; nothing here requests a token.
+  npm-publish-dry-run-publishes-nothing:
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/npm-publish.yml
+    with:
+      working_directory: tests/fixtures/npm-publish
+      build_command: |
+        echo 7 > BUILD
+        grep -qx 7 BUILD
+      dist_tag: next
+      dry_run: true
+
+  # What the leg above reported. A run that packed nothing would be green
+  # too.
+  npm-publish-reports-the-dry-run:
+    needs: npm-publish-dry-run-publishes-nothing
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: The fixture's name and version, a sha256, nothing published
+        shell: bash
+        env:
+          NAME: ${{ needs.npm-publish-dry-run-publishes-nothing.outputs.name }}
+          VERSION: ${{ needs.npm-publish-dry-run-publishes-nothing.outputs.version }}
+          SHA256: ${{ needs.npm-publish-dry-run-publishes-nothing.outputs.tarball_sha256 }}
+          PUBLISHED: ${{ needs.npm-publish-dry-run-publishes-nothing.outputs.published }}
+        run: |
+          set -euo pipefail
+          if [[ "$NAME" != "@ci-helpers-fixture/npm-publish-fixture" || "$VERSION" != "0.0.1" \
+                || ! "$SHA256" =~ ^[0-9a-f]{64}$ || "$PUBLISHED" != "false" ]]; then
+            echo "::error::outputs: name '${NAME}', version '${VERSION}', sha256 '${SHA256}', published '${PUBLISHED}'"
+            exit 1
+          fi
+          echo "the fixture was packed as ${NAME}@${VERSION} and checked; nothing was published"
+
+  # The failing direction and the step with the secret, which `uses:` cannot
+  # express and a self-test cannot run against registry.npmjs.org: the
+  # workflow's own steps and scripts/npm_publish.sh against a stand-in
+  # registry on 127.0.0.1.
+  npm-publish-real-verdicts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 @ 2026-12-03
+        with:
+          node-version: "24"
+          cache: ""
+          package-manager-cache: false
+      - name: The tarball, the refusals, the arguments and a publish
+        shell: bash
+        run: bash tests/npm_publish_verdicts.sh
+
   # A correct caller passes, with a missing concurrency group made an error.
   # tests/check_caller_workflows_test.sh covers the callers it must refuse.
   workflow-lint-passes-a-correct-caller:
@@ -3403,6 +3466,9 @@ jobs:
       - ssh-deploy-dry-run-sends-nothing
       - ssh-deploy-reports-the-dry-run
       - ssh-deploy-real-verdicts
+      - npm-publish-dry-run-publishes-nothing
+      - npm-publish-reports-the-dry-run
+      - npm-publish-real-verdicts
       - workflow-coverage-is-declared
       - docs-cover-the-tree
       - engine-inputs-gate-refuses-a-dropped-forward

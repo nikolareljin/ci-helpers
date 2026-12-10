@@ -1,0 +1,15 @@
+{
+  "name": "@ci-helpers-fixture/npm-publish-fixture",
+  "version": "0.0.1",
+  "description": "Fixture for npm-publish.yml. Never published to registry.npmjs.org.",
+  "license": "MIT",
+  "files": [
+    "index.js",
+    "BUILD"
+  ],
+  "scripts": {
+    "prepublishOnly": "exit 1",
+    "publish": "exit 1",
+    "postpublish": "exit 1"
+  }
+}

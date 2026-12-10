@@ -3017,6 +3017,82 @@ jobs:
       tap_deploy_key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
 ```
 
+## npm-publish.yml
+
+Workflow: `.github/workflows/npm-publish.yml`
+
+Purpose: Publish an npm package. The `pack` job (`contents: read`, no secret)
+checks out the caller, sets up Node, runs `build_command` and `npm pack`, and
+records the tarball's name, version and sha256. The `publish` job
+(`contents: read`, `id-token: write`) checks out nothing of the caller's and
+runs none of its code: it checks the tarball against that sha256, checks the
+settings, refuses a version the registry already has, and then one step, the
+only one that reads the secret, runs `npm publish <tarball> --ignore-scripts`.
+The package's `prepack` and `prepare` scripts run in the `pack` job; its
+`prepublishOnly`, `publish` and `postpublish` scripts never run.
+
+Inputs:
+- `working_directory` (string, default `"."`) -- the package directory, for a monorepo
+- `node_version` (string, default `"24"`) -- Node for both jobs; 24 bundles npm 11
+- `build_command` (string, default `""`) -- run before `npm pack`, e.g. `npm ci && npm run build`
+- `registry_url` (string, default `"https://registry.npmjs.org/"`) -- https only (http on 127.0.0.1 or localhost)
+- `dist_tag` (string, default `latest`) -- a prerelease version (`1.2.0-rc.1`) needs another tag, such as `next`
+- `access` (string, default `""`) -- `public`, `restricted`, or npm's default
+- `provenance` (boolean, default `true`) -- attach a provenance statement; registry.npmjs.org only
+- `dry_run` (boolean, default `false`) -- every check and `npm publish --dry-run`; nothing is published
+- `environment` (string, default `""`) -- GitHub Environment for the `publish` job, not used by a dry run
+- `runner`, `publish_runner` (string, default `ubuntu-latest`)
+- `fetch_depth` (number, default `1`), `submodules` (string, default `"false"`)
+- `concurrency_key` (string, default `""`, which keys on `working_directory`)
+- `timeout_minutes` (number, default `30`)
+
+Secrets:
+- `npm_token` -- optional. An npm token with publish rights. Without it the
+  publish uses npm trusted publishing: npm 11.5.1 or later exchanges the
+  job's OIDC token for a short-lived publish credential. Set the trusted
+  publisher on the package at npmjs.com first.
+
+Outputs: `published` (`true` or `false`), `name`, `version`, `tarball_sha256`.
+
+The calling job must grant `id-token: write`, with a token or without: the
+`publish` job asks for it, and provenance signs with it. The token is never
+an argument or a file: npm reads it from its environment through a private
+npmrc holding the text `${NPM_TOKEN}`.
+
+Refused before anything is sent: a tarball whose sha256, name or version is
+not the `pack` job's, a package marked `private`, a member twice, a version
+with build metadata (`1.0.0+b`, which the registry stores as `1.0.0`), a
+version the registry already has, a prerelease under `latest`, a `dist_tag`
+that npm's own semver reads as a version or a range (`v1`, `x`), plain http to
+anything but 127.0.0.1 or localhost, and `provenance` on another registry. A
+registry that lists nothing without a credential (a private registry, a
+restricted package) is asked again by the publish step, with the token. After
+the publish, the registry's integrity for the version must match the tarball.
+
+Tagging and the GitHub Release stay with `auto-tag-release.yml` and
+`create-github-release.yml`. Declare both triggers in the caller, so a version
+whose push event was lost can be published by hand:
+
+```yaml
+on:
+  push:
+    tags: ["*.*.*"]
+  workflow_dispatch:
+
+jobs:
+  publish-npm:
+    permissions:
+      contents: read
+      id-token: write
+    uses: nikolareljin/ci-helpers/.github/workflows/npm-publish.yml@production
+    with:
+      build_command: npm ci && npm run build
+      access: public
+    # Leave out for npm trusted publishing.
+    secrets:
+      npm_token: ${{ secrets.NPM_TOKEN }}
+```
+
 ## rust-release-tarballs.yml
 
 Workflow: `.github/workflows/rust-release-tarballs.yml`
