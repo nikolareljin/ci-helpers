@@ -3093,6 +3093,104 @@ jobs:
       npm_token: ${{ secrets.NPM_TOKEN }}
 ```
 
+## vscode-publish.yml
+
+Workflow: `.github/workflows/vscode-publish.yml`
+
+Purpose: Publish a VS Code extension to the Visual Studio Marketplace and to
+Open VSX. The `pack` job (`contents: read`, no secret) checks out the caller,
+runs `build_command`, `test_command` and `package_command`, which writes one
+.vsix into `$VSIX_OUT` with the caller's own vsce (a devDependency from its
+own lockfile; the library installs nothing for it), and records the .vsix's
+id (`publisher.name`), version and sha256, read from the file. The
+`marketplace` and `openvsx` jobs (`contents: read`) check out nothing of the
+caller's, run none of its code and have no Node, vsce or ovsx: each checks
+the .vsix against that sha256, refuses a version its registry already has,
+and then one step, the only one that reads its token, uploads the file over
+the registry's REST API with `scripts/vscode_publish.py` (Python standard
+library).
+
+The client talks to `marketplace.visualstudio.com` or `open-vsx.org` only,
+over https with TLS verified, follows no redirect and refuses an answer over
+4 MiB and a .vsix over 256 MiB. The Marketplace upload is a `POST` (a new
+extension) or `PUT` (a new version) to
+`/_apis/gallery/publishers/<publisher>/extensions[/<name>]` with
+`api-version=7.2-preview.2`, with Basic auth as vsce sends it; Open VSX is a
+`POST /api/-/publish` with `Authorization: Bearer`. Only a 429 is tried
+again. An upload that gets no answer, a 5xx, a redirect or an answer that is
+not JSON is not sent again, and the job says the registry may have taken it.
+
+Which registries a run publishes to is decided by the `gate` job. A job-level
+`if:` cannot read `secrets`, and a workflow that tries is rejected by GitHub,
+so `gate` (no permissions, no checkout) reads each token only as
+`secrets.<name> != ''`, a boolean, and the publish jobs run on its outputs. A
+registry with no token is skipped with a notice. With neither token, and no
+`dry_run`, the run fails: it would publish nothing.
+
+Inputs:
+- `working_directory` (string, default `"."`) -- the extension directory, for a monorepo
+- `node_version` (string, default `"22"`) -- Node for the `pack` job
+- `build_command` (string, default `"npm ci"`) -- run before the tests and the packaging
+- `test_command` (string, default `""`) -- run after `build_command`; empty for none
+- `package_command` (string, default `npx --no-install vsce package --out "$VSIX_OUT/"`) -- writes one .vsix into `$VSIX_OUT`
+- `publish_marketplace` (boolean, default `true`) -- `false` turns the Marketplace off
+- `publish_openvsx` (boolean, default `true`) -- `false` turns Open VSX off
+- `dry_run` (boolean, default `false`) -- pack, check the .vsix and ask both registries whether the version exists; nothing is published and no token is needed
+- `create_release` (boolean, default `false`) -- after a publish, run `create-github-release.yml` for the tag `<version>` (X.Y.Z, no prefix), which must exist
+- `environment` (string, default `""`) -- GitHub Environment for the publish jobs, not used by a dry run
+- `runner`, `publish_runner` (string, default `ubuntu-latest`)
+- `fetch_depth` (number, default `1`), `submodules` (string, default `"false"`)
+- `concurrency_key` (string, default `""`, which keys on `working_directory`)
+- `timeout_minutes` (number, default `30`)
+
+Secrets:
+- `vsce_pat` -- optional. An Azure DevOps personal access token with
+  Marketplace (Manage) scope for the publisher. Unset: the Marketplace is skipped.
+- `ovsx_pat` -- optional. An Open VSX access token for the namespace. Unset:
+  Open VSX is skipped.
+
+Outputs: `extension_id`, `version`, `vsix_sha256`, `marketplace_published`
+and `openvsx_published` (`true` or `false`).
+
+The calling job must grant `contents: write`, with `create_release` or
+without: the `release` job declares it, and GitHub refuses a caller that
+grants less at startup. Only that job holds it. Each token reaches its
+publish step as environment, and the client as environment only, with
+nothing else of the step's; it is never an argument, a file or a log line.
+
+Refused before anything is sent: no .vsix in `$VSIX_OUT` or more than one, a
+.vsix whose sha256, id or version is not the `pack` job's, a version that is
+not X.Y.Z (the Marketplace takes no prerelease or build suffix), an entry
+twice, an absolute or `..` path, a backslash or a link in the .vsix, an
+`extension.vsixmanifest` that names another extension than `package.json`,
+and a version the registry already has. A registry that gives no clear answer
+fails the job. After the publish, a version the registry does not list yet is
+a warning.
+
+Declare both triggers in the caller. `workflow_dispatch` is not optional: when
+GitHub drops a push event, no run is created and the event is not replayed,
+so a merged version stays unpublished until it is published by hand:
+
+```yaml
+on:
+  push:
+    tags: ["*.*.*"]
+  workflow_dispatch:
+
+jobs:
+  publish-extension:
+    permissions:
+      contents: write
+    uses: nikolareljin/ci-helpers/.github/workflows/vscode-publish.yml@production
+    with:
+      test_command: npm test
+      create_release: true
+    # Leave one out to skip that registry.
+    secrets:
+      vsce_pat: ${{ secrets.VSCE_PAT }}
+      ovsx_pat: ${{ secrets.OVSX_PAT }}
+```
+
 ## artifactory-publish.yml
 
 Workflow: `.github/workflows/artifactory-publish.yml`

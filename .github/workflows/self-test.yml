@@ -3504,6 +3504,66 @@ jobs:
         shell: bash
         run: bash tests/artifactory_publish_verdicts.sh
 
+  # vscode-publish end to end as far as a run without a token goes: the
+  # gate (a dry run checks both registries), the fixture built, tested and
+  # packed by its own package_command, the .vsix handed to both publish
+  # jobs, the sha256 check, and the Marketplace and Open VSX asked whether
+  # the version exists (it does not). dry_run skips the steps that read the
+  # tokens; none is passed. A failure that names `no answer` or an HTTP 5xx
+  # from either registry is that host, not the code;
+  # vscode-publish-real-verdicts covers the code offline. `contents: write`
+  # is what the called release job declares; a caller that grants less is
+  # refused at startup, whether or not that job runs.
+  vscode-publish-dry-run-publishes-nothing:
+    permissions:
+      contents: write
+    uses: ./.github/workflows/vscode-publish.yml
+    with:
+      working_directory: tests/fixtures/vscode-publish
+      build_command: echo 7 > BUILD
+      test_command: grep -qx 7 BUILD
+      package_command: python3 make_vsix.py "$VSIX_OUT"
+      dry_run: true
+
+  # What the leg above reported. A run that packed nothing would be green
+  # too.
+  vscode-publish-reports-the-dry-run:
+    needs: vscode-publish-dry-run-publishes-nothing
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: The fixture's id and version, a sha256, nothing published
+        shell: bash
+        env:
+          ID: ${{ needs.vscode-publish-dry-run-publishes-nothing.outputs.extension_id }}
+          VERSION: ${{ needs.vscode-publish-dry-run-publishes-nothing.outputs.version }}
+          SHA256: ${{ needs.vscode-publish-dry-run-publishes-nothing.outputs.vsix_sha256 }}
+          MARKETPLACE: ${{ needs.vscode-publish-dry-run-publishes-nothing.outputs.marketplace_published }}
+          OPENVSX: ${{ needs.vscode-publish-dry-run-publishes-nothing.outputs.openvsx_published }}
+        run: |
+          set -euo pipefail
+          if [[ "$ID" != "ci-helpers-fixture.vscode-publish-fixture" || "$VERSION" != "0.0.1" \
+                || ! "$SHA256" =~ ^[0-9a-f]{64}$ || "$MARKETPLACE" != "false" || "$OPENVSX" != "false" ]]; then
+            echo "::error::outputs: id '${ID}', version '${VERSION}', sha256 '${SHA256}', marketplace '${MARKETPLACE}', openvsx '${OPENVSX}'"
+            exit 1
+          fi
+          echo "the fixture was packed as ${ID}@${VERSION} and checked against both registries; nothing was published"
+
+  # The failing direction, the gate's decisions and the steps with the
+  # tokens, which `uses:` cannot express: the gate step as written and
+  # scripts/vscode_publish.sh and its REST client against a stand-in
+  # Marketplace and Open VSX on 127.0.0.1.
+  vscode-publish-real-verdicts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: The gate, the .vsix, the refusals and a publish
+        shell: bash
+        run: bash tests/vscode_publish_verdicts.sh
+
   # A correct caller passes, with a missing concurrency group made an error.
   # tests/check_caller_workflows_test.sh covers the callers it must refuse.
   workflow-lint-passes-a-correct-caller:
@@ -3532,6 +3592,9 @@ jobs:
       - artifactory-publish-dry-run-uploads-nothing
       - artifactory-publish-reports-the-dry-run
       - artifactory-publish-real-verdicts
+      - vscode-publish-dry-run-publishes-nothing
+      - vscode-publish-reports-the-dry-run
+      - vscode-publish-real-verdicts
       - workflow-coverage-is-declared
       - docs-cover-the-tree
       - engine-inputs-gate-refuses-a-dropped-forward
