@@ -1,0 +1,258 @@
+name: Dependabot auto-merge
+
+# Approves a Dependabot pull request and turns on auto-merge when every update
+# in it is a semver patch (minor too with allow_minor; major never). The merge
+# itself waits for the branch protection's required checks.
+#
+# Call it from a workflow on `pull_request`. Nothing from the pull request is
+# checked out or run (the one checkout is this library's outbound guard): the update type is read from the head commit's
+# `updated-dependencies` block through the API.
+on:
+  workflow_call:
+    inputs:
+      allow_minor:
+        description: >
+          Also auto-merge semver-minor updates. Off by default. A grouped
+          pull request is merged only when every update in it is a patch,
+          whatever this says. Major updates are never merged.
+        type: boolean
+        default: false
+      merge_method:
+        description: Merge method for auto-merge, one of merge, squash or rebase.
+        type: string
+        default: squash
+
+permissions: {}
+
+jobs:
+  automerge:
+    # Dependabot opened the pull request and the head branch is in this
+    # repository (not a fork). The decision step also requires that
+    # Dependabot triggered the run (github.actor).
+    if: >-
+      ${{ github.event_name == 'pull_request'
+      && github.event.pull_request.user.login == 'dependabot[bot]'
+      && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # A Dependabot run gets a read-only token unless the job asks for more.
+    # The caller's job must grant the same two scopes.
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      # The library's own outbound guard, at this workflow's commit. Nothing
+      # from the pull request is checked out.
+      - name: Check out trusted outbound guard
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-helpers-security
+          sparse-checkout: |
+            .github/actions/publication-guard
+            vendor/script-helpers
+          persist-credentials: false
+
+      - name: Verify outbound guard revision
+        shell: /bin/bash --noprofile --norc -e -o pipefail {0}
+        env:
+          TRUSTED_SHA: ${{ job.workflow_sha }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+        run: |
+          set -euo pipefail
+          git=; for g in /usr/bin/git /mingw64/bin/git.exe /clangarm64/bin/git.exe /cmd/git.exe; do if [[ -x "$g" ]]; then git="$g"; break; fi; done; [[ -n "$git" ]] || { echo "::error::no git at a fixed path"; exit 1; }
+          genv=(/usr/bin/env -i PATH=/usr/bin:/bin); [[ ! -x /usr/bin/cygpath ]] || genv=(/usr/bin/env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_COMMON_DIR -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_EXEC_PATH)
+          [[ "$TRUSTED_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$("${genv[@]}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$git" -c core.fsmonitor= -c core.hooksPath=/dev/null -C .ci-helpers-security rev-parse HEAD)" == "$TRUSTED_SHA" ]] || exit 1
+
+      - name: Guard outbound Git writes
+        uses: ./.ci-helpers-security/.github/actions/publication-guard
+        env:
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+
+      - name: Read the pull request's commits
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${REPO}/pulls/${PR_NUMBER}/commits?per_page=100" > "${RUNNER_TEMP}/dependabot-commits.json"
+
+      - name: Decide whether to auto-merge
+        id: decide
+        shell: bash
+        env:
+          COMMITS_FILE: ${{ runner.temp }}/dependabot-commits.json
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          ACTOR: ${{ github.actor }}
+          ALLOW_MINOR: ${{ inputs.allow_minor }}
+          MERGE_METHOD: ${{ inputs.merge_method }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+
+          BOT = "dependabot[bot]"
+          COMMITTER = "web-flow"
+          PATCH = "version-update:semver-patch"
+          MINOR = "version-update:semver-minor"
+          MAX_MESSAGE = 64 * 1024
+          KEYS = {"dependency-name", "dependency-version", "dependency-type", "update-type", "dependency-group"}
+          REQUIRED = {"dependency-name", "dependency-type", "update-type"}
+          LINE = re.compile(r"(- |  )([a-z-]+): (.*)")
+          VALUE = re.compile(r"[A-Za-z0-9._:/@+-]+")
+
+
+          def parse_updates(message):
+              """Entries of the one `updated-dependencies:` block, or None.
+
+              Not a YAML parser: only the exact shape Dependabot writes is read
+              (`---`, the header, `- key: value` / `  key: value` lines, `...`).
+              Anything else, such as a second block, a blank line, a duplicate
+              or unknown key, an anchor, or a missing terminator, is None.
+              """
+              if len(message) > MAX_MESSAGE:
+                  return None
+              lines = message.split("\n")
+              if sum("updated-dependencies" in l for l in lines) != 1:
+                  return None
+              start = lines.index("updated-dependencies:") if "updated-dependencies:" in lines else -1
+              if start < 1 or lines[start - 1] != "---":
+                  return None
+              entries = []
+              for line in lines[start + 1:]:
+                  if line == "...":
+                      break
+                  m = LINE.fullmatch(line)
+                  if not m:
+                      return None
+                  lead, key, value = m.groups()
+                  if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+                      value = value[1:-1]
+                  if key not in KEYS or not VALUE.fullmatch(value):
+                      return None
+                  if lead == "- ":
+                      entries.append({})
+                  elif not entries:
+                      return None
+                  if key in entries[-1]:
+                      return None
+                  entries[-1][key] = value
+              else:
+                  return None
+              if not entries or any(not REQUIRED <= set(e) for e in entries):
+                  return None
+              return entries
+
+
+          def decide(actor, commits, head_sha, allow_minor):
+              """(merge, reason). Anything not shown to be safe is refused."""
+              if actor != BOT:
+                  return False, f"the run was triggered by {actor}, not Dependabot"
+              if len(commits) != 1:
+                  return False, f"{len(commits)} commits; only a single Dependabot commit is merged"
+              commit = commits[0]
+              if commit.get("sha") != head_sha:
+                  return False, "the commit is not the pull request's head"
+              if (commit.get("author") or {}).get("login") != BOT:
+                  return False, "the commit is not authored by Dependabot"
+              if (commit.get("committer") or {}).get("login") != COMMITTER:
+                  return False, "the commit was not committed by GitHub for Dependabot"
+              if not ((commit.get("commit") or {}).get("verification") or {}).get("verified"):
+                  return False, "the commit signature is not verified"
+              updates = parse_updates((commit.get("commit") or {}).get("message") or "")
+              if not updates:
+                  return False, "no well-formed updated-dependencies block in the commit message"
+              allowed = {PATCH}
+              if allow_minor and len(updates) == 1:
+                  allowed.add(MINOR)
+              for u in updates:
+                  kind = u["update-type"]
+                  if kind not in allowed:
+                      return False, f"{u['dependency-name']}: update-type {kind} is not auto-merged"
+              return True, f"{len(updates)} update(s), all {' or '.join(sorted(allowed))}"
+
+
+          method = os.environ["MERGE_METHOD"]
+          if method not in ("merge", "squash", "rebase"):
+              print(f"::error::merge_method must be merge, squash or rebase, not {method!r}")
+              sys.exit(1)
+          allow_minor = os.environ["ALLOW_MINOR"]
+          if allow_minor not in ("true", "false"):
+              print(f"::error::allow_minor must be true or false, not {allow_minor!r}")
+              sys.exit(1)
+          if not re.fullmatch(r"[0-9a-f]{40}", os.environ["HEAD_SHA"]):
+              print("::error::the pull request head is not a commit SHA")
+              sys.exit(1)
+          with open(os.environ["COMMITS_FILE"], encoding="utf-8") as fh:
+              commits = json.load(fh)
+          if not isinstance(commits, list) or not all(isinstance(c, dict) for c in commits):
+              print("::error::the commits response is not a list of commits")
+              sys.exit(1)
+          merge, reason = decide(os.environ["ACTOR"], commits, os.environ["HEAD_SHA"], allow_minor == "true")
+          print(("Auto-merge: " if merge else "Not auto-merged: ") + reason)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"merge={'true' if merge else 'false'}\n")
+          PY
+
+      - name: Approve and enable auto-merge
+        if: ${{ steps.decide.outputs.merge == 'true' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_METHOD: ${{ inputs.merge_method }}
+        run: |
+          set -euo pipefail
+          live="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq .head.sha)"
+          if [[ "$live" != "$HEAD_SHA" ]]; then
+            echo "Not auto-merged: the head moved after the decision; the run for the new head decides"
+            exit 0
+          fi
+          # commit_id binds the approval to the checked commit, not to whatever
+          # the head is when the request lands.
+          gh api --method POST "repos/${REPO}/pulls/${PR_NUMBER}/reviews" \
+            -f commit_id="$HEAD_SHA" -f event=APPROVE --silent
+          # --match-head-commit: a push after the decision does not get merged.
+          gh pr merge --auto "--${MERGE_METHOD}" --match-head-commit "$HEAD_SHA" "$PR_URL"

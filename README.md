@@ -1,4 +1,4 @@
-![ci-helpers - shared GitHub Actions workflows for CI/CD. 104 reusable workflows, 28 stack presets, 14 actions.](docs/assets/hero.svg)
+![ci-helpers - shared GitHub Actions workflows for CI/CD. 105 reusable workflows, 28 stack presets, 14 actions.](docs/assets/hero.svg)
 
 [![Latest Release](https://img.shields.io/github/v/release/nikolareljin/ci-helpers?style=flat-square&logo=github&color=2ea44f&label=release)](https://github.com/nikolareljin/ci-helpers/releases/latest)
 [![License](https://img.shields.io/github/license/nikolareljin/ci-helpers?style=flat-square)](LICENSE)
@@ -22,6 +22,7 @@ Includes:
 - `docker-multiarch.yml` for multi-architecture Docker builds (QEMU + buildx, optional Trivy scan).
 - Cloudflare deploys: `cloudflare-deploy.yml` (disabled until a kill switch is armed, deploys through a GitHub Environment from a job that runs no caller code and a pinned wrangler, refuses an empty account id, and asserts the deployed version is the one now live) and `cloudflare-build.yml` (dry-run validation declaring no secrets, so pull requests hold no deploy credential).
 - `manifest-version.yml` for manifest-based auto-versioning and release dispatch (supports `package.json`, `Cargo.toml`, `pubspec.yaml`, `pyproject.toml`, `VERSION`, and custom commands).
+- `dependabot-automerge.yml` approves a Dependabot pull request and turns on auto-merge when every update in it is a semver patch; branch protection decides when it merges.
 - `release-rc-pr.yml` as a reusable `workflow_call` workflow — add 10 lines to any repo to get automatic release PRs on `release/*` branch pushes.
 - Vendored [`script-helpers`](https://github.com/nikolareljin/script-helpers) to reuse common Bash logging/utilities.
 - Preset workflows for common stacks (Shell, Java, Kotlin, Rust, C#, Node, React, Python, PHP, Laravel, Django, Pimcore, Go, Godot, Unity, Docker, Playwright, Cypress, GitHub Pages).

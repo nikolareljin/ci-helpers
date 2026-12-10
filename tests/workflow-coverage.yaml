@@ -49,6 +49,7 @@ groups:
       - auto-tag-release.yml
       - cloudflare-build.yml
       - create-github-release.yml
+      - dependabot-automerge.yml
       - fpc-release.yml
       - go-release.yml
       - manifest-version.yml
