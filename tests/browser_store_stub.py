@@ -28,11 +28,14 @@ A JWT must be HS256 over the secret with iss `key-<secret>`; Edge needs
 Modes, by the Chrome item id's first letter, the gecko id's local part or
 the Edge product id's first character:
   chrome  b: upload answers 500 after taking it; c: upload IN_PROGRESS,
-          then SUCCEEDED on the next fetchStatus; d: upload 429 once
+          then SUCCEEDED on the next fetchStatus; d: upload 429 once;
+          e: publish answers state REJECTED
   firefox hidden@: versions are shown with a JWT only (unlisted);
           lost@: the PUT answers 500; pending@: never signed;
-          invalid@: the validator refuses; moved@: the upload answers 302
-  edge    b: the publish operation fails NoModulesUpdated
+          invalid@: the validator refuses; moved@: the upload answers 302;
+          garbled@: file.status is not readable
+  edge    b: the publish operation fails NoModulesUpdated; c: the publish
+          operation answers a status that is not one of Edge's
 Each request is one line in the log: method, path, and whether its
 credential was right. The port is written to the port file.
 """
@@ -163,7 +166,8 @@ class Handler(BaseHTTPRequestHandler):
                 async_state[item] = "IN_PROGRESS"
                 return self._send(200, {"itemId": item, "crxVersion": ver, "uploadState": "IN_PROGRESS"})
             return self._send(200, {"itemId": item, "crxVersion": ver, "uploadState": "SUCCEEDED"})
-        return self._send(200, {"name": f"publishers/p/items/{item}", "itemId": item, "state": "PENDING_REVIEW"})
+        state = "REJECTED" if mode == "e" else "PENDING_REVIEW"
+        return self._send(200, {"name": f"publishers/p/items/{item}", "itemId": item, "state": state})
 
     # --------------------------------------------------------------- amo
     def amo(self, p, body):
@@ -178,6 +182,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, {"detail": "Not found."})
             if ver in have["firefox"].get(guid, set()):
                 status = signing.get((guid, ver), "public")
+                if guid.startswith("garbled@"):
+                    status = {"not": "a status"}
                 return self._send(200, {"version": ver, "file": {"status": status}})
             return self._send(404, {"detail": "Not found."})
         self._log(ok)
@@ -234,6 +240,8 @@ class Handler(BaseHTTPRequestHandler):
             ver = zip_version(body)
             uploads[product] = ver
             ops[new] = {"id": new, "status": "Succeeded", "message": "Successfully updated package", "errorCode": ""}
+        elif product.startswith("c"):
+            ops[new] = {"id": new, "status": ["garbled"]}
         elif product.startswith("b"):
             ops[new] = {"id": new, "status": "Failed", "errorCode": "NoModulesUpdated",
                         "message": "Can't publish extension since there are no updates"}

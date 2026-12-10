@@ -178,6 +178,15 @@ open(f"{d}/background.js", "w").write("// nothing\n")
 open(f"{d}/icons/a.txt", "w").write("a\n")
 if how == "link":
     os.symlink("/etc/passwd", f"{d}/icons/link")
+if how in ("mv2float", "geckonull"):
+    m = json.loads(open(f"{d}/manifest.json").read())
+    if how == "mv2float":
+        m["manifest_version"] = 2.0
+    else:
+        m["browser_specific_settings"] = {"gecko": {"id": None}}
+    open(f"{d}/manifest.json", "w").write(json.dumps(m))
+if how == "badname":
+    open(os.fsencode(d) + b"/a\xff.js", "w").write("1")
 if how == "git":
     os.makedirs(f"{d}/.git"); open(f"{d}/.git/config", "w").write("[core]\n")
 if how == "lib":
@@ -199,6 +208,11 @@ with zipfile.ZipFile(path, "w") as z:
         z.writestr("../evil.js", "x")
     if how == "link":
         zi = zipfile.ZipInfo("l.js"); zi.external_attr = 0o120777 << 16; z.writestr(zi, "/etc/passwd")
+if how == "crc":
+    # One byte of the stored manifest.json changed: its CRC no longer matches.
+    with zipfile.ZipFile(path) as z:
+        off = z.getinfo("manifest.json").header_offset + 30 + len("manifest.json")
+    data = bytearray(open(path, "rb").read()); data[off] ^= 0x01; open(path, "wb").write(bytes(data))
 PY
 }
 sum_of() { python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"; }
@@ -255,10 +269,17 @@ stage sr x 1.0 "" mv4; refused sr "manifest_version 4" "manifest_version is not 
 stage sr x 1.0 "no-at-sign"; refused sr "a gecko id that is neither email-like nor a uuid" "gecko id"
 stage sr x 1.0 $'f\u212aoo@x.invalid'; refused sr "a gecko id with a Kelvin sign" "gecko id"
 stage sr x 1.0 "" nomanifest; refused sr "no manifest.json" "has no manifest.json"
-for how in twice outside link; do
+stage sr x 1.0 "" mv2float; refused sr "manifest_version 2.0, a float" "manifest_version is not 2 or 3"
+stage sr x 1.0 "" geckonull; refused sr "a gecko id that is null" "gecko id None"
+stage sr x 1.0 "" badname; refused sr "a file name that is not UTF-8" "is not a UTF-8 file name"
+ext lk 1.0 ""; ln -s "$work/lk" "$work/lk-link"
+run sr stage SOURCE_DIR="$work/lk-link/" OUT_DIR="$work/lk.z"; refused sr "a link to the extension, named with a trailing slash" "is not a directory"
+rc=0; python3 -I "$root/scripts/browser_extension_publish.py" zip "$work/lk-link/" "$work/lk.z/x.zip" > "$work/bz.log" 2>&1 || rc=$?
+if [[ "$rc" == 1 ]] && grep -q "is not a directory" "$work/bz.log"; then echo "ok   refused: zip of a link named with a trailing slash"; else bad "zip: a link with a trailing slash: exit $rc"; show bz; fi
+for how in twice outside link crc; do
   badzip "$work/bad.zip" "$how"
   rc=0; python3 -I "$root/scripts/browser_extension_publish.py" info "$work/bad.zip" > "$work/bz.log" 2>&1 || rc=$?
-  case "$how" in twice) want="twice" ;; outside) want="a path outside" ;; link) want="not a file or a directory" ;; esac
+  case "$how" in twice) want="twice" ;; outside) want="a path outside" ;; link) want="not a file or a directory" ;; crc) want="cannot be read from the zip" ;; esac
   if [[ "$rc" == 1 ]] && grep -q "$want" "$work/bz.log"; then echo "ok   refused: a zip with $how"; else bad "info: a zip with $how: exit $rc"; show bz; fi
 done
 
@@ -268,6 +289,7 @@ sec="stand-in-$$-$RANDOM"
 item_a="$(printf 'a%.0s' $(seq 32))"; item_b="$(printf 'b%.0s' $(seq 32))"
 item_c="$(printf 'c%.0s' $(seq 32))"; item_d="$(printf 'd%.0s' $(seq 32))"
 edge_a="a0000000-0000-0000-0000-000000000001"; edge_b="b0000000-0000-0000-0000-000000000001"
+item_e="$(printf 'e%.0s' $(seq 32))"; edge_c="c0000000-0000-0000-0000-000000000001"
 STUB_SECRET="$sec" python3 -I "$root/tests/browser_store_stub.py" "$work/port" "$work/store.log" \
   "chrome:$item_a@1.0.0" "firefox:old@ci-helpers.invalid@1.0.0" "firefox:hidden@ci-helpers.invalid@1.0.0" &
 server_pid=$!
@@ -397,6 +419,10 @@ mk lost 3.0.0 lost@ci-helpers.invalid
 # Two writes, the upload and the PUT: only the PUT is unsure, and it is sent once.
 n="$(( $(writes) + 1 ))"; run u9 publish "${one[@]}" "${creds[@]}" STORE=firefox; unsure u9 "AMO: the version PUT answered 500"
 
+mk edgeodd 3.0.0 edgeodd@ci-helpers.invalid
+n="$(writes)"; run u9 publish "${one[@]}" "${creds[@]}" STORE=edge EDGE_PRODUCT_ID="$edge_c"
+unsure u9 "Edge: a publish operation status that is neither Succeeded nor Failed"
+
 mk invalid 3.0.0 invalid@ci-helpers.invalid
 run u10 publish "${one[@]}" "${creds[@]}" STORE=firefox; refused u10 "AMO: the validator refuses the upload" "validator refused"
 grep -q "^PUT /api/v5/addons/addon/invalid@" "$work/store.log" && bad "publish: a refused upload was submitted"
@@ -409,6 +435,19 @@ if [[ "$rc" != 0 || "$(out u11 published)" != true || "$(out u11 pending)" != si
 else
   echo "ok   publish: AMO signing that outlasts AMO_SIGN_TIMEOUT is reported as pending"
 fi
+
+mk garbled 3.0.0 garbled@ci-helpers.invalid
+run u11 publish "${one[@]}" "${creds[@]}" STORE=firefox AMO_SIGN_TIMEOUT=0
+if [[ "$rc" != 0 || "$(out u11 published)" != true || "$(out u11 pending)" != signing ]]; then
+  bad "publish: an unreadable AMO file status is not reported as pending (exit $rc)"; show u11
+else
+  echo "ok   publish: an unreadable AMO file status is reported as pending, not as a failure"
+fi
+
+mk rejected 3.0.0 rejected@ci-helpers.invalid
+run u14 publish "${one[@]}" "${creds[@]}" STORE=chrome CHROME_EXTENSION_ID="$item_e"
+refused u14 "Chrome: a publish answered state REJECTED" "answered state REJECTED"
+[[ -z "$(out u14 published)" ]] || bad "publish: a REJECTED Chrome publish set published"
 
 mk same 3.0.0 same@ci-helpers.invalid
 run u12 publish "${one[@]}" "${creds[@]}" STORE=edge EDGE_PRODUCT_ID="$edge_b"; refused u12 "Edge: a publish Edge fails (NoModulesUpdated)" "NoModulesUpdated"

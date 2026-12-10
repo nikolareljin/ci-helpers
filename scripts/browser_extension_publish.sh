@@ -87,7 +87,7 @@ split_info() { IFS=$'\t' read -r version gecko <<< "$1" || :; }
 
 stage() {
   local info
-  [[ -n "${SOURCE_DIR:-}" && -d "$SOURCE_DIR" && ! -L "$SOURCE_DIR" ]] || fail "extension_dir '${SOURCE_DIR:-}' is not a directory"
+  [[ -n "${SOURCE_DIR:-}" && -d "$SOURCE_DIR" && ! -L "${SOURCE_DIR%"${SOURCE_DIR##*[!/]}"}" ]] || fail "extension_dir '${SOURCE_DIR:-}' is not a directory"
   [[ -f "$SOURCE_DIR/manifest.json" ]] || fail "extension_dir '$SOURCE_DIR' has no manifest.json; point extension_dir at the built extension"
   [[ -n "${OUT_DIR:-}" && -d "$OUT_DIR" && ! -L "$OUT_DIR" ]] || fail "OUT_DIR is not a directory"
   [[ -z "$(find "$OUT_DIR" -mindepth 1 -maxdepth 1 -print -quit)" ]] || fail "OUT_DIR is not empty"

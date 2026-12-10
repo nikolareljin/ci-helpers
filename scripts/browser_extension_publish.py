@@ -39,7 +39,8 @@ publish  Uploads the zip and submits it:
     POST /upload/v2/publishers/{p}/items/{i}:upload     the zip as the body;
          uploadState IN_PROGRESS is polled through fetchStatus
          (lastAsyncUploadState)
-    POST /v2/publishers/{p}/items/{i}:publish
+    POST /v2/publishers/{p}/items/{i}:publish     state REJECTED or
+         CANCELLED is refused
   Firefox AMO API v5,
   https://mozilla.github.io/addons-server/topics/api/addons.html and
   https://mozilla.github.io/addons-server/topics/api/auth.html :
@@ -53,7 +54,8 @@ publish  Uploads the zip and submits it:
     PUT  /api/v5/addons/addon/{guid}/      {"version": {"upload": uuid}}
          creates the add-on or adds the version
     GET  /api/v5/addons/addon/{guid}/versions/{version}/  polled until
-         file.status is public (signed). Signing is asynchronous: when
+         file.status is public (signed); one it cannot read is asked
+         again. Signing is asynchronous: when
          AMO_SIGN_TIMEOUT seconds (default 600) pass first, `pending=signing`
          is printed; the version is submitted and AMO signs it later.
   Edge Add-ons API v1.1,
@@ -62,7 +64,8 @@ publish  Uploads the zip and submits it:
     POST /v1/products/{id}/submissions/draft/package    202, Location is
          the operation; GET .../draft/package/operations/{op} polled
     POST /v1/products/{id}/submissions                  202, Location;
-         GET .../submissions/operations/{op} polled
+         GET .../submissions/operations/{op} polled; a status other than
+         Succeeded or Failed is unsure
     The API has no call that reads the published version, so a version
     Edge already has is not refused here; Edge fails the publish with
     NoModulesUpdated.
@@ -79,7 +82,8 @@ they are never printed, and a store message is cut to printable ASCII with
 each credential blanked. Only a 429 is tried again, after its Retry-After.
 A write that gets no answer, a 5xx, a redirect or an unreadable answer is
 not sent again: the store may have taken it, and `unsure=upload` is
-printed. A submission the store took prints published=true. Exit 0 done,
+printed, as it is for an unexpected error after a write. A submission
+the store took prints published=true. Exit 0 done,
 1 refused or failed, 2 usage, 3 no clear answer (exists).
 """
 from __future__ import annotations
@@ -133,6 +137,8 @@ CREDS = {
     "edge": ("EDGE_CLIENT_ID", "EDGE_API_KEY"),
 }
 SECRETS: list = []
+# Set before the first write is sent: an unexpected error after it is unsure.
+WROTE = [False]
 
 
 class Failed(Exception):
@@ -213,8 +219,11 @@ def zip_info(data: bytes) -> tuple[str, str]:
         refuse("the zip has no manifest.json at its root")
     if m.file_size > MAX_META:
         refuse("manifest.json is over 1 MiB")
-    with zf.open(m) as f:
-        raw = f.read(MAX_META + 1)
+    try:
+        with zf.open(m) as f:
+            raw = f.read(MAX_META + 1)
+    except Exception as e:  # noqa: BLE001 - a bad CRC, a bad deflate stream
+        refuse(f"manifest.json cannot be read from the zip: {e}")
     if len(raw) > MAX_META:
         refuse("manifest.json is over 1 MiB")
     try:
@@ -223,26 +232,27 @@ def zip_info(data: bytes) -> tuple[str, str]:
         refuse(f"manifest.json is not JSON: {e}")
     if not isinstance(manifest, dict):
         refuse("manifest.json is not an object")
-    if manifest.get("manifest_version") not in (2, 3) or isinstance(manifest.get("manifest_version"), bool):
+    if type(manifest.get("manifest_version")) is not int or manifest["manifest_version"] not in (2, 3):
         refuse("manifest.json: manifest_version is not 2 or 3")
     if not isinstance(manifest.get("name"), str) or not manifest["name"]:
         refuse("manifest.json has no name")
     version = manifest.get("version")
     if not check_version(version):
         refuse(f"manifest.json: version {version!r} is not 1 to 4 dot-separated integers 0-65535")
-    gecko = ""
+    gecko: object = ""
     for key in ("browser_specific_settings", "applications"):
         block = manifest.get(key)
         if isinstance(block, dict) and isinstance(block.get("gecko"), dict) and "id" in block["gecko"]:
             gecko = block["gecko"]["id"]
             break
-    if gecko and (not isinstance(gecko, str) or not GECKO_ID.fullmatch(gecko)):
+    if gecko != "" and (not isinstance(gecko, str) or not GECKO_ID.fullmatch(gecko)):
         refuse(f"manifest.json: gecko id {gecko!r} is not an email-like id or a {{uuid}}")
     return version, gecko
 
 
 def make_zip(src: str, out: str) -> None:
-    if os.path.islink(src) or not os.path.isdir(src):
+    # "dist/" is a link too when dist is one: islink sees the trailing slash.
+    if os.path.islink(src.rstrip("/") or "/") or not os.path.isdir(src):
         refuse(f"{src} is not a directory")
     files = []
     for top, dirs, names in os.walk(src):
@@ -260,7 +270,12 @@ def make_zip(src: str, out: str) -> None:
             st = os.lstat(p)
             if not stat.S_ISREG(st.st_mode):
                 refuse(f"{os.path.relpath(p, src)} is not a regular file")
-            files.append(os.path.relpath(p, src).replace(os.sep, "/"))
+            rel = os.path.relpath(p, src).replace(os.sep, "/")
+            try:
+                rel.encode("utf-8")
+            except UnicodeEncodeError:
+                refuse(f"{clean(rel)} is not a UTF-8 file name")
+            files.append(rel)
     if len(files) > MAX_FILES:
         refuse(f"{src} holds more than {MAX_FILES} files")
     total = 0
@@ -324,6 +339,8 @@ class Api:
         limited = 0
         while True:
             hdrs = headers() if callable(headers) else (headers or {})
+            if write:
+                WROTE[0] = True
             try:
                 status, got, data = self.once(method, path, hdrs, body)
             except (OSError, http.client.HTTPException) as exc:
@@ -457,6 +474,8 @@ def publish_chrome(body: bytes, version: str, publisher: str, item: str) -> None
                                b"{}", write=True)
     if status != 200:
         refuse(f"the Chrome Web Store refused to publish {version}: HTTP {status}{message(data)}")
+    if data.get("state") in ("REJECTED", "CANCELLED"):
+        refuse(f"the Chrome Web Store took {version} and answered state {data['state']}")
     print(f"state={clean(data.get('state') or 'unknown')}")
     print("published=true")
 
@@ -542,7 +561,8 @@ def publish_firefox(body: bytes, version: str, gecko: str, channel: str) -> None
         if st != 200 or not isinstance(d, dict):
             raise Failed(f"AMO answered HTTP {st} for {gecko} {version}{message(d)}")
         s = amo_status(d.get("file"))
-        return None if s == "unreviewed" else s
+        # An unreadable status is asked again; it ends as pending=signing.
+        return None if s in ("unreviewed", "") else s
 
     try:
         state = wait_for("AMO to sign the version", signed, timeout)
@@ -613,6 +633,8 @@ def publish_edge(body: bytes, version: str, product: str) -> None:
         raise Unsure(f"{e}. Edge took the publish request; its state is not known.")
     if done is None:
         raise Unsure(f"Edge took the publish request and has not finished it after {timeout} s.")
+    if done.get("status") not in ("Succeeded", "Failed"):
+        raise Unsure(f"Edge took the publish request and answered status {clean(done.get('status'))}.")
     if done.get("status") != "Succeeded":
         refuse(f"Edge did not publish {version}: {clean(done.get('errorCode'))}{message(done)}")
     print("published=true")
@@ -661,4 +683,9 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as exc:  # noqa: BLE001 - no traceback: it is not cleaned
+        if WROTE[0]:
+            print("unsure=upload")
+        refuse(f"unexpected error: {type(exc).__name__}: {exc}")

@@ -536,7 +536,7 @@ jobs:
             if [ -n "$d" ] && [ -d "$d" ]; then /bin/chmod -R u+w "$d"; /bin/rm -rf -- "$d"; fi
           done
 
-  # Holds the the Chrome Web Store credentials (chrome_client_id, chrome_client_secret, chrome_refresh_token) in one step. No checkout of
+  # Holds the Chrome Web Store credentials (chrome_client_id, chrome_client_secret, chrome_refresh_token) in one step. No checkout of
   # the caller's repository and none of its code: it publishes the zip the
   # pack job made, checked against its sha256 first. dry_run is tested
   # here, by GitHub, on the step that reads the secrets.
