@@ -26,6 +26,7 @@ with a FAIL line on stderr for each, unless the script:
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import re
 import sys
 
@@ -41,7 +42,7 @@ END = set("\n;&|)}#")
 def load_inputs(path: str = INPUTS) -> dict[str, set[str]]:
     """script.sh NAME... per line; `#` starts a comment."""
     inputs: dict[str, set[str]] = {}
-    for n, line in enumerate(open(path), 1):
+    for n, line in enumerate(Path(path).read_text().splitlines(), 1):
         words = line.split("#", 1)[0].split()
         if not words:
             continue
