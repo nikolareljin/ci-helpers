@@ -11,4 +11,6 @@ umask 077
 scratch="$(mktemp -d)" || exit 1
 trap 'rm -rf "$scratch"' EXIT
 cat > "$scratch/refs" || exit 1
-sec_pre_push "$scratch/refs" "${1:-}" "${2:-}"
+sec_pre_push "$scratch/refs" "${1:-}" "${2:-}" || exit $?
+# The lint CI runs, at CI's severity. A missing tool fails the push.
+"$root/scripts/lint_shell_and_workflows.sh" || exit $?

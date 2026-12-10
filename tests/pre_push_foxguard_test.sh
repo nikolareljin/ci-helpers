@@ -7,7 +7,8 @@
 #              The hook file is the real one and so is the vendored foxguard
 #              step. The three steps before it (scan output, private names,
 #              credentials) are replaced with passes: they need gitleaks and a
-#              names list, and have their own tests upstream.
+#              names list, and have their own tests upstream. The lint
+#              after it is a pass too (tests/lint_parity_test.sh).
 # USAGE: bash tests/pre_push_foxguard_test.sh
 # PARAMETERS:
 #   FOXGUARD_CMD      foxguard to use for the finding cases (default: foxguard
@@ -57,8 +58,12 @@ new_repo() {
   repos=$((repos + 1))
   repo="$work/repo$repos"
   git init -q -b main "$repo"
-  mkdir -p "$repo/.githooks" "$repo/vendor/script-helpers/scripts"
+  mkdir -p "$repo/.githooks" "$repo/vendor/script-helpers/scripts" "$repo/scripts"
   cp "$root/.githooks/pre-push" "$repo/.githooks/pre-push"
+  # The lint after the security steps passes here; tests/lint_parity_test.sh
+  # covers it.
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$repo/scripts/lint_shell_and_workflows.sh"
+  chmod +x "$repo/scripts/lint_shell_and_workflows.sh"
   cat > "$repo/vendor/script-helpers/scripts/security_hooks.sh" <<EOF
 source "$root/vendor/script-helpers/scripts/security_hooks.sh" || return 1
 sec_scan_output() { return 0; }
