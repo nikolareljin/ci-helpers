@@ -1,4 +1,4 @@
-![ci-helpers - shared GitHub Actions workflows for CI/CD. 99 reusable workflows, 28 stack presets, 14 actions.](docs/assets/hero.svg)
+![ci-helpers - shared GitHub Actions workflows for CI/CD. 100 reusable workflows, 28 stack presets, 14 actions.](docs/assets/hero.svg)
 
 [![Latest Release](https://img.shields.io/github/v/release/nikolareljin/ci-helpers?style=flat-square&logo=github&color=2ea44f&label=release)](https://github.com/nikolareljin/ci-helpers/releases/latest)
 [![License](https://img.shields.io/github/license/nikolareljin/ci-helpers?style=flat-square)](LICENSE)
@@ -150,6 +150,7 @@ jobs:
 - `.github/workflows/release-upload.yml`: attaches a workflow artifact's files to a GitHub release without changing its notes
 - `.github/workflows/homebrew-package.yml`: reusable Homebrew tarball/formula build + optional publish workflow
 - `.github/workflows/artifactory-publish.yml`: collect built files without secrets, then upload them to a JFrog Artifactory repository by checksum deploy with a read-back, no JFrog CLI; refuses a file that already exists unless `allow_overwrite` (`dry_run`)
+- `.github/workflows/vscode-publish.yml`: package a VS Code extension once without secrets, then publish that .vsix to the Visual Studio Marketplace (vsce) and Open VSX (ovsx) with pinned tools; skips a registry with no token, refuses a version it already has (`dry_run`, `create_release`)
 - `.github/workflows/npm-publish.yml`: pack an npm package without secrets, then publish that tarball with `--ignore-scripts`, provenance and npm trusted publishing (or `npm_token`); refuses a version the registry already has (`dist_tag`, `access`, `dry_run`)
 - `.github/workflows/homebrew-tap-publish.yml`: reusable step that commits one formula to a Homebrew tap (deploy key or token); any language
 - `.github/workflows/rust-release-tarballs.yml`: reusable Rust macOS/Linux tarball release + Homebrew formula workflow

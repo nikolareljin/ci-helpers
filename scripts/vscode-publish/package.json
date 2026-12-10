@@ -1,0 +1,9 @@
+{
+  "name": "ci-helpers-vscode-publish",
+  "private": true,
+  "description": "The vsce and ovsx vscode-publish.yml runs. Installed with npm ci --ignore-scripts from package-lock.json; the vsce and ovsx tarballs' sha256 is pinned in toolchain-pins.env.",
+  "dependencies": {
+    "@vscode/vsce": "4.1.1",
+    "ovsx": "1.4.0"
+  }
+}

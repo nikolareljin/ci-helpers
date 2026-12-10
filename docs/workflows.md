@@ -3093,6 +3093,96 @@ jobs:
       npm_token: ${{ secrets.NPM_TOKEN }}
 ```
 
+## vscode-publish.yml
+
+Workflow: `.github/workflows/vscode-publish.yml`
+
+Purpose: Publish a VS Code extension to the Visual Studio Marketplace (`vsce`)
+and to Open VSX (`ovsx`). The `pack` job (`contents: read`, no secret) checks
+out the caller, runs `build_command` and `test_command`, then `vsce package`,
+and records the .vsix's id (`publisher.name`), version and sha256. The
+extension's `vscode:prepublish` script runs there. The `marketplace` and
+`openvsx` jobs (`contents: read`) check out nothing of the caller's and run
+none of its code: each checks the .vsix against that sha256, refuses a version
+its registry already has, and then one step, the only one that reads its
+token, runs `vsce publish --packagePath` or `ovsx publish --packagePath` on
+the file. Publishing a packaged .vsix runs no package script.
+
+`vsce` and `ovsx` are the versions in `toolchain-pins.env`: each tarball is
+checked against its sha256 there, and both are installed with
+`npm ci --ignore-scripts` from `scripts/vscode-publish/package-lock.json`,
+which pins every dependency by integrity.
+
+Which registries a run publishes to is decided by the `gate` job. A job-level
+`if:` cannot read `secrets`, and a workflow that tries is rejected by GitHub,
+so `gate` (no permissions, no checkout) reads each token only as
+`secrets.<name> != ''`, a boolean, and the publish jobs run on its outputs. A
+registry with no token is skipped with a notice. With neither token, and no
+`dry_run`, the run fails: it would publish nothing.
+
+Inputs:
+- `working_directory` (string, default `"."`) -- the extension directory, for a monorepo
+- `node_version` (string, default `"22"`) -- Node for every job; vsce and ovsx need 22 or later
+- `build_command` (string, default `"npm ci"`) -- run before the tests and `vsce package`
+- `test_command` (string, default `""`) -- run after `build_command`, before `vsce package`; empty for none
+- `dependencies` (boolean, default `true`) -- `false` passes `--no-dependencies` to `vsce package`, for a bundled extension
+- `publish_marketplace` (boolean, default `true`) -- `false` turns the Marketplace off
+- `publish_openvsx` (boolean, default `true`) -- `false` turns Open VSX off
+- `dry_run` (boolean, default `false`) -- pack, check the .vsix and ask both registries whether the version exists; nothing is published and no token is needed
+- `create_release` (boolean, default `false`) -- after a publish, run `create-github-release.yml` for the tag `<version>` (X.Y.Z, no prefix), which must exist
+- `environment` (string, default `""`) -- GitHub Environment for the publish jobs, not used by a dry run
+- `runner`, `publish_runner` (string, default `ubuntu-latest`)
+- `fetch_depth` (number, default `1`), `submodules` (string, default `"false"`)
+- `concurrency_key` (string, default `""`, which keys on `working_directory`)
+- `timeout_minutes` (number, default `30`)
+
+Secrets:
+- `vsce_pat` -- optional. An Azure DevOps personal access token with
+  Marketplace (Manage) scope for the publisher. Unset: the Marketplace is skipped.
+- `ovsx_pat` -- optional. An Open VSX access token for the namespace. Unset:
+  Open VSX is skipped.
+
+Outputs: `extension_id`, `version`, `vsix_sha256`, `marketplace_published`
+and `openvsx_published` (`true` or `false`).
+
+The calling job must grant `contents: write`, with `create_release` or
+without: the `release` job declares it, and GitHub refuses a caller that
+grants less at startup. Only that job holds it. Each token reaches its
+publish step as environment, and the tool as environment only, with nothing
+else of the step's; it is never an argument or a file.
+
+Refused before anything is sent: a .vsix whose sha256, id or version is not
+the `pack` job's, a version that is not X.Y.Z (the Marketplace takes no
+prerelease or build suffix), a member twice, a path outside the package or a
+link in the .vsix, an `extension.vsixmanifest` that names another extension
+than `package.json`, and a version the registry already has. A registry that
+gives no clear answer fails the job. After the publish, a version the
+registry does not list yet is a warning.
+
+Declare both triggers in the caller. `workflow_dispatch` is not optional: when
+GitHub drops a push event, no run is created and the event is not replayed,
+so a merged version stays unpublished until it is published by hand:
+
+```yaml
+on:
+  push:
+    tags: ["*.*.*"]
+  workflow_dispatch:
+
+jobs:
+  publish-extension:
+    permissions:
+      contents: write
+    uses: nikolareljin/ci-helpers/.github/workflows/vscode-publish.yml@production
+    with:
+      test_command: npm test
+      create_release: true
+    # Leave one out to skip that registry.
+    secrets:
+      vsce_pat: ${{ secrets.VSCE_PAT }}
+      ovsx_pat: ${{ secrets.OVSX_PAT }}
+```
+
 ## artifactory-publish.yml
 
 Workflow: `.github/workflows/artifactory-publish.yml`

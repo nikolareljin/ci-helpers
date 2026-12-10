@@ -12,6 +12,7 @@ azure_deploy.sh ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL HOME
 gcp_deploy.sh ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL HOME LANG PATH TMPDIR  # runner OIDC
 netlify_deploy.sh HOME LANG NETLIFY_AUTH_TOKEN PATH TMPDIR  # netlify-deploy.yml secret
 artifactory_publish.sh ARTIFACTORY_PASSWORD ARTIFACTORY_TOKEN ARTIFACTORY_USER HOME IFS LANG PATH TMPDIR  # artifactory-publish.yml secrets
+vscode_publish.sh HOME LANG PATH  # set again for vsce and ovsx in their subshell
 railway_deploy.sh HOME LANG PATH RAILWAY_TOKEN TMPDIR  # railway-deploy.yml secret
 render_deploy.sh HOME LANG PATH RENDER_API_KEY TMPDIR  # render-deploy.yml secret
 vercel_deploy.sh CI HOME LANG NO_COLOR PATH TMPDIR VERCEL_TOKEN XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME  # vercel-deploy.yml secret
