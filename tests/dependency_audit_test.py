@@ -1,10 +1,11 @@
-"""scripts/dependency_audit.py and dependency-audit.yml / sarif-upload.yml.
+"""scripts/dependency_audit.py, dependency-audit.yml and dependency-audit-sarif.yml.
 
 The parsers read each auditor's JSON as the auditor writes it, one threshold
 applies to all of them, a finding with no severity fails unless told
 otherwise, nothing audited is an error, and the SARIF report holds what
 failed, located at the lockfile. The audit workflow asks for `contents: read`
-only; `security-events: write` lives in sarif-upload.yml alone. The new pins
+only; `security-events: write` lives in dependency-audit-sarif.yml alone, and
+no SARIF report leaves as an artifact. The new pins
 are well formed.
 
     python3 tests/dependency_audit_test.py
@@ -450,35 +451,44 @@ class Workflows(unittest.TestCase):
         self.assertEqual(doc["permissions"], {"contents": "read"})
         for name, job in doc["jobs"].items():
             self.assertNotIn("security-events", json.dumps(job.get("permissions") or {}), name)
-            for step in job.get("steps", []):
-                self.assertNotIn("upload-sarif", step.get("uses", ""), f"{name}: uploads SARIF itself")
         self.assertEqual(inputs["severity"]["default"], "high")
         self.assertEqual(inputs["auditors"]["default"], "auto")
         self.assertEqual(inputs["fail_on_unknown"], {**inputs["fail_on_unknown"], "type": "boolean", "default": True})
-        self.assertEqual(inputs["sarif_artifact"], {**inputs["sarif_artifact"], "type": "boolean", "default": False})
         run = "\n".join(s.get("run", "") for s in doc["jobs"]["audit"]["steps"])
         self.assertIn('scripts/dependency_audit.py"', run)
-        for flag in ("--severity", "--auditors", "--fail-on-unknown", "--sarif"):
+        for flag in ("--severity", "--auditors", "--fail-on-unknown"):
             self.assertIn(flag, run)
 
-    def test_artifact_is_gated_on_the_script_output_not_a_file(self):
+    def test_no_sarif_ever_leaves_as_an_artifact(self):
+        # The publication check refuses scanner output; an artifact of the
+        # report fails the job (CI run 48708884331).
+        for name in ("dependency-audit.yml", "dependency-audit-sarif.yml"):
+            doc, inputs = self.load(name)
+            text = json.dumps(doc)
+            self.assertNotIn("upload-artifact", text, name)
+            self.assertNotIn("sarif_artifact", inputs, name)
+            self.assertNotIn("hashFiles", text, name)
         doc, _ = self.load("dependency-audit.yml")
-        steps = doc["jobs"]["audit"]["steps"]
-        self.assertNotIn("hashFiles", json.dumps(steps))
-        upload = [s for s in steps if "upload-artifact" in s.get("uses", "")]
-        self.assertEqual(len(upload), 1)
-        gated = [s for s in steps if "sarif_written" in str(s.get("if", ""))]
-        self.assertGreaterEqual(len(gated), 4)
-        self.assertTrue(any(s.get("id") == "audit" for s in steps))
+        run = "\n".join(s.get("run", "") for s in doc["jobs"]["audit"]["steps"])
+        self.assertNotIn("--sarif ", run)
 
-    def test_the_upload_is_its_own_workflow(self):
-        doc, _ = self.load("sarif-upload.yml")
-        job = doc["jobs"]["upload"]
-        self.assertEqual(job["permissions"]["security-events"], "write")
-        self.assertTrue(any("github/codeql-action/upload-sarif@" in s.get("uses", "") for s in job["steps"]))
+    def test_sarif_workflow_uploads_only_what_this_run_wrote(self):
+        doc, inputs = self.load("dependency-audit-sarif.yml")
+        job = doc["jobs"]["audit"]
+        self.assertEqual(job["permissions"], {"actions": "read", "contents": "read", "security-events": "write"})
+        steps = job["steps"]
+        audit = [s for s in steps if s.get("id") == "audit"]
+        self.assertEqual(len(audit), 1)
+        self.assertIn('--sarif "$RUNNER_TEMP/dependency-audit.sarif"', audit[0]["run"])
+        upload = [s for s in steps if "github/codeql-action/upload-sarif@" in s.get("uses", "")]
+        self.assertEqual(len(upload), 1)
+        self.assertEqual(upload[0]["if"], "${{ !cancelled() && steps.audit.outputs.sarif_written == 'true' }}")
+        self.assertEqual(upload[0]["with"]["sarif_file"], "${{ runner.temp }}/dependency-audit.sarif")
+        self.assertEqual(inputs["category"]["default"], "dependency-audit")
         _, audit_inputs = self.load("dependency-audit.yml")
-        _, upload_inputs = self.load("sarif-upload.yml")
-        self.assertEqual(upload_inputs["artifact_name"]["default"], audit_inputs["sarif_artifact_name"]["default"])
+        for key in ("runner", "working_directory", "auditors", "severity", "fail_on_unknown"):
+            self.assertEqual((inputs[key]["type"], inputs[key].get("default")),
+                             (audit_inputs[key]["type"], audit_inputs[key].get("default")), key)
 
     def test_pins(self):
         pins = da.read_pins(ROOT / "toolchain-pins.env")
@@ -491,7 +501,7 @@ class Workflows(unittest.TestCase):
 
     def test_docs_name_both_workflows(self):
         text = (ROOT / "docs/workflows.md").read_text()
-        for heading in ("## dependency-audit.yml", "## sarif-upload.yml"):
+        for heading in ("## dependency-audit.yml", "## dependency-audit-sarif.yml"):
             self.assertIn(heading, text)
         self.assertTrue(re.search(r"security-events: write", text))
 

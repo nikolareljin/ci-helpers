@@ -29,28 +29,18 @@ on:
       fail_on_unknown:
         description: >
           A finding with no severity (every pip-audit finding, and an advisory
-          with no score) fails the job. Set false to let those through; they
-          are then left out of the SARIF report too.
+          with no score) fails the job. Set false to let those through.
         type: boolean
         default: true
-      sarif_artifact:
-        description: >
-          Upload the SARIF report as a workflow artifact, also when findings
-          fail the job. `sarif-upload.yml` in a sibling job sends it to code
-          scanning; that job, not this one, needs `security-events: write`.
-        type: boolean
-        default: false
-      sarif_artifact_name:
-        type: string
-        default: dependency-audit-sarif
 
 permissions:
   contents: read
 
-# `contents: read` only, for every caller. The SARIF upload to code scanning
-# needs `security-events: write`, and a permission declared here is checked
-# against the caller's when the call loads, used or not; so that upload is
-# `sarif-upload.yml`, which a caller adds as a sibling job when it wants it.
+# `contents: read` only, for every caller. Findings in the Security tab are
+# `dependency-audit-sarif.yml`: the upload needs `security-events: write`, and
+# a permission declared here would be checked against every caller's when the
+# call loads, used or not. A SARIF report is never a workflow artifact: the
+# library's publication check refuses scanner output.
 jobs:
   audit:
     runs-on: ${{ inputs.runner }}
@@ -160,10 +150,6 @@ jobs:
       # library's toolchain-pins.env, on copies of the lockfiles outside the
       # workspace, and applies one threshold to all of them. Exit 1 is a
       # finding at or above the threshold, 2 an auditor that did not run.
-      # The script deletes any dependency-audit.sarif first and sets
-      # sarif_written only after it wrote the report; the upload steps below
-      # read that output, so a file of that name in the repository is never
-      # published.
       - name: Dependency audit
         id: audit
         shell: sh
@@ -212,124 +198,10 @@ jobs:
           work="$(/usr/bin/mktemp -d "$RUNNER_TEMP/dependency-audit.XXXXXX")"
           /usr/bin/python3 -I "$run_lib/scripts/dependency_audit.py" --dir "$GITHUB_WORKSPACE/$WORKING_DIRECTORY" --sarif-prefix "$WORKING_DIRECTORY" \
             --auditors "$AUDITORS" --severity "$SEVERITY" --fail-on-unknown "$FAIL_ON_UNKNOWN" \
-            --pins "$run_lib/toolchain-pins.env" --work "$work" --sarif "$GITHUB_WORKSPACE/dependency-audit.sarif"
+            --pins "$run_lib/toolchain-pins.env" --work "$work"
           CI_HELPERS_RUN
           )"
 
-      # The steps since the checkout above could rewrite it; take a fresh one.
-      - name: Remove the .ci-helpers-publication checkout
-        if: ${{ (!cancelled() && inputs.sarif_artifact && steps.audit.outputs.sarif_written == 'true') && steps.ci_publication_verify.outcome == 'success' }}
-        shell: sh
-        env:
-          BASH_ENV: ""
-          ENV: ""
-          SHELLOPTS: ""
-          BASHOPTS: ""
-          PS4: ""
-          LD_PRELOAD: ""
-          LD_LIBRARY_PATH: ""
-          LD_AUDIT: ""
-          DYLD_INSERT_LIBRARIES: ""
-          DYLD_LIBRARY_PATH: ""
-          DYLD_FRAMEWORK_PATH: ""
-          PYTHONPATH: ""
-          PYTHONSTARTUP: ""
-          PERL5LIB: ""
-          PERL5OPT: ""
-          RUBYOPT: ""
-          NODE_OPTIONS: ""
-        run: /bin/rm -rf -- .ci-helpers-publication
-
-      - name: Check out trusted publication action
-        if: ${{ (!cancelled() && inputs.sarif_artifact && steps.audit.outputs.sarif_written == 'true') && steps.ci_publication_verify.outcome == 'success' }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          path: .ci-helpers-publication
-          sparse-checkout: |
-            .github/actions/publication-check
-            scripts
-            vendor/script-helpers
-          persist-credentials: false
-
-      - name: Verify publication action revision
-        if: ${{ (!cancelled() && inputs.sarif_artifact && steps.audit.outputs.sarif_written == 'true') && steps.ci_publication_verify.outcome == 'success' }}
-        shell: bash
-        env:
-          TRUSTED_SHA: ${{ job.workflow_sha }}
-          BASH_ENV: ""
-          ENV: ""
-          SHELLOPTS: ""
-          BASHOPTS: ""
-          PS4: ""
-          LD_PRELOAD: ""
-          LD_LIBRARY_PATH: ""
-          LD_AUDIT: ""
-          DYLD_INSERT_LIBRARIES: ""
-          DYLD_LIBRARY_PATH: ""
-          DYLD_FRAMEWORK_PATH: ""
-          PYTHONPATH: ""
-          PYTHONSTARTUP: ""
-          PERL5LIB: ""
-          PERL5OPT: ""
-          RUBYOPT: ""
-          NODE_OPTIONS: ""
-        run: |
-          set -euo pipefail
-          git=; for g in /usr/bin/git /mingw64/bin/git.exe /clangarm64/bin/git.exe /cmd/git.exe; do if [[ -x "$g" ]]; then git="$g"; break; fi; done; [[ -n "$git" ]] || { echo "::error::no git at a fixed path"; exit 1; }
-          genv=(/usr/bin/env -i PATH=/usr/bin:/bin); [[ ! -x /usr/bin/cygpath ]] || genv=(/usr/bin/env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_COMMON_DIR -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_EXEC_PATH)
-          [[ "$TRUSTED_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
-          [[ "$("${genv[@]}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$git" -c core.fsmonitor= -c core.hooksPath=/dev/null -C .ci-helpers-publication rev-parse HEAD)" == "$TRUSTED_SHA" ]] || exit 1
-          if [[ -L .git || ( -e .git && ! -d .git ) ]]; then
-            echo "::warning::.git is not a plain directory; not adding the publication checkout to its exclude file"
-          elif [[ -d .git ]]; then
-            gd="$(pwd -P)/.git"; exclude=$("${genv[@]}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$git" -c core.fsmonitor= -c core.hooksPath=/dev/null rev-parse --git-path info/exclude) || { echo "::error::git cannot read .git; refusing to edit its exclude file"; exit 1; }
-            [[ "$exclude" == ".git/info/exclude" && ! -L "$gd/info" && ! -L "$gd/info/exclude" ]] || { echo "::error::.git/info/exclude resolves outside .git or through a symlink; refusing to edit it"; exit 1; }
-            exclude="$gd/info/exclude"
-            [[ -d "$gd/info" ]] || /bin/mkdir "$gd/info" || { echo "::error::cannot create .git/info; refusing to edit its exclude file"; exit 1; }
-            [[ ! -e "$exclude" || ( -f "$exclude" && -z "$(/usr/bin/find "$exclude" -prune -links +1)" ) ]] || { echo "::error::.git/info/exclude is not a plain file with one link; refusing to edit it"; exit 1; }
-            printf '\n/.ci-helpers-publication/\n' >> "$exclude"
-          fi
-
-      - name: Check publication files
-        id: ci_publication_check_1
-        if: ${{ (!cancelled() && inputs.sarif_artifact && steps.audit.outputs.sarif_written == 'true') && steps.ci_publication_verify.outcome == 'success' }}
-        uses: ./.ci-helpers-publication/.github/actions/publication-check
-        env:
-          BASH_ENV: ""
-          ENV: ""
-          SHELLOPTS: ""
-          BASHOPTS: ""
-          PS4: ""
-          LD_PRELOAD: ""
-          LD_LIBRARY_PATH: ""
-          LD_AUDIT: ""
-          DYLD_INSERT_LIBRARIES: ""
-          DYLD_LIBRARY_PATH: ""
-          DYLD_FRAMEWORK_PATH: ""
-          PYTHONPATH: ""
-          PYTHONSTARTUP: ""
-          PERL5LIB: ""
-          PERL5OPT: ""
-          RUBYOPT: ""
-          NODE_OPTIONS: ""
-        with:
-          metadata: |
-            name: ${{ inputs.sarif_artifact_name }}
-          mode: artifact
-          paths: dependency-audit.sarif
-
-      - name: Upload artifact
-        if: ${{ (!cancelled() && inputs.sarif_artifact) && steps.ci_publication_check_1.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 @ 2026-10-07
-        with:
-          include-hidden-files: true
-          name: ${{ inputs.sarif_artifact_name }}
-          path: ${{ steps.ci_publication_check_1.outputs.paths }}
-          if-no-files-found: error
-
-      # The copies are read-only; a self-hosted runner clears its _temp
       # between jobs and needs them writable again.
       - name: Release ci-helpers library copy
         if: ${{ always() }}

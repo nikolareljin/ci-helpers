@@ -60,7 +60,7 @@ groups:
       - release-build.yml
       - release-upload.yml
       - rust-release.yml
-      - sarif-upload.yml
+      - dependency-audit-sarif.yml
       - update-production.yml
 
   not-yet:
@@ -126,11 +126,12 @@ notes:
     resolves a relative `uses:` against the caller's checkout. A change to the
     action is therefore exercised by `gitleaks-refuses-what-it-must` and not by
     the preset leg.
-  sarif-upload.yml: >-
-    Uploading would file code-scanning alerts against this repository, and a
-    fork's pull request does not get `security-events: write`. The artifact it
-    reads is driven: `dependency-audit-clean` uploads it and
-    `dependency-audit-refuses-what-it-must` checks the report's contents.
+  dependency-audit-sarif.yml: >-
+    The audit it runs is dependency-audit.yml's, driven by
+    `dependency-audit-clean`, and the report it uploads is checked by
+    `dependency-audit-refuses-what-it-must`. The upload itself is not driven: it
+    would file code-scanning alerts against this repository, and a fork's pull
+    request does not get `security-events: write`.
   trivy-scan.yml: >-
     Driven against the fixture pinned to a published advisory, and the failing
     direction is driven through the action with `exit-code: 1`. The SARIF

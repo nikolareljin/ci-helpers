@@ -66,7 +66,7 @@ except ImportError:  # pragma: no cover
 SCAN_WORKFLOWS = {
     "codeql-scan.yml", "gitleaks-check.yml", "security-weekly.yml",
     "gitleaks-new-findings.yml", "foxguard-new-findings.yml", "scan-new-findings.yml",
-    "dependency-audit.yml", "sarif-upload.yml",
+    "dependency-audit.yml", "dependency-audit-sarif.yml",
 }
 
 # A `uses:` must be in canonical form or it is refused, never normalised:
@@ -106,7 +106,7 @@ TRIVY_QUIET_FLAGS = ("--disable-telemetry", "--skip-version-check")
 # Empty: every toolchain the scans need is a first-party step now.
 TOOLCHAIN_EXCEPTIONS: set[str] = set()
 
-SARIF_UPLOADERS = re.compile(r"(github/codeql-action/|/actions/trivy-scan$|/codeql-scan\.yml$|/sarif-upload\.yml$)")
+SARIF_UPLOADERS = re.compile(r"(github/codeql-action/|/actions/trivy-scan$|/codeql-scan\.yml$|/dependency-audit-sarif\.yml$)")
 WRITE_OK = {"security-events", "issues"}
 
 

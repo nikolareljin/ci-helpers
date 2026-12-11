@@ -112,7 +112,7 @@ jobs:
 - `.github/workflows/docker-scan.yml`: reusable Docker scan workflow (Trivy; Snyk disabled)
 - `.github/workflows/trivy-scan.yml`: reusable Trivy scan workflow
 - `.github/workflows/dependency-audit.yml`: per-language dependency auditors picked by lockfile, one severity threshold, SARIF report
-- `.github/workflows/sarif-upload.yml`: sends a SARIF report from an earlier job to code scanning (the only job that needs `security-events: write`)
+- `.github/workflows/dependency-audit-sarif.yml`: the same audit with its SARIF report sent to code scanning (needs `security-events: write`)
 - `.github/workflows/gitleaks-scan.yml`: reusable Gitleaks scan workflow
 - `.github/workflows/foxguard-scan.yml`: reusable Foxguard static-analysis workflow
 - `.github/workflows/workflow-lint.yml`: actionlint plus duplicate-trigger and concurrency checks for the caller's own workflows

@@ -113,7 +113,8 @@ workflow directly and set its `audit_command`.
 For one severity threshold across every auditor, SARIF in the Security tab,
 or Bundler's `Gemfile.lock`, add
 [`dependency-audit.yml`](workflows.md#dependency-audityml) as a sibling job; it
-asks for `contents: read` only, and its SARIF upload is a second sibling job.
+asks for `contents: read` only. `dependency-audit-sarif.yml` is the same audit
+with the Security tab upload, and asks for `security-events: write`.
 Or add [`trivy-scan.yml`](workflows.md#trivy-scanyml) as a sibling job. Trivy finds
 every lockfile under `scan_path` itself; `severity` is the threshold and
 `fail_on_findings` makes it fail the run. It needs `security-events: write`,

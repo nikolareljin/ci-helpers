@@ -2377,7 +2377,7 @@ jobs:
 Workflow: `.github/workflows/dependency-audit.yml`
 
 Purpose: Run the per-language dependency auditors a project's lockfiles call
-for, with one severity threshold for all of them, and write one SARIF report.
+for, with one severity threshold for all of them.
 
 | Auditor | Selected by | Tool |
 |---|---|---|
@@ -2426,17 +2426,10 @@ Inputs:
 - `severity` (string, default `high`) -- `low`, `moderate`, `high` or
   `critical`; `medium` reads as `moderate`.
 - `fail_on_unknown` (boolean, default `true`)
-- `sarif_artifact` (boolean, default `false`) -- upload
-  `dependency-audit.sarif` as an artifact, also when findings fail the job.
-  It holds the findings that fail the job, located at the lockfile. The
-  artifact is uploaded only when the audit wrote the report in this run; a
-  file of that name in the repository is deleted first and never published.
-- `sarif_artifact_name` (string, default `dependency-audit-sarif`)
 
-To see the findings in the Security tab, add `sarif-upload.yml` as a sibling
-job. Only that job needs `security-events: write`; a permission declared in
-`dependency-audit.yml` itself would be checked against every caller when the
-call loads, upload or not.
+The report is never a workflow artifact: the library's publication check
+refuses scanner output. To see the findings in the Security tab, call
+`dependency-audit-sarif.yml` instead.
 
 ```yaml
 jobs:
@@ -2446,35 +2439,49 @@ jobs:
     uses: nikolareljin/ci-helpers/.github/workflows/dependency-audit.yml@production
     with:
       severity: high
-      sarif_artifact: true
-
-  audit-sarif:
-    needs: audit
-    if: ${{ !cancelled() }}
-    permissions:
-      actions: read
-      contents: read
-      security-events: write
-    uses: nikolareljin/ci-helpers/.github/workflows/sarif-upload.yml@production
 ```
 
-## sarif-upload.yml
+## dependency-audit-sarif.yml
 
-Workflow: `.github/workflows/sarif-upload.yml`
+Workflow: `.github/workflows/dependency-audit-sarif.yml`
 
-Purpose: Send a SARIF report that an earlier job of the same run uploaded as
-an artifact to code scanning. The caller grants `actions: read`,
-`contents: read` and `security-events: write` to this job only. The job fails
-when the artifact is missing, for example when the audit did not run.
+Purpose: `dependency-audit.yml` with its findings sent to code scanning from
+the same job. Same auditors and exit codes.
 
 Inputs:
 
 - `runner` (string, default `ubuntu-latest`)
-- `artifact_name` (string, default `dependency-audit-sarif`)
-- `sarif_file` (string, default `dependency-audit.sarif`) -- the file name
-  inside the artifact.
+- `working_directory` (string, default `"."`)
+- `auditors` (string, default `auto`) -- as in `dependency-audit.yml`.
+- `severity` (string, default `high`) -- as in `dependency-audit.yml`.
+- `fail_on_unknown` (boolean, default `true`) -- an `unknown` finding let
+  through is also left out of the report.
 - `category` (string, default `dependency-audit`) -- the code scanning
   category, so this report does not replace another tool's.
+
+The report holds the findings that fail the job, located at the lockfile. It
+is written under `RUNNER_TEMP`, outside the checkout, and uploaded with
+`github/codeql-action/upload-sarif` only when the audit step reports that it
+wrote it in this run (also when findings fail the job), so a
+`dependency-audit.sarif` in the repository is never sent.
+
+It is a separate workflow because it declares `security-events: write` (and
+`actions: read`, which a private repository needs for the upload). A called
+workflow's permissions are checked against the caller's when the call loads,
+so callers of `dependency-audit.yml` grant `contents: read` only. A caller of
+this one grants all three:
+
+```yaml
+jobs:
+  audit:
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    uses: nikolareljin/ci-helpers/.github/workflows/dependency-audit-sarif.yml@production
+    with:
+      severity: high
+```
 
 ## trivy-scan.yml
 
