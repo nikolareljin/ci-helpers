@@ -232,10 +232,22 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(doc["runs"][0]["results"], [])
 
+    def test_one_rule_per_advisory_with_a_result_per_package(self):
+        doubled = {"vulnerabilities": {name: {"severity": "high", "via": [
+            {"source": 1, "name": name, "title": "same", "url": "", "severity": "high"}]} for name in ("a", "b")}}
+        self.stub(json.dumps(doubled), 1)
+        rc, doc, _ = self.run_main()
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(doc["runs"][0]["tool"]["driver"]["rules"]), 1)
+        self.assertNotIn("helpUri", doc["runs"][0]["tool"]["driver"]["rules"][0])
+        self.assertEqual(len(doc["runs"][0]["results"]), 2)
+
     def test_unreadable_output_is_an_error_not_a_pass(self):
+        (self.tmp / "out.sarif").write_text("stale")
         self.stub("npm ERR! code ENOLOCK", 1)
-        rc, _, text = self.run_main()
+        rc, doc, text = self.run_main()
         self.assertEqual(rc, 2)
+        self.assertIsNone(doc, "a stale report survived a failed run")
         self.assertIn("::error::", text)
 
     def test_auditor_crash_is_an_error(self):

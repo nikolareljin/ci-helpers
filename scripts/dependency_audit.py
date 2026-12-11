@@ -302,14 +302,16 @@ def sarif(findings: list[Finding], locations: dict[str, str]) -> dict:
     rules, results = {}, []
     for f in findings:
         rule_id = f"{f.tool}/{f.advisory or f.package}"
-        rules.setdefault(rule_id, {
-            "id": rule_id,
-            "shortDescription": {"text": (f.title or f.advisory or f.package)[:200]},
-            "helpUri": f.url or None,
-            "properties": {"security-severity": SECURITY_SEVERITY[f.severity], "tags": ["security", "dependency", f.tool]},
-        })
-        if not rules[rule_id]["helpUri"]:
-            del rules[rule_id]["helpUri"]
+        if rule_id not in rules:
+            rule = {
+                "id": rule_id,
+                "shortDescription": {"text": (f.title or f.advisory or f.package)[:200]},
+                "properties": {"security-severity": SECURITY_SEVERITY[f.severity],
+                               "tags": ["security", "dependency", f.tool]},
+            }
+            if f.url:
+                rule["helpUri"] = f.url
+            rules[rule_id] = rule
         text = f"{f.package} {f.version}".strip() + f": {f.advisory} ({f.severity})"
         if f.title:
             text += f". {f.title}"
@@ -499,6 +501,10 @@ def main(argv: list[str] | None = None) -> int:
     work = Path(args.work)
     work.mkdir(parents=True, exist_ok=True)
     prefix = args.sarif_prefix if args.sarif_prefix is not None else args.dir
+
+    # A report left from an earlier step must not stand in for this run's.
+    if args.sarif:
+        Path(args.sarif).unlink(missing_ok=True)
 
     findings: list[Finding] = []
     locations: dict[str, str] = {}
