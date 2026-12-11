@@ -111,7 +111,7 @@ jobs:
 - `.github/workflows/vue-scan.yml`: reusable Vue scan workflow (lint/test/build/audit)
 - `.github/workflows/docker-scan.yml`: reusable Docker scan workflow (Trivy; Snyk disabled)
 - `.github/workflows/trivy-scan.yml`: reusable Trivy scan workflow
-- `.github/workflows/dependency-audit.yml`: per-language dependency auditors picked by lockfile, one severity threshold, SARIF report
+- `.github/workflows/dependency-audit.yml`: per-language dependency auditors picked by lockfile, one severity threshold
 - `.github/workflows/dependency-audit-sarif.yml`: the same audit with its SARIF report sent to code scanning (needs `security-events: write`)
 - `.github/workflows/gitleaks-scan.yml`: reusable Gitleaks scan workflow
 - `.github/workflows/foxguard-scan.yml`: reusable Foxguard static-analysis workflow

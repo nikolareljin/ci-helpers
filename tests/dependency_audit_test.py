@@ -440,6 +440,50 @@ class EndToEnd(unittest.TestCase):
         rc, _, _ = self.run_main("--severity", "severe")
         self.assertEqual(rc, 2)
 
+    def test_severity_none_or_info_is_refused_not_read_as_low(self):
+        # `severity: none` must not mean "fail on every finding".
+        self.stub(json.dumps(NPM), 1)
+        for word in ("none", "info", "informational"):
+            rc, _, text = self.run_main("--severity", word)
+            self.assertEqual(rc, 2, word)
+            self.assertIn("is not one of", text)
+
+    def test_pip_skipped_dependency_is_unknown_not_a_pass(self):
+        (self.project / "package-lock.json").unlink()
+        (self.project / "requirements.txt").write_text("-e .\nnotonpypi==1.0.0\n")
+        self.recorder("pipx", json.dumps({"dependencies": [
+            {"name": "-e -", "skip_reason": "could not deduce package version from URL requirement"},
+            {"name": "notonpypi", "skip_reason": "Dependency not found on PyPI and could not be audited"}]}), 0)
+        rc, doc, text = self.run_main()
+        self.assertEqual(rc, 1, text)
+        self.assertEqual(len(doc["runs"][0]["results"]), 2)
+        rc, _, text = self.run_main("--fail-on-unknown", "false")
+        self.assertEqual(rc, 0, text)
+
+    def test_pip_nested_requirements_file_is_refused(self):
+        # The copy holds requirements.txt only, so pip-audit would read the
+        # nested file as empty and pass.
+        (self.project / "package-lock.json").unlink()
+        (self.project / "other.txt").write_text("urllib3==1.26.0\n")
+        self.recorder("pipx", json.dumps({"dependencies": []}), 0)
+        for line in ("-r other.txt", "--requirement=other.txt", "  -c other.txt", "--constraint other.txt"):
+            (self.project / "requirements.txt").write_text(f"six==1.17.0\n{line}\n")
+            rc, _, text = self.run_main()
+            self.assertEqual(rc, 2, line)
+            self.assertIn("nested", text)
+
+    def test_bundler_stale_report_is_not_read(self):
+        (self.project / "package-lock.json").unlink()
+        (self.project / "Gemfile.lock").write_text("GEM\n")
+        work = self.tmp / "work"
+        (work / "gems" / "bin").mkdir(parents=True)
+        (work / "bundle-audit.json").write_text(json.dumps({"results": []}))
+        tool = work / "gems" / "bin" / "bundle-audit"
+        tool.write_text("#!/bin/sh\nexit 1\n")
+        tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
+        rc, _, text = self.run_main()
+        self.assertEqual(rc, 2, text)
+
 
 class Workflows(unittest.TestCase):
     def load(self, name):
@@ -504,6 +548,11 @@ class Workflows(unittest.TestCase):
         for heading in ("## dependency-audit.yml", "## dependency-audit-sarif.yml"):
             self.assertIn(heading, text)
         self.assertTrue(re.search(r"security-events: write", text))
+
+    def test_readme_gives_the_sarif_report_to_the_sarif_workflow_only(self):
+        lines = [l for l in (ROOT / "README.md").read_text().splitlines() if "workflows/dependency-audit.yml" in l]
+        self.assertEqual(len(lines), 1)
+        self.assertNotIn("SARIF", lines[0])
 
 
 if __name__ == "__main__":

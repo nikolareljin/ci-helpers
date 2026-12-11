@@ -2397,7 +2397,9 @@ No project code runs. Each auditor reads copies of the lockfiles in a
 directory under `RUNNER_TEMP`, so a `setup.py`, a Composer plugin or script, a
 `.cargo/config.toml`, an `.npmrc` or a `packageManager` field has nothing to
 act on. pip-audit reads `requirements.txt` with `--no-deps --disable-pip` and
-installs nothing, so every line must be pinned with `==`; a project with only
+installs nothing, so every line must be pinned with `==`; a `-r` or `-c` line
+fails the job, and a requirement pip-audit cannot audit (a URL or `-e` line, a
+package not on PyPI) is an `unknown` finding. A project with only
 `pyproject.toml` is not audited (`auto` skips it, `auditors: pip` fails).
 composer runs with `--no-plugins --no-scripts`, `cargo install` with its own
 `CARGO_HOME`, and pnpm is the pinned version, its download checked against
@@ -2424,7 +2426,7 @@ Inputs:
 - `auditors` (string, default `auto`) -- `auto`, or a comma-separated list
   of the names above. A named auditor without its lockfile fails the job.
 - `severity` (string, default `high`) -- `low`, `moderate`, `high` or
-  `critical`; `medium` reads as `moderate`.
+  `critical`; `medium` reads as `moderate`. Any other word fails the job.
 - `fail_on_unknown` (boolean, default `true`)
 
 The report is never a workflow artifact: the library's publication check

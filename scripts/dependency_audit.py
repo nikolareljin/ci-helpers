@@ -23,7 +23,8 @@ Auditors and the files that select them (`--auditors auto`):
 Each auditor's JSON is read for a severity: npm, pnpm and composer report
 one; bundle-audit reports a criticality or a CVSS score; cargo-audit reports
 a CVSS vector, scored here when it is v3. pip-audit reports none, and neither
-does an advisory without a score or with a v4 vector: those are `unknown`,
+does an advisory without a score or with a v4 vector, or a requirement
+pip-audit skips: those are `unknown`,
 which fails the run unless --fail-on-unknown false. A finding at or above
 --severity fails the run. The SARIF report holds the findings that fail the
 run, one result each, located at the lockfile.
@@ -199,6 +200,11 @@ def parse_pip(raw: str) -> list[Finding]:
         raise AuditError(f"pip: no audit report in the output: {raw[:300]!r}")
     out = []
     for dep in deps:
+        if dep.get("skip_reason"):
+            # Not audited (a URL or -e line, or not on PyPI): unknown, not clean.
+            out.append(Finding("pip", dep.get("name") or "", dep.get("version") or "", "not-audited",
+                               str(dep["skip_reason"])[:200], "", "unknown"))
+            continue
         for vuln in dep.get("vulns") or []:
             aliases = [a for a in vuln.get("aliases") or [] if a.startswith("GHSA-")]
             url = f"https://github.com/advisories/{aliases[0]}" if aliases else f"https://osv.dev/vulnerability/{vuln.get('id', '')}"
@@ -448,6 +454,12 @@ def stage(tool: str, directory: Path, work: Path) -> Path:
         src = directory / name
         if src.is_file() and not src.is_symlink():
             shutil.copyfile(src, dest / name)
+    if tool == "pip" and (dest / "requirements.txt").is_file():
+        # The copy holds requirements.txt alone, so pip-audit would read a
+        # nested file as empty and pass.
+        for line in (dest / "requirements.txt").read_text().splitlines():
+            if re.match(r"^\s*(-r|-c|--requirement|--constraint)(\s|=|$)", line):
+                raise AuditError(f"pip: requirements.txt names a nested file ({line.strip()}); list the pins in requirements.txt itself")
     if tool in ("npm", "pnpm") and (dest / "package.json").is_file():
         # Only what an audit needs: no packageManager, scripts or config.
         try:
@@ -536,6 +548,7 @@ def run_auditor(tool: str, directory: Path, pins: dict[str, str], work: Path) ->
         # --update clones the advisory database into --database when it is
         # missing; its progress goes to stdout, so the report goes to a file.
         report = work / "bundle-audit.json"
+        report.unlink(missing_ok=True)
         _exec(["bundle-audit", "check", "--update", "--database", str(work / "ruby-advisory-db"),
                "--format", "json", "--output", str(report), "."], cwd, env=env, ok=(0, 1))
         return report.read_text()
@@ -566,7 +579,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="path of --dir relative to the repository root, for SARIF locations (default: --dir)")
     args = ap.parse_args(argv)
 
-    threshold = ALIASES.get(args.severity.strip().lower(), args.severity.strip().lower())
+    threshold = args.severity.strip().lower()
+    # `medium` only: `none` or `info` as a threshold must not read as `low`.
+    threshold = "moderate" if threshold == "medium" else threshold
     if threshold not in RANKS:
         print(f"::error::severity '{args.severity}' is not one of {', '.join(RANKS)}", file=sys.stderr)
         return 2
