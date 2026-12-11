@@ -457,6 +457,15 @@ def stage(tool: str, directory: Path, work: Path) -> Path:
         keep = {k: pkg[k] for k in ("name", "version", "private", "dependencies", "devDependencies",
                                      "optionalDependencies", "peerDependencies", "workspaces") if k in pkg}
         (dest / "package.json").write_text(json.dumps(keep, indent=2) + "\n")
+    if tool == "composer" and (dest / "composer.json").is_file():
+        # No repositories, config, scripts or plugins: advisories come from
+        # packagist.org, and nothing in the file reaches the tool.
+        try:
+            spec = json.loads((dest / "composer.json").read_text())
+        except ValueError as exc:
+            raise AuditError(f"composer: composer.json is not JSON ({exc})") from None
+        keep = {k: spec[k] for k in ("name", "require", "require-dev") if k in spec}
+        (dest / "composer.json").write_text(json.dumps(keep, indent=2) + "\n")
     return dest
 
 

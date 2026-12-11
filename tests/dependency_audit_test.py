@@ -347,6 +347,7 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(rc, 0, text)
         lines = rec.read_text().splitlines()
         self.assertEqual(pathlib.Path(lines[0]), (self.tmp / "work" / "stage-composer").resolve())
+        self.assertEqual(json.loads((pathlib.Path(lines[0]) / "composer.json").read_text()), {})
         self.assertIn("--no-plugins", lines)
         self.assertIn("--no-scripts", lines)
 
