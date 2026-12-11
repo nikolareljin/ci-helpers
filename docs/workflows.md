@@ -2397,8 +2397,9 @@ No project code runs. Each auditor reads copies of the lockfiles in a
 directory under `RUNNER_TEMP`, so a `setup.py`, a Composer plugin or script, a
 `.cargo/config.toml`, an `.npmrc` or a `packageManager` field has nothing to
 act on. pip-audit reads `requirements.txt` with `--no-deps --disable-pip` and
-installs nothing, so every line must be pinned with `==`. Any option but
-`--hash` (`-r`, `-c`, `-e`, `--index-url` and the rest) fails the job, and a
+installs nothing, so every line must be a requirement with a version
+specifier, optional `; markers` and `--hash=algo:hex`. Any other line (an
+option such as `-r` or `--index-url`, a URL, a path) fails the job, and a
 requirement pip-audit cannot audit (a URL, a package not on PyPI) is an
 `unknown` finding. A project with only
 `pyproject.toml` is not audited (`auto` skips it, `auditors: pip` fails).

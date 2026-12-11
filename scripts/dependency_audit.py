@@ -434,24 +434,55 @@ def _fetch_gem(name: str, version: str, sha256: str, dest: Path) -> Path:
     return path
 
 
-# Options a requirements line may carry. Per-requirement options only:
-# a global option (-r, -c, -e, --index-url and every abbreviation pip
-# accepts) would make pip-audit read something other than these pins.
-REQ_LINE_OPTIONS = ("--hash",)
+# A requirements line this accepts, after pip's line joining and comment
+# stripping: a name, extras, one or more version specifiers, environment
+# markers, and `--hash=algo:hex` tokens. Anything else (an option, a URL, a
+# path, a quote outside a marker value, a backslash) fails the run: pip
+# splits a line shell-style, so a quoted "-r" is an option to pip.
+_REQ_SPEC = r"(===|==|~=|!=|<=|>=|<|>)\s*[A-Za-z0-9.*+!_]+"
+_REQ_MARKER_ATOM = (r"\(*\s*[a-z_.]+\s*(===|==|!=|<=|>=|~=|<|>|not\s+in|in)\s*"
+                    r"(\"[A-Za-z0-9._+*]*\"|'[A-Za-z0-9._+*]*')\s*\)*")
+REQUIREMENT_LINE = re.compile(
+    r"^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?"
+    r"(\s*\[\s*[A-Za-z0-9._-]+(\s*,\s*[A-Za-z0-9._-]+)*\s*\])?"
+    rf"\s*{_REQ_SPEC}(\s*,\s*{_REQ_SPEC})*"
+    rf"(\s*;\s*{_REQ_MARKER_ATOM}(\s+(and|or)\s+{_REQ_MARKER_ATOM})*)?"
+    r"(\s+--hash=[a-z0-9]+:[0-9a-f]+)*$")
+_PIP_COMMENT = re.compile(r"(^|\s+)#.*$")
+
+
+def requirement_lines(text: str) -> list[str]:
+    """requirements.txt as pip reads it: a line ending in a backslash joins
+    the next, unless it is a comment line, and comments are then stripped
+    (pip's req_file.join_lines and ignore_comments)."""
+    out, pending = [], []
+    for line in text.splitlines():
+        comment = _PIP_COMMENT.match(line) is not None
+        if not line.endswith("\\") or comment:
+            if comment:
+                line = " " + line
+            if pending:
+                pending.append(line)
+                out.append("".join(pending))
+                pending = []
+            else:
+                out.append(line)
+        else:
+            pending.append(line.strip("\\"))
+    if pending:
+        out.append("".join(pending))
+    return [_PIP_COMMENT.sub("", line).strip() for line in out]
 
 
 def check_requirements(text: str) -> None:
-    """Refuse a requirements.txt with any option but --hash, read the way pip reads
-    it: continuation lines joined, comments stripped. The copy holds this file
-    alone, so a nested `-r` would read as empty and pass."""
-    joined = re.sub(r"\\\r?\n", "", text)
-    for raw in joined.splitlines():
-        line = re.sub(r"(^|\s+)#.*$", "", raw).strip()
-        # pip parses options anywhere on a line, so check every token.
-        options = [t.split("=", 1)[0] for t in line.split() if t.startswith("-")]
-        if any(o not in REQ_LINE_OPTIONS for o in options):
-            raise AuditError(f"pip: requirements.txt has an option line ({line[:80]}); only pinned "
-                             "requirements are read, so list the pins in requirements.txt itself")
+    """Refuse a requirements.txt with any line but a pinned requirement.
+    The copy holds this file alone, so a nested `-r` would read as empty and
+    pass, and an option could point pip-audit elsewhere."""
+    for line in requirement_lines(text):
+        if line and not REQUIREMENT_LINE.match(line):
+            raise AuditError(f"pip: requirements.txt has a line that is not a pinned requirement ({line[:80]}); "
+                             "only a versioned requirement, markers and --hash are read, so list the pins in "
+                             "requirements.txt itself")
 
 
 def stage(tool: str, directory: Path, work: Path) -> Path:
