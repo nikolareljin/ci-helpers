@@ -2401,7 +2401,10 @@ installs nothing, so every line must be pinned with `==`; a project with only
 `pyproject.toml` is not audited (`auto` skips it, `auditors: pip` fails).
 composer runs with `--no-plugins --no-scripts`, `cargo install` with its own
 `CARGO_HOME`, and pnpm is the pinned version, its download checked against
-`PNPM_SHA512`.
+`PNPM_SHA512`, with the pnpmfile ignored, the registry set to
+registry.npmjs.org and no `pnpm-workspace.yaml`. An auditor's environment is
+an allowlist (`PATH`, `HOME`, locale, temp and proxy settings): no `GITHUB_*`
+variable and no token reaches it.
 
 Severity comes from each auditor's report: npm, pnpm and composer give one,
 bundle-audit gives a criticality or a CVSS score, cargo-audit gives a CVSS

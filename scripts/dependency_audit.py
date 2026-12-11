@@ -371,6 +371,21 @@ _SPAWN = {
 }
 
 
+# What an auditor may see of this step's environment. Nothing named GITHUB_*,
+# ACTIONS_* or RUNNER_*, and no token: an auditor gets no way to write the
+# step's outputs, environment or summary, and no credential.
+ENV_ALLOW = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TMP", "TEMP", "USER",
+             "RUSTUP_HOME", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",
+             "SSL_CERT_FILE", "SSL_CERT_DIR")
+
+
+def tool_env(**extra: str) -> dict[str, str]:
+    env = {k: os.environ[k] for k in ENV_ALLOW if k in os.environ}
+    env.setdefault("PATH", os.defpath)
+    env.update(extra)
+    return env
+
+
 def _exec(cmd: list[str], cwd: Path, env: dict | None = None, ok=(0,)) -> str:
     """Run a command; return stdout. A program outside _SPAWN, a missing
     one, or an exit code outside `ok` is an AuditError, with the tail of
@@ -378,7 +393,9 @@ def _exec(cmd: list[str], cwd: Path, env: dict | None = None, ok=(0,)) -> str:
     program, args = cmd[0], [str(a) for a in cmd[1:]]
     if program not in _SPAWN:
         raise AuditError(f"{program} is not a program this script runs")
-    if shutil.which(program, path=(env or os.environ).get("PATH")) is None:
+    if env is None:
+        env = tool_env()
+    if shutil.which(program, path=env.get("PATH")) is None:
         raise AuditError(f"{program} is not on PATH")
     proc = _SPAWN[program](args, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                            text=True, shell=False, check=False)
@@ -421,7 +438,8 @@ def stage(tool: str, directory: Path, work: Path) -> Path:
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
     names = {"npm": ("package.json", "package-lock.json", "npm-shrinkwrap.json"),
-             "pnpm": ("package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"),
+             # Not pnpm-workspace.yaml: it can carry settings (hooks, registry).
+             "pnpm": ("package.json", "pnpm-lock.yaml"),
              "pip": ("requirements.txt",),
              "cargo": ("Cargo.lock",),
              "composer": ("composer.json", "composer.lock"),
@@ -450,32 +468,37 @@ def run_auditor(tool: str, directory: Path, pins: dict[str, str], work: Path) ->
     lock = lockfile(tool, directory)
     cwd = stage(tool, directory, work)
     if tool == "npm":
-        env = dict(os.environ, NPM_CONFIG_USERCONFIG=str(work / "npmrc"), NPM_CONFIG_IGNORE_SCRIPTS="true")
+        env = tool_env(NPM_CONFIG_USERCONFIG=str(work / "npmrc"), NPM_CONFIG_IGNORE_SCRIPTS="true")
         return _exec(["npm", "audit", "--json", "--package-lock-only"], cwd, env=env, ok=(0, 1))
     if tool == "pnpm":
         version = pin(pins, "PNPM_VERSION")
         sha512 = pin(pins, "PNPM_SHA512", r"^[0-9a-f]{128}$")
         # A fresh COREPACK_HOME, so the download is checked against the
         # pinned sha512 rather than taken from a cache.
-        env = dict(os.environ, COREPACK_HOME=str(work / "corepack"), COREPACK_ENABLE_DOWNLOAD_PROMPT="0",
+        env = tool_env(COREPACK_HOME=str(work / "corepack"), COREPACK_ENABLE_DOWNLOAD_PROMPT="0",
                    COREPACK_ENABLE_AUTO_PIN="0", COREPACK_ENABLE_STRICT="0",
-                   NPM_CONFIG_USERCONFIG=str(work / "npmrc"))
-        return _exec(["corepack", f"pnpm@{version}+sha512.{sha512}", "audit", "--json"], cwd, env=env, ok=(0, 1))
+                   NPM_CONFIG_USERCONFIG=str(work / "npmrc"), NPM_CONFIG_IGNORE_PNPMFILE="true",
+                   NPM_CONFIG_REGISTRY="https://registry.npmjs.org/")
+        return _exec(["corepack", f"pnpm@{version}+sha512.{sha512}", "audit", "--json",
+                      # `pnpm audit` refuses --ignore-pnpmfile; this is the same setting.
+                      "--config.ignore-pnpmfile=true"],
+                     cwd, env=env, ok=(0, 1))
     if tool == "pip":
         version = pin(pins, "PIP_AUDIT_VERSION")
         # The requirements file only, every line pinned, nothing installed or
         # built: --no-deps with --disable-pip reads the pins as written.
         return _exec(["pipx", "run", "--spec", f"pip-audit=={version}", "pip-audit", "--progress-spinner", "off",
-                      "--no-deps", "--disable-pip", "-f", "json", "-r", "requirements.txt"], cwd, ok=(0, 1))
+                      "--no-deps", "--disable-pip", "-f", "json", "-r", "requirements.txt"], cwd, env=tool_env(),
+                     ok=(0, 1))
     if tool == "cargo":
         version = pin(pins, "CARGO_AUDIT_VERSION")
         root = work / "cargo-audit"
         binary = root / "bin" / "cargo-audit"
-        env = dict(os.environ, CARGO_HOME=str(work / "cargo-home"), CARGO_TARGET_DIR=str(work / "cargo-target"))
+        env = tool_env(CARGO_HOME=str(work / "cargo-home"), CARGO_TARGET_DIR=str(work / "cargo-target"))
         if not binary.exists():
             _exec(["cargo", "install", "cargo-audit", "--version", f"={version}", "--locked", "--root", str(root)],
                   cwd, env=env)
-        env["PATH"] = f"{binary.parent}{os.pathsep}{os.environ.get('PATH', '')}"
+        env["PATH"] = f"{binary.parent}{os.pathsep}{os.environ.get('PATH', os.defpath)}"
         return _exec(["cargo-audit", "audit", "--json", "--file", "Cargo.lock"], cwd, env=env, ok=(0, 1))
     if tool == "composer":
         # With no locked package composer prints a sentence, not JSON.
@@ -485,17 +508,15 @@ def run_auditor(tool: str, directory: Path, pins: dict[str, str], work: Path) ->
             raise AuditError(f"composer: composer.lock is not JSON ({exc})") from None
         if not (locked.get("packages") or locked.get("packages-dev")):
             return '{"advisories": []}'
-        env = dict(os.environ, COMPOSER_HOME=str(work / "composer-home"), COMPOSER_ALLOW_SUPERUSER="0")
+        env = tool_env(COMPOSER_HOME=str(work / "composer-home"), COMPOSER_ALLOW_SUPERUSER="0")
         # Exit 1: advisories; 2: abandoned packages; 3: both.
         return _exec(["composer", "audit", "--locked", "--no-plugins", "--no-scripts", "--format=json",
                       "--no-interaction"], cwd, env=env, ok=(0, 1, 2, 3))
     if tool == "bundler":
         version = pin(pins, "BUNDLER_AUDIT_VERSION")
         gems = work / "gems"
-        env = dict(os.environ, GEM_HOME=str(gems), GEM_PATH=str(gems),
-                   PATH=f"{gems / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}")
-        env.pop("RUBYOPT", None)
-        env.pop("RUBYLIB", None)
+        env = tool_env(GEM_HOME=str(gems), GEM_PATH=str(gems),
+                   PATH=f"{gems / 'bin'}{os.pathsep}{os.environ.get('PATH', os.defpath)}")
         if not (gems / "bin" / "bundle-audit").exists():
             dl = work / "gem-downloads"
             dl.mkdir(parents=True, exist_ok=True)

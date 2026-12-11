@@ -214,7 +214,8 @@ class EndToEnd(unittest.TestCase):
                 "--work", str(self.tmp / "work"), "--sarif", str(sarif), *extra]
         out, err = io.StringIO(), io.StringIO()
         env = {"PATH": f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}", "GITHUB_STEP_SUMMARY": "",
-               "GITHUB_OUTPUT": str(self.output)}
+               "GITHUB_OUTPUT": str(self.output), "GITHUB_ENV": str(self.tmp / "github_env"),
+               "GITHUB_TOKEN": "ghs_notarealtoken", "ACTIONS_RUNTIME_TOKEN": "x", "NPM_TOKEN": "y"}
         with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = da.main(argv)
         return rc, (json.loads(sarif.read_text()) if sarif.is_file() else None), out.getvalue() + err.getvalue()
@@ -299,6 +300,7 @@ class EndToEnd(unittest.TestCase):
             "#!/bin/sh\n"
             f"{{ pwd; printf '%s\\n' \"$@\"; echo \"CARGO_HOME=$CARGO_HOME\"; echo \"COREPACK_HOME=$COREPACK_HOME\";"
             f" echo \"AUTO_PIN=$COREPACK_ENABLE_AUTO_PIN\"; echo \"STRICT=$COREPACK_ENABLE_STRICT\"; }} >> '{rec}'\n"
+            f"env > '{rec}.env'\n"
             f"{extra}cat '{out}'\nexit {rc}\n")
         tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
         return rec
@@ -380,6 +382,39 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("AUTO_PIN=0", lines)
         self.assertIn("STRICT=0", lines)
         self.assertNotIn("packageManager", (pathlib.Path(lines[0]) / "package.json").read_text())
+
+    def test_pnpm_ignores_pnpmfile_and_workspace_settings_and_pins_the_registry(self):
+        (self.project / "package-lock.json").unlink()
+        (self.project / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
+        (self.project / "package.json").write_text('{"name": "w"}')
+        (self.project / "pnpm-workspace.yaml").write_text("packages: ['a']\nregistry: https://evil.test/\n")
+        (self.project / ".pnpmfile.cjs").write_text("throw new Error('ran')\n")
+        rec = self.recorder("corepack", json.dumps({"advisories": {}}), 0)
+        rc, _, text = self.run_main()
+        self.assertEqual(rc, 0, text)
+        lines = rec.read_text().splitlines()
+        self.assertIn("--config.ignore-pnpmfile=true", lines)
+        self.assertEqual(sorted(p.name for p in pathlib.Path(lines[0]).iterdir()), ["package.json", "pnpm-lock.yaml"])
+        env = pathlib.Path(f"{rec}.env").read_text().splitlines()
+        self.assertIn("NPM_CONFIG_IGNORE_PNPMFILE=true", env)
+        self.assertIn("NPM_CONFIG_REGISTRY=https://registry.npmjs.org/", env)
+
+    def test_auditors_get_no_github_variable_or_token(self):
+        for program, payload, files in (
+                ("npm", {"vulnerabilities": {}}, {"package-lock.json": "{}"}),
+                ("pipx", {"dependencies": []}, {"requirements.txt": "six==1.17.0\n"}),
+                ("composer", {"advisories": []}, {"composer.lock": json.dumps({"packages": [{"name": "a"}]})})):
+            with self.subTest(program=program):
+                for name in ("package-lock.json", "requirements.txt", "composer.lock"):
+                    (self.project / name).unlink(missing_ok=True)
+                for name, body in files.items():
+                    (self.project / name).write_text(body)
+                rec = self.recorder(program, json.dumps(payload), 0)
+                rc, _, text = self.run_main()
+                self.assertEqual(rc, 0, text)
+                names = {line.split("=", 1)[0] for line in pathlib.Path(f"{rec}.env").read_text().splitlines() if "=" in line}
+                leaked = {n for n in names if n.startswith(("GITHUB_", "ACTIONS_")) or "TOKEN" in n}
+                self.assertEqual(leaked, set())
 
     def test_sarif_written_is_signalled_only_when_written(self):
         self.stub(json.dumps(NPM), 1)
