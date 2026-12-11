@@ -434,6 +434,26 @@ def _fetch_gem(name: str, version: str, sha256: str, dest: Path) -> Path:
     return path
 
 
+# Options a requirements line may carry. Per-requirement options only:
+# a global option (-r, -c, -e, --index-url and every abbreviation pip
+# accepts) would make pip-audit read something other than these pins.
+REQ_LINE_OPTIONS = ("--hash",)
+
+
+def check_requirements(text: str) -> None:
+    """Refuse a requirements.txt with any option but --hash, read the way pip reads
+    it: continuation lines joined, comments stripped. The copy holds this file
+    alone, so a nested `-r` would read as empty and pass."""
+    joined = re.sub(r"\\\r?\n", "", text)
+    for raw in joined.splitlines():
+        line = re.sub(r"(^|\s+)#.*$", "", raw).strip()
+        # pip parses options anywhere on a line, so check every token.
+        options = [t.split("=", 1)[0] for t in line.split() if t.startswith("-")]
+        if any(o not in REQ_LINE_OPTIONS for o in options):
+            raise AuditError(f"pip: requirements.txt has an option line ({line[:80]}); only pinned "
+                             "requirements are read, so list the pins in requirements.txt itself")
+
+
 def stage(tool: str, directory: Path, work: Path) -> Path:
     """Copy the files `tool` reads into a fresh directory under `work` and
     return it. Every auditor runs there, never in the project: a setup.py,
@@ -455,11 +475,7 @@ def stage(tool: str, directory: Path, work: Path) -> Path:
         if src.is_file() and not src.is_symlink():
             shutil.copyfile(src, dest / name)
     if tool == "pip" and (dest / "requirements.txt").is_file():
-        # The copy holds requirements.txt alone, so pip-audit would read a
-        # nested file as empty and pass.
-        for line in (dest / "requirements.txt").read_text().splitlines():
-            if re.match(r"^\s*(-r|-c|--requirement|--constraint)(\s|=|$)", line):
-                raise AuditError(f"pip: requirements.txt names a nested file ({line.strip()}); list the pins in requirements.txt itself")
+        check_requirements((dest / "requirements.txt").read_text())
     if tool in ("npm", "pnpm") and (dest / "package.json").is_file():
         # Only what an audit needs: no packageManager, scripts or config.
         try:

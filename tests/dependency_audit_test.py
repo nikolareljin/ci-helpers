@@ -450,7 +450,7 @@ class EndToEnd(unittest.TestCase):
 
     def test_pip_skipped_dependency_is_unknown_not_a_pass(self):
         (self.project / "package-lock.json").unlink()
-        (self.project / "requirements.txt").write_text("-e .\nnotonpypi==1.0.0\n")
+        (self.project / "requirements.txt").write_text("evil @ file:///etc\nnotonpypi==1.0.0\n")
         self.recorder("pipx", json.dumps({"dependencies": [
             {"name": "-e -", "skip_reason": "could not deduce package version from URL requirement"},
             {"name": "notonpypi", "skip_reason": "Dependency not found on PyPI and could not be audited"}]}), 0)
@@ -466,11 +466,22 @@ class EndToEnd(unittest.TestCase):
         (self.project / "package-lock.json").unlink()
         (self.project / "other.txt").write_text("urllib3==1.26.0\n")
         self.recorder("pipx", json.dumps({"dependencies": []}), 0)
-        for line in ("-r other.txt", "--requirement=other.txt", "  -c other.txt", "--constraint other.txt"):
+        for line in ("-r other.txt", "--requirement=other.txt", "  -c other.txt", "--constraint other.txt",
+                     # pip joins continuations, takes -rFILE and abbreviated long options.
+                     "-\\\nr other.txt", "six==1.17.0 \\\n-r other.txt", "-rother.txt", "--req other.txt",
+                     "--requir=other.txt", "-e .", "--index-url http://127.0.0.1:9/", "-i http://127.0.0.1:9/"):
             (self.project / "requirements.txt").write_text(f"six==1.17.0\n{line}\n")
             rc, _, text = self.run_main()
             self.assertEqual(rc, 2, line)
-            self.assertIn("nested", text)
+            self.assertIn("option line", text)
+
+    def test_pip_allows_comments_and_hash_continuations(self):
+        (self.project / "package-lock.json").unlink()
+        self.recorder("pipx", json.dumps({"dependencies": []}), 0)
+        (self.project / "requirements.txt").write_text(
+            "# -r other.txt\nsix==1.17.0 \\\n    --hash=sha256:" + "a" * 64 + "  # -r x\n")
+        rc, _, text = self.run_main()
+        self.assertEqual(rc, 0, text)
 
     def test_bundler_stale_report_is_not_read(self):
         (self.project / "package-lock.json").unlink()
