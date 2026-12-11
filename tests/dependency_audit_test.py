@@ -1,0 +1,318 @@
+"""scripts/dependency_audit.py and dependency-audit.yml / sarif-upload.yml.
+
+The parsers read each auditor's JSON as the auditor writes it, one threshold
+applies to all of them, a finding with no severity fails unless told
+otherwise, nothing audited is an error, and the SARIF report holds what
+failed, located at the lockfile. The audit workflow asks for `contents: read`
+only; `security-events: write` lives in sarif-upload.yml alone. The new pins
+are well formed.
+
+    python3 tests/dependency_audit_test.py
+"""
+
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import pathlib
+import re
+import stat
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+import yaml
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts/dependency_audit.py"
+spec = importlib.util.spec_from_file_location("dependency_audit", SCRIPT)
+da = importlib.util.module_from_spec(spec)
+sys.modules["dependency_audit"] = da  # dataclasses looks the module up
+spec.loader.exec_module(da)
+
+NPM = {
+    "auditReportVersion": 2,
+    "vulnerabilities": {
+        "minimist": {"name": "minimist", "severity": "critical", "range": "<=0.2.3", "via": [
+            {"source": 1096466, "name": "minimist", "title": "Prototype Pollution in minimist",
+             "url": "https://github.com/advisories/GHSA-vh95-rmgr-6w4m", "severity": "moderate", "range": "<0.2.1"},
+            {"source": 1097677, "name": "minimist", "title": "Prototype Pollution in minimist",
+             "url": "https://github.com/advisories/GHSA-xvch-5gv4-984h", "severity": "critical", "range": "<0.2.4"},
+        ]},
+        # Listed only because it depends on minimist: no advisory of its own.
+        "mkdirp": {"name": "mkdirp", "severity": "critical", "range": "0.4.1 - 0.5.1", "via": ["minimist"]},
+    },
+    "metadata": {},
+}
+PNPM = {"advisories": {"1096466": {
+    "id": 1096466, "module_name": "minimist", "severity": "moderate", "title": "Prototype Pollution",
+    "github_advisory_id": "GHSA-vh95-rmgr-6w4m", "url": "https://github.com/advisories/GHSA-vh95-rmgr-6w4m",
+    "findings": [{"version": "0.0.8", "paths": ["."]}]}}, "metadata": {}}
+PIP = {"dependencies": [
+    {"name": "jinja2", "version": "2.11.3", "vulns": [
+        {"id": "PYSEC-2021-66", "fix_versions": ["2.11.3"], "aliases": ["CVE-2020-28493", "GHSA-g3rq-g295-4j3m"],
+         "description": "ReDoS in urlize."}]},
+    {"name": "six", "version": "1.17.0", "vulns": []},
+]}
+CARGO = {"vulnerabilities": {"found": True, "count": 3, "list": [
+    {"advisory": {"id": "RUSTSEC-2020-0001", "package": "a", "title": "critical one",
+                  "cvss": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", "url": ""},
+     "package": {"name": "a", "version": "1.0.0"}},
+    {"advisory": {"id": "RUSTSEC-2020-0002", "package": "b", "title": "moderate one",
+                  "cvss": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:L/A:L"},
+     "package": {"name": "b", "version": "2.0.0"}},
+    {"advisory": {"id": "RUSTSEC-2020-0003", "package": "c", "title": "no score", "cvss": None},
+     "package": {"name": "c", "version": "3.0.0"}},
+]}, "warnings": {"unmaintained": [{"advisory": {"id": "RUSTSEC-2020-0099"}}]}}
+COMPOSER = {"advisories": {"guzzlehttp/guzzle": [
+    {"advisoryId": "PKSA-1", "packageName": "guzzlehttp/guzzle", "title": "Header leak", "cve": "CVE-2022-31042",
+     "link": "https://example.test/a", "severity": "high"}]}, "abandoned": []}
+BUNDLER = {"version": "0.9.3", "results": [
+    {"type": "unpatched_gem", "gem": {"name": "rack", "version": "2.0.1"},
+     "advisory": {"id": "CVE-2018-16471", "cve": "2018-16471", "ghsa": "x7f2-cq9r-4x7v", "title": "XSS",
+                  "url": "https://example.test/r", "criticality": "medium", "cvss_v3": None, "cvss_v2": None}},
+    {"type": "unpatched_gem", "gem": {"name": "rack", "version": "2.0.1"},
+     "advisory": {"id": "OSVDB-1", "cve": None, "ghsa": None, "title": "old",
+                  "url": "", "criticality": None, "cvss_v3": None, "cvss_v2": 9.3}},
+    {"type": "insecure_source", "source": "http://rubygems.org/"},
+]}
+
+
+def severities(findings):
+    return sorted((f.advisory, f.severity) for f in findings)
+
+
+class Parsers(unittest.TestCase):
+    def test_npm_reports_each_advisory_once_with_its_own_severity(self):
+        got = da.parse_npm(json.dumps(NPM))
+        self.assertEqual(severities(got), [("GHSA-vh95-rmgr-6w4m", "moderate"), ("GHSA-xvch-5gv4-984h", "critical")])
+        self.assertEqual({f.package for f in got}, {"minimist"})
+
+    def test_npm_error_output_is_refused(self):
+        with self.assertRaises(da.AuditError):
+            da.parse_npm(json.dumps({"error": {"code": "ENOLOCK"}}))
+        with self.assertRaises(da.AuditError):
+            da.parse_npm("npm ERR! something")
+
+    def test_pnpm(self):
+        got = da.parse_pnpm(json.dumps(PNPM))
+        self.assertEqual(severities(got), [("GHSA-vh95-rmgr-6w4m", "moderate")])
+        self.assertEqual(got[0].version, "0.0.8")
+
+    def test_pip_has_no_severity(self):
+        got = da.parse_pip(json.dumps(PIP))
+        self.assertEqual(severities(got), [("PYSEC-2021-66", "unknown")])
+        self.assertEqual(got[0].url, "https://github.com/advisories/GHSA-g3rq-g295-4j3m")
+
+    def test_cargo_scores_the_cvss_vector_and_ignores_warnings(self):
+        got = da.parse_cargo(json.dumps(CARGO))
+        self.assertEqual(severities(got), [("RUSTSEC-2020-0001", "critical"), ("RUSTSEC-2020-0002", "moderate"),
+                                           ("RUSTSEC-2020-0003", "unknown")])
+
+    def test_composer_map_and_php_empty_list(self):
+        self.assertEqual(severities(da.parse_composer(json.dumps(COMPOSER))), [("PKSA-1", "high")])
+        self.assertEqual(da.parse_composer('{"advisories": [], "abandoned": []}'), [])
+        with self.assertRaises(da.AuditError):
+            da.parse_composer("No packages - skipping audit.")
+
+    def test_bundler_criticality_then_cvss_and_insecure_source(self):
+        got = da.parse_bundler(json.dumps(BUNDLER))
+        self.assertEqual(severities(got), [("GHSA-x7f2-cq9r-4x7v", "moderate"), ("OSVDB-1", "critical"),
+                                           ("insecure-source", "high")])
+
+
+class Scoring(unittest.TestCase):
+    def test_cvss3_reference_scores(self):
+        cases = {
+            "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H": 9.8,
+            "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:L/A:L": 5.6,
+            "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H": 10.0,
+            "CVSS:3.0/AV:N/AC:L/PR:L/UI:R/S:C/C:L/I:L/A:N": 5.4,
+            "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:N/I:N/A:N": 0.0,
+        }
+        for vector, score in cases.items():
+            self.assertEqual(da.cvss3_score(vector), score, vector)
+
+    def test_unscored_vectors(self):
+        for vector in (None, "", "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N",
+                       "CVSS:3.1/AV:X/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", "CVSS:3.1/AV:N"):
+            self.assertIsNone(da.cvss3_score(vector), vector)
+
+    def test_bands(self):
+        self.assertEqual([da.from_score(s) for s in (9.0, 8.9, 7.0, 6.9, 4.0, 3.9, 0.1, 0, None, True)],
+                         ["critical", "high", "high", "moderate", "moderate", "low", "low", "unknown", "unknown", "unknown"])
+
+    def test_one_threshold_for_every_auditor(self):
+        f = lambda s: da.Finding("x", "p", "1", "id", "", "", s)  # noqa: E731
+        self.assertTrue(da.counts(f("high"), "high", True))
+        self.assertFalse(da.counts(f("moderate"), "high", True))
+        self.assertTrue(da.counts(f("critical"), "high", True))
+        self.assertTrue(da.counts(f("low"), "low", True))
+        self.assertFalse(da.counts(f("high"), "critical", True))
+        self.assertTrue(da.counts(f("unknown"), "critical", True))
+        self.assertFalse(da.counts(f("unknown"), "low", False))
+
+
+class Selection(unittest.TestCase):
+    def setUp(self):
+        self.dir = pathlib.Path(tempfile.mkdtemp())
+
+    def test_auto_picks_every_lockfile(self):
+        for name in ("package-lock.json", "Cargo.lock", "Gemfile.lock", "pyproject.toml"):
+            (self.dir / name).write_text("{}")
+        self.assertEqual(da.select("auto", self.dir), ["npm", "pip", "cargo", "bundler"])
+
+    def test_auto_with_nothing_is_an_error(self):
+        with self.assertRaisesRegex(da.AuditError, "nothing was audited"):
+            da.select("auto", self.dir)
+
+    def test_named_auditor_needs_its_lockfile(self):
+        (self.dir / "package-lock.json").write_text("{}")
+        self.assertEqual(da.select("npm, npm", self.dir), ["npm"])
+        with self.assertRaisesRegex(da.AuditError, "composer.lock"):
+            da.select("npm,composer", self.dir)
+        with self.assertRaisesRegex(da.AuditError, "unknown auditor"):
+            da.select("yarn", self.dir)
+
+
+class EndToEnd(unittest.TestCase):
+    """main() against a stand-in npm on PATH that prints NPM and exits 1, as
+    npm audit does when it finds something."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        self.report = self.tmp / "npm.json"
+        self.project = self.tmp / "web"
+        self.project.mkdir()
+        (self.project / "package-lock.json").write_text("{}")
+        self.pins = ROOT / "toolchain-pins.env"
+
+    def stub(self, payload: str, rc: int):
+        self.report.write_text(payload)
+        npm = self.bin / "npm"
+        npm.write_text(f"#!/bin/sh\ncat '{self.report}'\nexit {rc}\n")
+        npm.chmod(npm.stat().st_mode | stat.S_IXUSR)
+
+    def run_main(self, *extra):
+        sarif = self.tmp / "out.sarif"
+        argv = ["--dir", str(self.project), "--sarif-prefix", "apps/web", "--pins", str(self.pins),
+                "--work", str(self.tmp / "work"), "--sarif", str(sarif), *extra]
+        out, err = io.StringIO(), io.StringIO()
+        env = {"PATH": f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}", "GITHUB_STEP_SUMMARY": ""}
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = da.main(argv)
+        return rc, (json.loads(sarif.read_text()) if sarif.exists() else None), out.getvalue() + err.getvalue()
+
+    def test_finding_at_threshold_fails_and_lands_in_sarif(self):
+        self.stub(json.dumps(NPM), 1)
+        rc, doc, _ = self.run_main("--severity", "high")
+        self.assertEqual(rc, 1)
+        results = doc["runs"][0]["results"]
+        self.assertEqual([r["ruleId"] for r in results], ["npm/GHSA-xvch-5gv4-984h"])
+        self.assertEqual(results[0]["level"], "error")
+        self.assertEqual(results[0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+                         "apps/web/package-lock.json")
+        rule = doc["runs"][0]["tool"]["driver"]["rules"][0]
+        self.assertEqual(rule["properties"]["security-severity"], "9.5")
+
+    def test_lower_threshold_takes_more(self):
+        self.stub(json.dumps(NPM), 1)
+        rc, doc, _ = self.run_main("--severity", "medium")
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(doc["runs"][0]["results"]), 2)
+
+    def test_below_threshold_passes_with_an_empty_report(self):
+        self.stub(json.dumps({"vulnerabilities": {"minimist": NPM["vulnerabilities"]["minimist"] | {"via": [
+            NPM["vulnerabilities"]["minimist"]["via"][0]]}}}), 1)
+        rc, doc, _ = self.run_main("--severity", "high")
+        self.assertEqual(rc, 0)
+        self.assertEqual(doc["runs"][0]["results"], [])
+
+    def test_unreadable_output_is_an_error_not_a_pass(self):
+        self.stub("npm ERR! code ENOLOCK", 1)
+        rc, _, text = self.run_main()
+        self.assertEqual(rc, 2)
+        self.assertIn("::error::", text)
+
+    def test_auditor_crash_is_an_error(self):
+        self.stub("{}", 7)
+        rc, _, text = self.run_main()
+        self.assertEqual(rc, 2)
+        self.assertIn("exited 7", text)
+
+    def test_installed_cargo_audit_runs_from_work(self):
+        # An installed cargo-audit under --work is used, not installed again,
+        # and is found through the PATH the script gives it.
+        (self.project / "package-lock.json").unlink()
+        (self.project / "Cargo.lock").write_text("version = 4\n")
+        tool = self.tmp / "work" / "cargo-audit" / "bin" / "cargo-audit"
+        tool.parent.mkdir(parents=True)
+        self.report.write_text(json.dumps(CARGO))
+        tool.write_text(f"#!/bin/sh\n[ \"$1\" = audit ] || exit 9\ncat '{self.report}'\nexit 1\n")
+        tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
+        rc, doc, _ = self.run_main("--severity", "critical", "--fail-on-unknown", "false")
+        self.assertEqual(rc, 1)
+        self.assertEqual([r["ruleId"] for r in doc["runs"][0]["results"]], ["cargo/RUSTSEC-2020-0001"])
+        self.assertEqual(doc["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+                         "apps/web/Cargo.lock")
+
+    def test_unlisted_program_is_refused(self):
+        with self.assertRaisesRegex(da.AuditError, "not a program this script runs"):
+            da._exec(["sh", "-c", "true"], self.tmp)
+
+    def test_bad_severity(self):
+        self.stub(json.dumps(NPM), 1)
+        rc, _, _ = self.run_main("--severity", "severe")
+        self.assertEqual(rc, 2)
+
+
+class Workflows(unittest.TestCase):
+    def load(self, name):
+        doc = yaml.safe_load((ROOT / ".github/workflows" / name).read_text())
+        return doc, doc.get("on", doc.get(True))["workflow_call"]["inputs"]
+
+    def test_audit_asks_for_contents_read_only(self):
+        doc, inputs = self.load("dependency-audit.yml")
+        self.assertEqual(doc["permissions"], {"contents": "read"})
+        for name, job in doc["jobs"].items():
+            self.assertNotIn("security-events", json.dumps(job.get("permissions") or {}), name)
+            for step in job.get("steps", []):
+                self.assertNotIn("upload-sarif", step.get("uses", ""), f"{name}: uploads SARIF itself")
+        self.assertEqual(inputs["severity"]["default"], "high")
+        self.assertEqual(inputs["auditors"]["default"], "auto")
+        self.assertEqual(inputs["fail_on_unknown"], {**inputs["fail_on_unknown"], "type": "boolean", "default": True})
+        self.assertEqual(inputs["sarif_artifact"], {**inputs["sarif_artifact"], "type": "boolean", "default": False})
+        run = "\n".join(s.get("run", "") for s in doc["jobs"]["audit"]["steps"])
+        self.assertIn('scripts/dependency_audit.py"', run)
+        for flag in ("--severity", "--auditors", "--fail-on-unknown", "--sarif"):
+            self.assertIn(flag, run)
+
+    def test_the_upload_is_its_own_workflow(self):
+        doc, _ = self.load("sarif-upload.yml")
+        job = doc["jobs"]["upload"]
+        self.assertEqual(job["permissions"]["security-events"], "write")
+        self.assertTrue(any("github/codeql-action/upload-sarif@" in s.get("uses", "") for s in job["steps"]))
+        _, audit_inputs = self.load("dependency-audit.yml")
+        _, upload_inputs = self.load("sarif-upload.yml")
+        self.assertEqual(upload_inputs["artifact_name"]["default"], audit_inputs["sarif_artifact_name"]["default"])
+
+    def test_pins(self):
+        pins = da.read_pins(ROOT / "toolchain-pins.env")
+        for key in ("BUNDLER_AUDIT_VERSION", "THOR_VERSION", "CARGO_AUDIT_VERSION", "PIP_AUDIT_VERSION"):
+            self.assertRegex(pins.get(key, ""), r"^[0-9]+\.[0-9]+\.[0-9]+$", key)
+        for key in ("BUNDLER_AUDIT_GEM_SHA256", "THOR_GEM_SHA256"):
+            self.assertRegex(pins.get(key, ""), r"^[0-9a-f]{64}$", key)
+
+    def test_docs_name_both_workflows(self):
+        text = (ROOT / "docs/workflows.md").read_text()
+        for heading in ("## dependency-audit.yml", "## sarif-upload.yml"):
+            self.assertIn(heading, text)
+        self.assertTrue(re.search(r"security-events: write", text))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

@@ -1,0 +1,9 @@
+{
+  "name": "ci-helpers/dependency-audit-clean",
+  "description": "One dependency with no published advisories, so a green audit means the audit ran.",
+  "type": "project",
+  "license": "MIT",
+  "require": {
+    "psr/log": "^3.0"
+  }
+}

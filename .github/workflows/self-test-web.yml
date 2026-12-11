@@ -1579,6 +1579,78 @@ jobs:
       fail_on_findings: true
       upload_sarif: false
 
+  # dependency-audit.yml on a fixture with one lockfile per auditor and no
+  # advisory, under `contents: read`, with the SARIF artifact on. The upload
+  # to code scanning (sarif-upload.yml) is not driven: it would file alerts
+  # against this repository. The report it would send is checked below.
+  dependency-audit-clean:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/dependency-audit.yml
+    with:
+      working_directory: tests/fixtures/dependency-audit-clean
+      pnpm_version: "9.15.0"
+      sarif_artifact: true
+      sarif_artifact_name: dependency-audit-clean-sarif
+
+  # The failing direction, which a `uses:` job cannot carry: the script on
+  # the pinned-advisory fixture fails, writes the findings to SARIF at the
+  # lockfile, and passes with fail_on_unknown false; nothing to audit is an
+  # error. Then the clean leg's artifact is a SARIF report with no result.
+  dependency-audit-refuses-what-it-must:
+    needs: dependency-audit-clean
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: Parsers, threshold and workflow shape
+        shell: bash
+        run: python3 tests/dependency_audit_test.py
+      - name: A pinned advisory fails and lands in the report
+        shell: bash
+        run: |
+          set -uo pipefail
+          work="$(mktemp -d)"
+          rc=0
+          python3 scripts/dependency_audit.py --dir tests/fixtures/python-vuln --sarif-prefix tests/fixtures/python-vuln \
+            --pins toolchain-pins.env --work "$work/a" --sarif "$work/a.sarif" > "$work/a.log" 2>&1 || rc=$?
+          [[ "$rc" -eq 1 ]] || { echo "::error::expected exit 1 on python-vuln, got $rc"; tail -20 "$work/a.log"; exit 1; }
+          python3 - "$work/a.sarif" <<'PY'
+          import json, sys
+          results = json.load(open(sys.argv[1]))["runs"][0]["results"]
+          uris = {r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] for r in results}
+          assert results and uris == {"tests/fixtures/python-vuln/requirements.txt"}, (len(results), uris)
+          print(f"{len(results)} findings at {uris}")
+          PY
+          rc=0
+          python3 scripts/dependency_audit.py --dir tests/fixtures/python-vuln --fail-on-unknown false \
+            --pins toolchain-pins.env --work "$work/b" > "$work/b.log" 2>&1 || rc=$?
+          [[ "$rc" -eq 0 ]] || { echo "::error::fail_on_unknown false still failed ($rc)"; tail -20 "$work/b.log"; exit 1; }
+          mkdir "$work/empty"
+          rc=0
+          python3 scripts/dependency_audit.py --dir "$work/empty" --pins toolchain-pins.env --work "$work/c" > "$work/c.log" 2>&1 || rc=$?
+          [[ "$rc" -eq 2 ]] || { echo "::error::a directory with no lockfile gave $rc, not 2"; cat "$work/c.log"; exit 1; }
+          echo "fails on findings, passes them as told, refuses an empty directory"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2 @ 2026-10-16
+        with:
+          name: dependency-audit-clean-sarif
+          path: ${{ runner.temp }}/clean-sarif
+      - name: The clean leg's report is SARIF with no result
+        shell: bash
+        env:
+          REPORT: ${{ runner.temp }}/clean-sarif/dependency-audit.sarif
+        run: |
+          python3 - "$REPORT" <<'PY'
+          import json, sys
+          doc = json.load(open(sys.argv[1]))
+          assert doc["version"] == "2.1.0" and doc["runs"][0]["results"] == [], doc
+          print("clean report: SARIF 2.1.0, no result")
+          PY
+
   # The refusals, and the two properties the defaults rest on. A `uses:` job
   # cannot carry continue-on-error, so a case that must fail is driven here.
   node-refuses-what-it-must:

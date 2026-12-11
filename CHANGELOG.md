@@ -1,3 +1,10 @@
+## Unreleased
+
+### Added
+
+- **`dependency-audit.yml`**: runs the auditors a project's lockfiles call for (npm, pnpm, pip-audit, cargo-audit, `composer audit`, bundle-audit) with one `severity` threshold for all of them (default `high`), and writes one SARIF report of the findings that fail the job (https://github.com/nikolareljin/ci-helpers/issues/478). Severity is read from each auditor's JSON; cargo-audit's CVSS v3 vector is scored; pip-audit reports none, so its findings are `unknown` and fail unless `fail_on_unknown: false`. `auto` with no lockfile, a named auditor without its lockfile, and an auditor that does not run fail the job. The job asks for `contents: read` only. bundle-audit and thor are pinned in `toolchain-pins.env` by version and gem sha256 (`BUNDLER_AUDIT_VERSION`, `THOR_VERSION`). `scripts/dependency_audit.py`; `tests/dependency_audit_test.py`; self-test legs on a clean fixture with every lockfile and on the pinned-advisory fixtures.
+- **`sarif-upload.yml`**: sends a SARIF artifact from an earlier job of the run to code scanning. It is the only job that needs `security-events: write`, so a caller adds it as a sibling of `dependency-audit.yml` (`sarif_artifact: true`) when it wants the Security tab, and other callers grant nothing new.
+
 ## 2026-12-10 — v1.3.0
 
 ### Added

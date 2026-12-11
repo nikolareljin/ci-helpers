@@ -2372,6 +2372,97 @@ jobs:
       match_git_basic_authorization: ${{ secrets.MATCH_GIT_BASIC_AUTHORIZATION }}
 ```
 
+## dependency-audit.yml
+
+Workflow: `.github/workflows/dependency-audit.yml`
+
+Purpose: Run the per-language dependency auditors a project's lockfiles call
+for, with one severity threshold for all of them, and write one SARIF report.
+
+| Auditor | Selected by | Tool |
+|---|---|---|
+| `npm` | `package-lock.json`, `npm-shrinkwrap.json` | `npm audit --package-lock-only` |
+| `pnpm` | `pnpm-lock.yaml` | `pnpm audit` through corepack |
+| `pip` | `requirements.txt`, else `pyproject.toml` | pip-audit, `PIP_AUDIT_VERSION` |
+| `cargo` | `Cargo.lock` | cargo-audit, `CARGO_AUDIT_VERSION` |
+| `composer` | `composer.lock` | `composer audit --locked` |
+| `bundler` | `Gemfile.lock` | bundle-audit, `BUNDLER_AUDIT_VERSION` |
+
+The auditors are pinned in the library's `toolchain-pins.env`. bundle-audit
+and the one gem it needs (thor) are downloaded from rubygems.org and checked
+against `BUNDLER_AUDIT_GEM_SHA256` and `THOR_GEM_SHA256` before they are
+installed. npm, corepack, pipx, cargo, composer and gem are the runner's.
+
+Severity comes from each auditor's report: npm, pnpm and composer give one,
+bundle-audit gives a criticality or a CVSS score, cargo-audit gives a CVSS
+vector, which is scored when it is v3 (a v4 vector is not). pip-audit gives
+none, and some advisories have no score: those findings are `unknown` and fail
+the job unless `fail_on_unknown: false`.
+
+The job asks for `contents: read` only, so a caller grants nothing new. It
+exits non-zero on a finding at or above `severity`, and also when an auditor
+does not run or `auto` finds no lockfile, so a green job always audited
+something.
+
+Inputs:
+
+- `runner` (string, default `ubuntu-latest`)
+- `working_directory` (string, default `"."`)
+- `auditors` (string, default `auto`) -- `auto`, or a comma-separated list
+  of the names above. A named auditor without its lockfile fails the job.
+- `severity` (string, default `high`) -- `low`, `moderate`, `high` or
+  `critical`; `medium` reads as `moderate`.
+- `fail_on_unknown` (boolean, default `true`)
+- `pnpm_version` (string, default `""`) -- the pnpm version corepack runs.
+  Empty: the root `package.json` `packageManager`, else corepack's default.
+- `sarif_artifact` (boolean, default `false`) -- upload
+  `dependency-audit.sarif` as an artifact, also when findings fail the job.
+  It holds the findings that fail the job, located at the lockfile.
+- `sarif_artifact_name` (string, default `dependency-audit-sarif`)
+
+To see the findings in the Security tab, add `sarif-upload.yml` as a sibling
+job. Only that job needs `security-events: write`; a permission declared in
+`dependency-audit.yml` itself would be checked against every caller when the
+call loads, upload or not.
+
+```yaml
+jobs:
+  audit:
+    permissions:
+      contents: read
+    uses: nikolareljin/ci-helpers/.github/workflows/dependency-audit.yml@production
+    with:
+      severity: high
+      sarif_artifact: true
+
+  audit-sarif:
+    needs: audit
+    if: ${{ !cancelled() }}
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    uses: nikolareljin/ci-helpers/.github/workflows/sarif-upload.yml@production
+```
+
+## sarif-upload.yml
+
+Workflow: `.github/workflows/sarif-upload.yml`
+
+Purpose: Send a SARIF report that an earlier job of the same run uploaded as
+an artifact to code scanning. The caller grants `actions: read`,
+`contents: read` and `security-events: write` to this job only. The job fails
+when the artifact is missing, for example when the audit did not run.
+
+Inputs:
+
+- `runner` (string, default `ubuntu-latest`)
+- `artifact_name` (string, default `dependency-audit-sarif`)
+- `sarif_file` (string, default `dependency-audit.sarif`) -- the file name
+  inside the artifact.
+- `category` (string, default `dependency-audit`) -- the code scanning
+  category, so this report does not replace another tool's.
+
 ## trivy-scan.yml
 
 Workflow: `.github/workflows/trivy-scan.yml`

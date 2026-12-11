@@ -1,0 +1,531 @@
+#!/usr/bin/env python3
+"""Run the dependency auditors a project's lockfiles call for, apply one
+severity threshold to all of them, and write one SARIF report.
+
+    python3 scripts/dependency_audit.py --dir . --severity high \\
+        --auditors auto --pins toolchain-pins.env --work "$RUNNER_TEMP/x" \\
+        --sarif dependency-audit.sarif
+
+Auditors and the files that select them (`--auditors auto`):
+
+  npm       package-lock.json or npm-shrinkwrap.json  npm audit --package-lock-only
+  pnpm      pnpm-lock.yaml                            pnpm audit (through corepack)
+  pip       requirements.txt, else pyproject.toml     pip-audit (PIP_AUDIT_VERSION)
+  cargo     Cargo.lock                                cargo-audit (CARGO_AUDIT_VERSION)
+  composer  composer.lock                             composer audit --locked
+  bundler   Gemfile.lock                              bundle-audit (BUNDLER_AUDIT_VERSION)
+
+Each auditor's JSON is read for a severity: npm, pnpm and composer report
+one; bundle-audit reports a criticality or a CVSS score; cargo-audit reports
+a CVSS vector, scored here when it is v3. pip-audit reports none, and neither
+does an advisory without a score or with a v4 vector: those are `unknown`,
+which fails the run unless --fail-on-unknown false. A finding at or above
+--severity fails the run. The SARIF report holds the findings that fail the
+run, one result each, located at the lockfile.
+
+EXIT_CODES:
+  0  no finding at or above the threshold
+  1  at least one finding at or above the threshold
+  2  bad arguments, no lockfile, or an auditor that did not run or whose
+     output could not be read
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import http.client
+import json
+import math
+import os
+import re
+import shutil
+import ssl
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+RANKS = {"low": 1, "moderate": 2, "high": 3, "critical": 4}
+ALIASES = {"medium": "moderate", "info": "low", "informational": "low", "none": "low"}
+# SARIF `security-severity`, which code scanning maps back to its own
+# low/medium/high/critical bands.
+SECURITY_SEVERITY = {"low": "2.0", "moderate": "5.5", "high": "8.0", "critical": "9.5", "unknown": "8.0"}
+LEVEL = {"low": "note", "moderate": "warning", "high": "error", "critical": "error", "unknown": "error"}
+
+AUDITORS = ("npm", "pnpm", "pip", "cargo", "composer", "bundler")
+LOCKFILES = {
+    "npm": ("package-lock.json", "npm-shrinkwrap.json"),
+    "pnpm": ("pnpm-lock.yaml",),
+    "pip": ("requirements.txt", "pyproject.toml"),
+    "cargo": ("Cargo.lock",),
+    "composer": ("composer.lock",),
+    "bundler": ("Gemfile.lock",),
+}
+
+
+class AuditError(Exception):
+    """An auditor did not run, or said something this cannot read."""
+
+
+@dataclass(frozen=True)
+class Finding:
+    tool: str
+    package: str
+    version: str
+    advisory: str
+    title: str
+    url: str
+    severity: str  # a key of RANKS, or "unknown"
+
+
+def normalise(value) -> str:
+    """An auditor's severity word as one of RANKS, or "unknown"."""
+    if not isinstance(value, str):
+        return "unknown"
+    word = value.strip().lower()
+    word = ALIASES.get(word, word)
+    return word if word in RANKS else "unknown"
+
+
+def from_score(score) -> str:
+    """A CVSS base score as a severity band."""
+    if isinstance(score, bool) or not isinstance(score, (int, float)):
+        return "unknown"
+    if score >= 9.0:
+        return "critical"
+    if score >= 7.0:
+        return "high"
+    if score >= 4.0:
+        return "moderate"
+    if score > 0:
+        return "low"
+    return "unknown"
+
+
+def _roundup(value: float) -> float:
+    """CVSS v3.1 Roundup: the smallest one-decimal number >= value."""
+    i = round(value * 100000)
+    if i % 10000 == 0:
+        return i / 100000.0
+    return (math.floor(i / 10000) + 1) / 10.0
+
+
+_V3 = {
+    "AV": {"N": 0.85, "A": 0.62, "L": 0.55, "P": 0.2},
+    "AC": {"L": 0.77, "H": 0.44},
+    "UI": {"N": 0.85, "R": 0.62},
+    "C": {"H": 0.56, "L": 0.22, "N": 0.0},
+    "I": {"H": 0.56, "L": 0.22, "N": 0.0},
+    "A": {"H": 0.56, "L": 0.22, "N": 0.0},
+}
+
+
+def cvss3_score(vector) -> float | None:
+    """The base score of a CVSS:3.0 or CVSS:3.1 vector, else None."""
+    if not isinstance(vector, str) or not re.match(r"^CVSS:3\.[01]/", vector):
+        return None
+    try:
+        m = dict(part.split(":", 1) for part in vector.split("/")[1:])
+        scope = m["S"]
+        if scope not in ("U", "C"):
+            return None
+        pr = {"N": 0.85, "L": 0.68 if scope == "C" else 0.62, "H": 0.5 if scope == "C" else 0.27}[m["PR"]]
+        av, ac, ui = _V3["AV"][m["AV"]], _V3["AC"][m["AC"]], _V3["UI"][m["UI"]]
+        c, i, a = _V3["C"][m["C"]], _V3["I"][m["I"]], _V3["A"][m["A"]]
+    except (KeyError, ValueError):
+        return None
+    iss = 1 - (1 - c) * (1 - i) * (1 - a)
+    if scope == "U":
+        impact = 6.42 * iss
+    else:
+        impact = 7.52 * (iss - 0.029) - 3.25 * (iss - 0.02) ** 15
+    exploit = 8.22 * av * ac * pr * ui
+    if impact <= 0:
+        return 0.0
+    if scope == "U":
+        return _roundup(min(impact + exploit, 10))
+    return _roundup(min(1.08 * (impact + exploit), 10))
+
+
+def _load(raw: str, tool: str):
+    try:
+        return json.loads(raw)
+    except (TypeError, ValueError) as exc:
+        raise AuditError(f"{tool}: the output is not JSON ({exc})") from None
+
+
+def parse_npm(raw: str) -> list[Finding]:
+    data = _load(raw, "npm")
+    if not isinstance(data, dict) or "error" in data or not isinstance(data.get("vulnerabilities"), dict):
+        raise AuditError(f"npm: no audit report in the output: {raw[:300]!r}")
+    out = []
+    for name, vuln in data["vulnerabilities"].items():
+        # A package listed only because it depends on a vulnerable one names
+        # that package in `via`; the advisory is reported under that package.
+        for via in vuln.get("via") or []:
+            if isinstance(via, dict):
+                url = via.get("url") or ""
+                ident = url.rsplit("/", 1)[-1] if "/advisories/GHSA-" in url else str(via.get("source") or name)
+                out.append(Finding("npm", via.get("name") or name, str(via.get("range") or vuln.get("range") or ""),
+                                   ident, via.get("title") or "",
+                                   via.get("url") or "", normalise(via.get("severity"))))
+    return out
+
+
+def parse_pnpm(raw: str) -> list[Finding]:
+    data = _load(raw, "pnpm")
+    if not isinstance(data, dict) or "error" in data or "advisories" not in data:
+        raise AuditError(f"pnpm: no audit report in the output: {raw[:300]!r}")
+    out = []
+    for adv in (data["advisories"] or {}).values():
+        versions = sorted({f.get("version", "") for f in adv.get("findings") or [] if isinstance(f, dict)})
+        out.append(Finding("pnpm", adv.get("module_name") or "", ", ".join(versions),
+                           adv.get("github_advisory_id") or str(adv.get("id") or ""), adv.get("title") or "",
+                           adv.get("url") or "", normalise(adv.get("severity"))))
+    return out
+
+
+def parse_pip(raw: str) -> list[Finding]:
+    data = _load(raw, "pip")
+    deps = data.get("dependencies") if isinstance(data, dict) else data
+    if not isinstance(deps, list):
+        raise AuditError(f"pip: no audit report in the output: {raw[:300]!r}")
+    out = []
+    for dep in deps:
+        for vuln in dep.get("vulns") or []:
+            aliases = [a for a in vuln.get("aliases") or [] if a.startswith("GHSA-")]
+            url = f"https://github.com/advisories/{aliases[0]}" if aliases else f"https://osv.dev/vulnerability/{vuln.get('id', '')}"
+            # pip-audit reports no severity.
+            out.append(Finding("pip", dep.get("name") or "", dep.get("version") or "", vuln.get("id") or "",
+                               (vuln.get("description") or "").split("\n", 1)[0][:200], url, "unknown"))
+    return out
+
+
+def parse_cargo(raw: str) -> list[Finding]:
+    data = _load(raw, "cargo")
+    vulns = data.get("vulnerabilities") if isinstance(data, dict) else None
+    if not isinstance(vulns, dict) or not isinstance(vulns.get("list"), list):
+        raise AuditError(f"cargo: no audit report in the output: {raw[:300]!r}")
+    out = []
+    for item in vulns["list"]:
+        adv = item.get("advisory") or {}
+        pkg = item.get("package") or {}
+        severity = from_score(cvss3_score(adv.get("cvss")))
+        out.append(Finding("cargo", pkg.get("name") or adv.get("package") or "", pkg.get("version") or "",
+                           adv.get("id") or "", adv.get("title") or "",
+                           adv.get("url") or f"https://rustsec.org/advisories/{adv.get('id', '')}", severity))
+    return out
+
+
+def parse_composer(raw: str) -> list[Finding]:
+    data = _load(raw, "composer")
+    if not isinstance(data, dict) or "advisories" not in data:
+        raise AuditError(f"composer: no audit report in the output: {raw[:300]!r}")
+    advisories = data["advisories"]
+    # PHP encodes an empty map as [].
+    if isinstance(advisories, list):
+        if advisories:
+            raise AuditError("composer: advisories is a non-empty list, not a map of packages")
+        advisories = {}
+    out = []
+    for name, items in advisories.items():
+        # A package with one advisory can arrive as a map keyed by index.
+        for adv in items.values() if isinstance(items, dict) else items:
+            out.append(Finding("composer", adv.get("packageName") or name, "", adv.get("advisoryId") or adv.get("cve") or "",
+                               adv.get("title") or "", adv.get("link") or "", normalise(adv.get("severity"))))
+    return out
+
+
+def parse_bundler(raw: str) -> list[Finding]:
+    data = _load(raw, "bundler")
+    if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+        raise AuditError(f"bundler: no audit report in the output: {raw[:300]!r}")
+    out = []
+    for res in data["results"]:
+        gem = res.get("gem") or {}
+        if res.get("type") == "insecure_source":
+            src = res.get("source") or ""
+            out.append(Finding("bundler", src, "", "insecure-source", f"Gem source over plain HTTP or git: {src}", "", "high"))
+            continue
+        adv = res.get("advisory") or {}
+        severity = normalise(adv.get("criticality"))
+        if severity == "unknown":
+            severity = from_score(adv.get("cvss_v3"))
+        if severity == "unknown":
+            severity = from_score(adv.get("cvss_v2"))
+        ident = adv.get("ghsa") and f"GHSA-{adv['ghsa']}" or adv.get("cve") and f"CVE-{adv['cve']}" or adv.get("id") or ""
+        out.append(Finding("bundler", gem.get("name") or "", gem.get("version") or "", ident,
+                           adv.get("title") or "", adv.get("url") or "", severity))
+    return out
+
+
+PARSERS = {
+    "npm": parse_npm, "pnpm": parse_pnpm, "pip": parse_pip,
+    "cargo": parse_cargo, "composer": parse_composer, "bundler": parse_bundler,
+}
+
+
+def lockfile(tool: str, directory: Path) -> str | None:
+    for name in LOCKFILES[tool]:
+        if (directory / name).is_file():
+            return name
+    return None
+
+
+def select(auditors: str, directory: Path) -> list[str]:
+    """The auditors to run. `auto` is every one with a lockfile; a named one
+    without its lockfile is an error, not a skip."""
+    spec = auditors.strip().lower()
+    if spec in ("", "auto"):
+        chosen = [t for t in AUDITORS if lockfile(t, directory)]
+        if not chosen:
+            raise AuditError(f"auditors is auto and {directory} has none of the lockfiles the auditors read, so nothing was audited")
+        return chosen
+    chosen = []
+    for name in (n.strip() for n in spec.split(",")):
+        if name not in AUDITORS:
+            raise AuditError(f"unknown auditor '{name}'; one of {', '.join(AUDITORS)} or auto")
+        if not lockfile(name, directory):
+            raise AuditError(f"auditor {name} needs one of {', '.join(LOCKFILES[name])} in {directory}")
+        if name not in chosen:
+            chosen.append(name)
+    return chosen
+
+
+def counts(finding: Finding, threshold: str, fail_on_unknown: bool) -> bool:
+    if finding.severity == "unknown":
+        return fail_on_unknown
+    return RANKS[finding.severity] >= RANKS[threshold]
+
+
+def sarif(findings: list[Finding], locations: dict[str, str]) -> dict:
+    rules, results = {}, []
+    for f in findings:
+        rule_id = f"{f.tool}/{f.advisory or f.package}"
+        rules.setdefault(rule_id, {
+            "id": rule_id,
+            "shortDescription": {"text": (f.title or f.advisory or f.package)[:200]},
+            "helpUri": f.url or None,
+            "properties": {"security-severity": SECURITY_SEVERITY[f.severity], "tags": ["security", "dependency", f.tool]},
+        })
+        if not rules[rule_id]["helpUri"]:
+            del rules[rule_id]["helpUri"]
+        text = f"{f.package} {f.version}".strip() + f": {f.advisory} ({f.severity})"
+        if f.title:
+            text += f". {f.title}"
+        results.append({
+            "ruleId": rule_id,
+            "level": LEVEL[f.severity],
+            "message": {"text": text},
+            "locations": [{"physicalLocation": {"artifactLocation": {"uri": locations[f.tool]}}}],
+        })
+    return {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {"driver": {"name": "ci-helpers dependency-audit",
+                                "informationUri": "https://github.com/nikolareljin/ci-helpers",
+                                "rules": list(rules.values())}},
+            "results": results,
+        }],
+    }
+
+
+def read_pins(path: Path) -> dict[str, str]:
+    pins = {}
+    for line in path.read_text().splitlines():
+        m = re.match(r"^([A-Z0-9_]+)=(.*)$", line)
+        if m:
+            pins[m.group(1)] = m.group(2).strip()
+    return pins
+
+
+def pin(pins: dict[str, str], key: str, pattern: str = r"^[0-9]+\.[0-9]+\.[0-9]+$") -> str:
+    value = pins.get(key, "")
+    if not re.match(pattern, value):
+        raise AuditError(f"{key} in toolchain-pins.env is '{value}', not the expected form")
+    return value
+
+
+# The programs this script starts, each a fixed argv[0] and never a shell:
+# the runner's package managers, and the two auditors installed under --work
+# (found through the PATH of the env they are given).
+_SPAWN = {
+    "npm": lambda args, **kw: subprocess.run(["npm", *args], **kw),
+    "corepack": lambda args, **kw: subprocess.run(["corepack", *args], **kw),
+    "pipx": lambda args, **kw: subprocess.run(["pipx", *args], **kw),
+    "cargo": lambda args, **kw: subprocess.run(["cargo", *args], **kw),
+    "cargo-audit": lambda args, **kw: subprocess.run(["cargo-audit", *args], **kw),
+    "composer": lambda args, **kw: subprocess.run(["composer", *args], **kw),
+    "gem": lambda args, **kw: subprocess.run(["gem", *args], **kw),
+    "bundle-audit": lambda args, **kw: subprocess.run(["bundle-audit", *args], **kw),
+}
+
+
+def _exec(cmd: list[str], cwd: Path, env: dict | None = None, ok=(0,)) -> str:
+    """Run a command; return stdout. A program outside _SPAWN, a missing
+    one, or an exit code outside `ok` is an AuditError, with the tail of
+    stderr."""
+    program, args = cmd[0], [str(a) for a in cmd[1:]]
+    if program not in _SPAWN:
+        raise AuditError(f"{program} is not a program this script runs")
+    if shutil.which(program, path=(env or os.environ).get("PATH")) is None:
+        raise AuditError(f"{program} is not on PATH")
+    proc = _SPAWN[program](args, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           text=True, shell=False, check=False)
+    if proc.returncode not in ok:
+        raise AuditError(f"{' '.join(cmd[:3])} exited {proc.returncode}: {proc.stderr.strip()[-600:]}")
+    return proc.stdout
+
+
+def _fetch_gem(name: str, version: str, sha256: str, dest: Path) -> Path:
+    """One .gem from rubygems.org, checked against its pinned sha256. The
+    host is fixed and a redirect is refused."""
+    if not re.match(r"^[a-z][a-z0-9_-]*$", name) or not re.match(r"^[0-9]+\.[0-9]+\.[0-9]+$", version):
+        raise AuditError(f"refusing gem name '{name}' or version '{version}'")
+    conn = http.client.HTTPSConnection("rubygems.org", 443, timeout=60, context=ssl.create_default_context())
+    try:
+        conn.request("GET", f"/downloads/{name}-{version}.gem", headers={"User-Agent": "ci-helpers-dependency-audit"})
+        resp = conn.getresponse()
+        if resp.status != 200:
+            raise AuditError(f"rubygems.org answered {resp.status} for {name}-{version}.gem")
+        data = resp.read(50 * 1024 * 1024 + 1)
+    finally:
+        conn.close()
+    if len(data) > 50 * 1024 * 1024:
+        raise AuditError(f"{name}-{version}.gem is over 50 MB")
+    got = hashlib.sha256(data).hexdigest()
+    if got != sha256:
+        raise AuditError(f"{name}-{version}.gem has sha256 {got}, not the pinned {sha256}")
+    path = dest / f"{name}-{version}.gem"
+    path.write_bytes(data)
+    return path
+
+
+def run_auditor(tool: str, directory: Path, pins: dict[str, str], work: Path, pnpm_version: str) -> str:
+    """Run one auditor in `directory` and return its JSON output. Every
+    auditor exits non-zero when it finds something, so the exit code is not
+    the verdict; the JSON is."""
+    lock = lockfile(tool, directory)
+    if tool == "npm":
+        return _exec(["npm", "audit", "--json", "--package-lock-only"], directory, ok=(0, 1))
+    if tool == "pnpm":
+        if pnpm_version and not re.match(r"^[0-9]+\.[0-9]+\.[0-9]+$", pnpm_version):
+            raise AuditError(f"pnpm_version '{pnpm_version}' is not X.Y.Z")
+        spec = f"pnpm@{pnpm_version}" if pnpm_version else "pnpm"
+        # No download prompt, and no refusal when packageManager names another manager.
+        env = dict(os.environ, COREPACK_ENABLE_DOWNLOAD_PROMPT="0", COREPACK_ENABLE_STRICT="0")
+        return _exec(["corepack", spec, "audit", "--json"], directory, env=env, ok=(0, 1))
+    if tool == "pip":
+        version = pin(pins, "PIP_AUDIT_VERSION")
+        target = ["-r", "requirements.txt"] if lock == "requirements.txt" else ["."]
+        return _exec(["pipx", "run", "--spec", f"pip-audit=={version}", "pip-audit", "--progress-spinner", "off",
+                      "-f", "json", *target], directory, ok=(0, 1))
+    if tool == "cargo":
+        version = pin(pins, "CARGO_AUDIT_VERSION")
+        root = work / "cargo-audit"
+        binary = root / "bin" / "cargo-audit"
+        if not binary.exists():
+            _exec(["cargo", "install", "cargo-audit", "--version", f"={version}", "--locked", "--root", str(root)], directory)
+        env = dict(os.environ, PATH=f"{binary.parent}{os.pathsep}{os.environ.get('PATH', '')}")
+        return _exec(["cargo-audit", "audit", "--json"], directory, env=env, ok=(0, 1))
+    if tool == "composer":
+        # With no locked package composer prints a sentence, not JSON.
+        try:
+            locked = json.loads((directory / "composer.lock").read_text())
+        except ValueError as exc:
+            raise AuditError(f"composer: composer.lock is not JSON ({exc})") from None
+        if not (locked.get("packages") or locked.get("packages-dev")):
+            return '{"advisories": []}'
+        # Exit 1: advisories; 2: abandoned packages; 3: both.
+        return _exec(["composer", "audit", "--locked", "--format=json", "--no-interaction"], directory, ok=(0, 1, 2, 3))
+    if tool == "bundler":
+        version = pin(pins, "BUNDLER_AUDIT_VERSION")
+        gems = work / "gems"
+        bin_ = gems / "bin" / "bundle-audit"
+        env = dict(os.environ, GEM_HOME=str(gems), GEM_PATH=str(gems),
+                   PATH=f"{gems / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}")
+        env.pop("RUBYOPT", None)
+        env.pop("RUBYLIB", None)
+        if not bin_.exists():
+            dl = work / "gem-downloads"
+            dl.mkdir(parents=True, exist_ok=True)
+            thor = _fetch_gem("thor", pin(pins, "THOR_VERSION"), pin(pins, "THOR_GEM_SHA256", r"^[0-9a-f]{64}$"), dl)
+            audit = _fetch_gem("bundler-audit", version, pin(pins, "BUNDLER_AUDIT_GEM_SHA256", r"^[0-9a-f]{64}$"), dl)
+            _exec(["gem", "install", "--local", "--ignore-dependencies", "--no-document",
+                   "--install-dir", str(gems), "--bindir", str(gems / "bin"), str(thor), str(audit)], work, env=env)
+        # --update clones the advisory database into --database when it is
+        # missing; its progress goes to stdout, so the report goes to a file.
+        report = work / "bundle-audit.json"
+        _exec(["bundle-audit", "check", "--update", "--database", str(work / "ruby-advisory-db"),
+               "--format", "json", "--output", str(report), "."], directory, env=env, ok=(0, 1))
+        return report.read_text()
+    raise AuditError(f"unknown auditor {tool}")
+
+
+def summary(findings: list[Finding], failing: list[Finding], ran: list[str], threshold: str) -> str:
+    lines = [f"### Dependency audit (threshold: {threshold})", "",
+             f"Auditors: {', '.join(ran)}. Findings: {len(findings)}, at or above the threshold: {len(failing)}.", ""]
+    if failing:
+        lines += ["| Auditor | Package | Advisory | Severity |", "|---|---|---|---|"]
+        for f in failing[:100]:
+            cell = lambda s: str(s).replace("|", "\\|").replace("\n", " ")  # noqa: E731
+            lines.append(f"| {f.tool} | {cell(f.package)} {cell(f.version)} | {cell(f.advisory)} | {f.severity} |")
+    return "\n".join(lines) + "\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    ap.add_argument("--dir", default=".")
+    ap.add_argument("--severity", default="high")
+    ap.add_argument("--auditors", default="auto")
+    ap.add_argument("--fail-on-unknown", default="true", choices=("true", "false"))
+    ap.add_argument("--pnpm-version", default="")
+    ap.add_argument("--pins", required=True)
+    ap.add_argument("--work", required=True)
+    ap.add_argument("--sarif", default="")
+    ap.add_argument("--sarif-prefix", default=None,
+                    help="path of --dir relative to the repository root, for SARIF locations (default: --dir)")
+    args = ap.parse_args(argv)
+
+    threshold = ALIASES.get(args.severity.strip().lower(), args.severity.strip().lower())
+    if threshold not in RANKS:
+        print(f"::error::severity '{args.severity}' is not one of {', '.join(RANKS)}", file=sys.stderr)
+        return 2
+    directory = Path(args.dir)
+    if not directory.is_dir():
+        print(f"::error::{directory} is not a directory", file=sys.stderr)
+        return 2
+    work = Path(args.work)
+    work.mkdir(parents=True, exist_ok=True)
+    prefix = args.sarif_prefix if args.sarif_prefix is not None else args.dir
+
+    findings: list[Finding] = []
+    locations: dict[str, str] = {}
+    try:
+        pins = read_pins(Path(args.pins))
+        ran = select(args.auditors, directory)
+        for tool in ran:
+            print(f"== {tool}: {lockfile(tool, directory)}", flush=True)
+            findings += PARSERS[tool](run_auditor(tool, directory, pins, work, args.pnpm_version))
+            locations[tool] = os.path.normpath(os.path.join(prefix, lockfile(tool, directory))).replace(os.sep, "/")
+    except (AuditError, OSError) as exc:
+        print(f"::error::{exc}", file=sys.stderr)
+        return 2
+
+    failing = [f for f in findings if counts(f, threshold, args.fail_on_unknown == "true")]
+    for f in failing:
+        print(f"::error::{f.tool}: {f.package} {f.version} {f.advisory} ({f.severity}) {f.title}".replace("\n", " "))
+    text = summary(findings, failing, ran, threshold)
+    print(text)
+    step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if step_summary:
+        with Path(step_summary).open("a", encoding="utf-8") as fh:
+            fh.write(text)
+    if args.sarif:
+        Path(args.sarif).write_text(json.dumps(sarif(failing, locations), indent=2) + "\n")
+    return 1 if failing else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
