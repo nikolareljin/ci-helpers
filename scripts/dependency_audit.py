@@ -2,6 +2,11 @@
 """Run the dependency auditors a project's lockfiles call for, apply one
 severity threshold to all of them, and write one SARIF report.
 
+Each auditor runs on copies of the lockfiles in a directory under --work,
+never in the project, so nothing the project ships (setup.py, Composer
+plugins and scripts, .cargo/config.toml, .npmrc, packageManager) runs or
+steers the tool.
+
     python3 scripts/dependency_audit.py --dir . --severity high \\
         --auditors auto --pins toolchain-pins.env --work "$RUNNER_TEMP/x" \\
         --sarif dependency-audit.sarif
@@ -9,8 +14,8 @@ severity threshold to all of them, and write one SARIF report.
 Auditors and the files that select them (`--auditors auto`):
 
   npm       package-lock.json or npm-shrinkwrap.json  npm audit --package-lock-only
-  pnpm      pnpm-lock.yaml                            pnpm audit (through corepack)
-  pip       requirements.txt, else pyproject.toml     pip-audit (PIP_AUDIT_VERSION)
+  pnpm      pnpm-lock.yaml                            pnpm (PNPM_VERSION, PNPM_SHA512) via corepack
+  pip       requirements.txt                          pip-audit --no-deps (PIP_AUDIT_VERSION)
   cargo     Cargo.lock                                cargo-audit (CARGO_AUDIT_VERSION)
   composer  composer.lock                             composer audit --locked
   bundler   Gemfile.lock                              bundle-audit (BUNDLER_AUDIT_VERSION)
@@ -56,7 +61,9 @@ AUDITORS = ("npm", "pnpm", "pip", "cargo", "composer", "bundler")
 LOCKFILES = {
     "npm": ("package-lock.json", "npm-shrinkwrap.json"),
     "pnpm": ("pnpm-lock.yaml",),
-    "pip": ("requirements.txt", "pyproject.toml"),
+    # A requirements file only: auditing pyproject.toml means building the
+    # project, which runs its code.
+    "pip": ("requirements.txt",),
     "cargo": ("Cargo.lock",),
     "composer": ("composer.lock",),
     "bundler": ("Gemfile.lock",),
@@ -404,52 +411,92 @@ def _fetch_gem(name: str, version: str, sha256: str, dest: Path) -> Path:
     return path
 
 
-def run_auditor(tool: str, directory: Path, pins: dict[str, str], work: Path, pnpm_version: str) -> str:
-    """Run one auditor in `directory` and return its JSON output. Every
-    auditor exits non-zero when it finds something, so the exit code is not
-    the verdict; the JSON is."""
+def stage(tool: str, directory: Path, work: Path) -> Path:
+    """Copy the files `tool` reads into a fresh directory under `work` and
+    return it. Every auditor runs there, never in the project: a setup.py,
+    a Composer plugin or script, a .cargo/config.toml, a .npmrc or a
+    packageManager field in the project then has nothing to act on."""
+    dest = work / f"stage-{tool}"
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True)
+    names = {"npm": ("package.json", "package-lock.json", "npm-shrinkwrap.json"),
+             "pnpm": ("package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"),
+             "pip": ("requirements.txt",),
+             "cargo": ("Cargo.lock",),
+             "composer": ("composer.json", "composer.lock"),
+             "bundler": ("Gemfile.lock",)}[tool]
+    for name in names:
+        src = directory / name
+        if src.is_file() and not src.is_symlink():
+            shutil.copyfile(src, dest / name)
+    if tool in ("npm", "pnpm") and (dest / "package.json").is_file():
+        # Only what an audit needs: no packageManager, scripts or config.
+        try:
+            pkg = json.loads((dest / "package.json").read_text())
+        except ValueError as exc:
+            raise AuditError(f"{tool}: package.json is not JSON ({exc})") from None
+        keep = {k: pkg[k] for k in ("name", "version", "private", "dependencies", "devDependencies",
+                                     "optionalDependencies", "peerDependencies", "workspaces") if k in pkg}
+        (dest / "package.json").write_text(json.dumps(keep, indent=2) + "\n")
+    return dest
+
+
+def run_auditor(tool: str, directory: Path, pins: dict[str, str], work: Path) -> str:
+    """Run one auditor on copies of the project's lockfiles, from a directory
+    under `work`, and return its JSON output. Every auditor exits non-zero
+    when it finds something, so the exit code is not the verdict; the JSON
+    is."""
     lock = lockfile(tool, directory)
+    cwd = stage(tool, directory, work)
     if tool == "npm":
-        return _exec(["npm", "audit", "--json", "--package-lock-only"], directory, ok=(0, 1))
+        env = dict(os.environ, NPM_CONFIG_USERCONFIG=str(work / "npmrc"), NPM_CONFIG_IGNORE_SCRIPTS="true")
+        return _exec(["npm", "audit", "--json", "--package-lock-only"], cwd, env=env, ok=(0, 1))
     if tool == "pnpm":
-        if pnpm_version and not re.match(r"^[0-9]+\.[0-9]+\.[0-9]+$", pnpm_version):
-            raise AuditError(f"pnpm_version '{pnpm_version}' is not X.Y.Z")
-        spec = f"pnpm@{pnpm_version}" if pnpm_version else "pnpm"
-        # No download prompt, and no refusal when packageManager names another manager.
-        env = dict(os.environ, COREPACK_ENABLE_DOWNLOAD_PROMPT="0", COREPACK_ENABLE_STRICT="0")
-        return _exec(["corepack", spec, "audit", "--json"], directory, env=env, ok=(0, 1))
+        version = pin(pins, "PNPM_VERSION")
+        sha512 = pin(pins, "PNPM_SHA512", r"^[0-9a-f]{128}$")
+        # A fresh COREPACK_HOME, so the download is checked against the
+        # pinned sha512 rather than taken from a cache.
+        env = dict(os.environ, COREPACK_HOME=str(work / "corepack"), COREPACK_ENABLE_DOWNLOAD_PROMPT="0",
+                   COREPACK_ENABLE_AUTO_PIN="0", COREPACK_ENABLE_STRICT="0",
+                   NPM_CONFIG_USERCONFIG=str(work / "npmrc"))
+        return _exec(["corepack", f"pnpm@{version}+sha512.{sha512}", "audit", "--json"], cwd, env=env, ok=(0, 1))
     if tool == "pip":
         version = pin(pins, "PIP_AUDIT_VERSION")
-        target = ["-r", "requirements.txt"] if lock == "requirements.txt" else ["."]
+        # The requirements file only, every line pinned, nothing installed or
+        # built: --no-deps with --disable-pip reads the pins as written.
         return _exec(["pipx", "run", "--spec", f"pip-audit=={version}", "pip-audit", "--progress-spinner", "off",
-                      "-f", "json", *target], directory, ok=(0, 1))
+                      "--no-deps", "--disable-pip", "-f", "json", "-r", "requirements.txt"], cwd, ok=(0, 1))
     if tool == "cargo":
         version = pin(pins, "CARGO_AUDIT_VERSION")
         root = work / "cargo-audit"
         binary = root / "bin" / "cargo-audit"
+        env = dict(os.environ, CARGO_HOME=str(work / "cargo-home"), CARGO_TARGET_DIR=str(work / "cargo-target"))
         if not binary.exists():
-            _exec(["cargo", "install", "cargo-audit", "--version", f"={version}", "--locked", "--root", str(root)], directory)
-        env = dict(os.environ, PATH=f"{binary.parent}{os.pathsep}{os.environ.get('PATH', '')}")
-        return _exec(["cargo-audit", "audit", "--json"], directory, env=env, ok=(0, 1))
+            _exec(["cargo", "install", "cargo-audit", "--version", f"={version}", "--locked", "--root", str(root)],
+                  cwd, env=env)
+        env["PATH"] = f"{binary.parent}{os.pathsep}{os.environ.get('PATH', '')}"
+        return _exec(["cargo-audit", "audit", "--json", "--file", "Cargo.lock"], cwd, env=env, ok=(0, 1))
     if tool == "composer":
         # With no locked package composer prints a sentence, not JSON.
         try:
-            locked = json.loads((directory / "composer.lock").read_text())
+            locked = json.loads((cwd / "composer.lock").read_text())
         except ValueError as exc:
             raise AuditError(f"composer: composer.lock is not JSON ({exc})") from None
         if not (locked.get("packages") or locked.get("packages-dev")):
             return '{"advisories": []}'
+        env = dict(os.environ, COMPOSER_HOME=str(work / "composer-home"), COMPOSER_ALLOW_SUPERUSER="0")
         # Exit 1: advisories; 2: abandoned packages; 3: both.
-        return _exec(["composer", "audit", "--locked", "--format=json", "--no-interaction"], directory, ok=(0, 1, 2, 3))
+        return _exec(["composer", "audit", "--locked", "--no-plugins", "--no-scripts", "--format=json",
+                      "--no-interaction"], cwd, env=env, ok=(0, 1, 2, 3))
     if tool == "bundler":
         version = pin(pins, "BUNDLER_AUDIT_VERSION")
         gems = work / "gems"
-        bin_ = gems / "bin" / "bundle-audit"
         env = dict(os.environ, GEM_HOME=str(gems), GEM_PATH=str(gems),
                    PATH=f"{gems / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}")
         env.pop("RUBYOPT", None)
         env.pop("RUBYLIB", None)
-        if not bin_.exists():
+        if not (gems / "bin" / "bundle-audit").exists():
             dl = work / "gem-downloads"
             dl.mkdir(parents=True, exist_ok=True)
             thor = _fetch_gem("thor", pin(pins, "THOR_VERSION"), pin(pins, "THOR_GEM_SHA256", r"^[0-9a-f]{64}$"), dl)
@@ -460,7 +507,7 @@ def run_auditor(tool: str, directory: Path, pins: dict[str, str], work: Path, pn
         # missing; its progress goes to stdout, so the report goes to a file.
         report = work / "bundle-audit.json"
         _exec(["bundle-audit", "check", "--update", "--database", str(work / "ruby-advisory-db"),
-               "--format", "json", "--output", str(report), "."], directory, env=env, ok=(0, 1))
+               "--format", "json", "--output", str(report), "."], cwd, env=env, ok=(0, 1))
         return report.read_text()
     raise AuditError(f"unknown auditor {tool}")
 
@@ -482,7 +529,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--severity", default="high")
     ap.add_argument("--auditors", default="auto")
     ap.add_argument("--fail-on-unknown", default="true", choices=("true", "false"))
-    ap.add_argument("--pnpm-version", default="")
     ap.add_argument("--pins", required=True)
     ap.add_argument("--work", required=True)
     ap.add_argument("--sarif", default="")
@@ -504,7 +550,11 @@ def main(argv: list[str] | None = None) -> int:
 
     # A report left from an earlier step must not stand in for this run's.
     if args.sarif:
-        Path(args.sarif).unlink(missing_ok=True)
+        try:
+            Path(args.sarif).unlink(missing_ok=True)
+        except OSError as exc:
+            print(f"::error::cannot remove {args.sarif} before the audit ({exc})", file=sys.stderr)
+            return 2
 
     findings: list[Finding] = []
     locations: dict[str, str] = {}
@@ -513,7 +563,7 @@ def main(argv: list[str] | None = None) -> int:
         ran = select(args.auditors, directory)
         for tool in ran:
             print(f"== {tool}: {lockfile(tool, directory)}", flush=True)
-            findings += PARSERS[tool](run_auditor(tool, directory, pins, work, args.pnpm_version))
+            findings += PARSERS[tool](run_auditor(tool, directory, pins, work))
             locations[tool] = os.path.normpath(os.path.join(prefix, lockfile(tool, directory))).replace(os.sep, "/")
     except (AuditError, OSError) as exc:
         print(f"::error::{exc}", file=sys.stderr)
@@ -530,6 +580,12 @@ def main(argv: list[str] | None = None) -> int:
             fh.write(text)
     if args.sarif:
         Path(args.sarif).write_text(json.dumps(sarif(failing, locations), indent=2) + "\n")
+        # The workflow publishes the report only on this line, never because
+        # a file of that name exists.
+        output = os.environ.get("GITHUB_OUTPUT")
+        if output:
+            with Path(output).open("a", encoding="utf-8") as fh:
+                fh.write("sarif_written=true\n")
     return 1 if failing else 0
 
 

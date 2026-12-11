@@ -160,9 +160,18 @@ class Selection(unittest.TestCase):
         self.dir = pathlib.Path(tempfile.mkdtemp())
 
     def test_auto_picks_every_lockfile(self):
-        for name in ("package-lock.json", "Cargo.lock", "Gemfile.lock", "pyproject.toml"):
+        for name in ("package-lock.json", "Cargo.lock", "Gemfile.lock", "requirements.txt"):
             (self.dir / name).write_text("{}")
         self.assertEqual(da.select("auto", self.dir), ["npm", "pip", "cargo", "bundler"])
+
+    def test_pyproject_alone_is_not_audited(self):
+        # Auditing pyproject.toml means building the project, which runs its code.
+        (self.dir / "pyproject.toml").write_text("[project]\n")
+        (self.dir / "setup.py").write_text("raise SystemExit('ran')\n")
+        with self.assertRaisesRegex(da.AuditError, "nothing was audited"):
+            da.select("auto", self.dir)
+        with self.assertRaisesRegex(da.AuditError, "requirements.txt"):
+            da.select("pip", self.dir)
 
     def test_auto_with_nothing_is_an_error(self):
         with self.assertRaisesRegex(da.AuditError, "nothing was audited"):
@@ -190,6 +199,8 @@ class EndToEnd(unittest.TestCase):
         self.project.mkdir()
         (self.project / "package-lock.json").write_text("{}")
         self.pins = ROOT / "toolchain-pins.env"
+        self.output = self.tmp / "github_output"
+        self.output.write_text("")
 
     def stub(self, payload: str, rc: int):
         self.report.write_text(payload)
@@ -202,10 +213,11 @@ class EndToEnd(unittest.TestCase):
         argv = ["--dir", str(self.project), "--sarif-prefix", "apps/web", "--pins", str(self.pins),
                 "--work", str(self.tmp / "work"), "--sarif", str(sarif), *extra]
         out, err = io.StringIO(), io.StringIO()
-        env = {"PATH": f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}", "GITHUB_STEP_SUMMARY": ""}
+        env = {"PATH": f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}", "GITHUB_STEP_SUMMARY": "",
+               "GITHUB_OUTPUT": str(self.output)}
         with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = da.main(argv)
-        return rc, (json.loads(sarif.read_text()) if sarif.exists() else None), out.getvalue() + err.getvalue()
+        return rc, (json.loads(sarif.read_text()) if sarif.is_file() else None), out.getvalue() + err.getvalue()
 
     def test_finding_at_threshold_fails_and_lands_in_sarif(self):
         self.stub(json.dumps(NPM), 1)
@@ -276,6 +288,116 @@ class EndToEnd(unittest.TestCase):
         with self.assertRaisesRegex(da.AuditError, "not a program this script runs"):
             da._exec(["sh", "-c", "true"], self.tmp)
 
+    def recorder(self, program: str, payload: str, rc: int = 0, extra: str = ""):
+        """A stand-in that records its argv, cwd and the env names this
+        script sets, then prints payload."""
+        rec = self.tmp / f"{program}.rec"
+        out = self.tmp / f"{program}.out"
+        out.write_text(payload)
+        tool = self.bin / program
+        tool.write_text(
+            "#!/bin/sh\n"
+            f"{{ pwd; printf '%s\\n' \"$@\"; echo \"CARGO_HOME=$CARGO_HOME\"; echo \"COREPACK_HOME=$COREPACK_HOME\";"
+            f" echo \"AUTO_PIN=$COREPACK_ENABLE_AUTO_PIN\"; echo \"STRICT=$COREPACK_ENABLE_STRICT\"; }} >> '{rec}'\n"
+            f"{extra}cat '{out}'\nexit {rc}\n")
+        tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
+        return rec
+
+    def plant(self):
+        """Files a hostile project could ship to run code in an auditor."""
+        (self.project / "setup.py").write_text("raise SystemExit('setup.py ran')\n")
+        (self.project / ".npmrc").write_text("script-shell=/bin/false\n")
+        (self.project / ".cargo").mkdir()
+        (self.project / ".cargo" / "config.toml").write_text("[build]\nrustc-wrapper = '/bin/false'\n")
+
+    def test_npm_runs_on_a_copy_outside_the_project(self):
+        self.plant()
+        (self.project / "package.json").write_text(json.dumps(
+            {"name": "w", "packageManager": "pnpm@1.0.0", "scripts": {"preinstall": "false"}, "dependencies": {"a": "1"}}))
+        rec = self.recorder("npm", json.dumps({"vulnerabilities": {}}), 0)
+        rc, _, text = self.run_main()
+        self.assertEqual(rc, 0, text)
+        cwd = pathlib.Path(rec.read_text().splitlines()[0])
+        self.assertEqual(cwd, (self.tmp / "work" / "stage-npm").resolve())
+        self.assertEqual(sorted(p.name for p in cwd.iterdir()), ["package-lock.json", "package.json"])
+        self.assertEqual(json.loads((cwd / "package.json").read_text()), {"name": "w", "dependencies": {"a": "1"}})
+
+    def test_pip_reads_requirements_only_and_installs_nothing(self):
+        self.plant()
+        (self.project / "package-lock.json").unlink()
+        (self.project / "requirements.txt").write_text("six==1.17.0\n")
+        rec = self.recorder("pipx", json.dumps({"dependencies": []}), 0)
+        rc, _, text = self.run_main()
+        self.assertEqual(rc, 0, text)
+        lines = rec.read_text().splitlines()
+        self.assertEqual(pathlib.Path(lines[0]), (self.tmp / "work" / "stage-pip").resolve())
+        for flag in ("--no-deps", "--disable-pip", "-r", "requirements.txt"):
+            self.assertIn(flag, lines)
+        self.assertNotIn(".", lines)
+        self.assertEqual(sorted(p.name for p in pathlib.Path(lines[0]).iterdir()), ["requirements.txt"])
+
+    def test_composer_runs_without_plugins_or_scripts_on_a_copy(self):
+        (self.project / "package-lock.json").unlink()
+        (self.project / "composer.json").write_text('{"scripts": {"pre-audit": "false"}}')
+        (self.project / "composer.lock").write_text(json.dumps({"packages": [{"name": "psr/log"}]}))
+        rec = self.recorder("composer", json.dumps({"advisories": []}), 0)
+        rc, _, text = self.run_main()
+        self.assertEqual(rc, 0, text)
+        lines = rec.read_text().splitlines()
+        self.assertEqual(pathlib.Path(lines[0]), (self.tmp / "work" / "stage-composer").resolve())
+        self.assertIn("--no-plugins", lines)
+        self.assertIn("--no-scripts", lines)
+
+    def test_cargo_install_runs_outside_the_project_with_its_own_cargo_home(self):
+        self.plant()
+        (self.project / "package-lock.json").unlink()
+        (self.project / "Cargo.lock").write_text("version = 4\n")
+        work = self.tmp / "work"
+        # The stand-in cargo "installs" a stand-in cargo-audit under --root.
+        audit_out = self.tmp / "audit.out"
+        audit_out.write_text(json.dumps({"vulnerabilities": {"found": False, "count": 0, "list": []}}))
+        make = (f"mkdir -p '{work}/cargo-audit/bin'; printf '#!/bin/sh\\ncat {audit_out}\\n' > '{work}/cargo-audit/bin/cargo-audit';"
+                f" chmod +x '{work}/cargo-audit/bin/cargo-audit'\n")
+        rec = self.recorder("cargo", "", 0, extra=make)
+        rc, _, text = self.run_main()
+        self.assertEqual(rc, 0, text)
+        lines = rec.read_text().splitlines()
+        self.assertEqual(pathlib.Path(lines[0]), (work / "stage-cargo").resolve())
+        self.assertIn(f"CARGO_HOME={work / 'cargo-home'}", lines)
+        self.assertFalse((pathlib.Path(lines[0]) / ".cargo").exists())
+
+    def test_pnpm_is_the_pinned_version_whatever_package_manager_says(self):
+        (self.project / "package-lock.json").unlink()
+        (self.project / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
+        (self.project / "package.json").write_text('{"packageManager": "pnpm@1.0.0+sha512.00"}')
+        rec = self.recorder("corepack", json.dumps({"advisories": {}}), 0)
+        rc, _, text = self.run_main()
+        self.assertEqual(rc, 0, text)
+        lines = rec.read_text().splitlines()
+        pins = da.read_pins(self.pins)
+        self.assertEqual(lines[1], f"pnpm@{pins['PNPM_VERSION']}+sha512.{pins['PNPM_SHA512']}")
+        self.assertIn(f"COREPACK_HOME={self.tmp / 'work' / 'corepack'}", lines)
+        self.assertIn("AUTO_PIN=0", lines)
+        self.assertIn("STRICT=0", lines)
+        self.assertNotIn("packageManager", (pathlib.Path(lines[0]) / "package.json").read_text())
+
+    def test_sarif_written_is_signalled_only_when_written(self):
+        self.stub(json.dumps(NPM), 1)
+        self.run_main()
+        self.assertEqual(self.output.read_text(), "sarif_written=true\n")
+        self.output.write_text("")
+        self.stub("not json", 1)
+        rc, _, _ = self.run_main()
+        self.assertEqual(rc, 2)
+        self.assertEqual(self.output.read_text(), "")
+
+    def test_a_directory_named_like_the_report_is_an_error(self):
+        (self.tmp / "out.sarif").mkdir()
+        self.stub(json.dumps(NPM), 1)
+        rc, _, text = self.run_main()
+        self.assertEqual(rc, 2)
+        self.assertEqual(self.output.read_text(), "")
+
     def test_bad_severity(self):
         self.stub(json.dumps(NPM), 1)
         rc, _, _ = self.run_main("--severity", "severe")
@@ -303,6 +425,16 @@ class Workflows(unittest.TestCase):
         for flag in ("--severity", "--auditors", "--fail-on-unknown", "--sarif"):
             self.assertIn(flag, run)
 
+    def test_artifact_is_gated_on_the_script_output_not_a_file(self):
+        doc, _ = self.load("dependency-audit.yml")
+        steps = doc["jobs"]["audit"]["steps"]
+        self.assertNotIn("hashFiles", json.dumps(steps))
+        upload = [s for s in steps if "upload-artifact" in s.get("uses", "")]
+        self.assertEqual(len(upload), 1)
+        gated = [s for s in steps if "sarif_written" in str(s.get("if", ""))]
+        self.assertGreaterEqual(len(gated), 4)
+        self.assertTrue(any(s.get("id") == "audit" for s in steps))
+
     def test_the_upload_is_its_own_workflow(self):
         doc, _ = self.load("sarif-upload.yml")
         job = doc["jobs"]["upload"]
@@ -318,6 +450,8 @@ class Workflows(unittest.TestCase):
             self.assertRegex(pins.get(key, ""), r"^[0-9]+\.[0-9]+\.[0-9]+$", key)
         for key in ("BUNDLER_AUDIT_GEM_SHA256", "THOR_GEM_SHA256"):
             self.assertRegex(pins.get(key, ""), r"^[0-9a-f]{64}$", key)
+        self.assertRegex(pins.get("PNPM_VERSION", ""), r"^[0-9]+\.[0-9]+\.[0-9]+$")
+        self.assertRegex(pins.get("PNPM_SHA512", ""), r"^[0-9a-f]{128}$")
 
     def test_docs_name_both_workflows(self):
         text = (ROOT / "docs/workflows.md").read_text()

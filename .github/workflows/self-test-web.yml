@@ -1589,7 +1589,6 @@ jobs:
     uses: ./.github/workflows/dependency-audit.yml
     with:
       working_directory: tests/fixtures/dependency-audit-clean
-      pnpm_version: "9.15.0"
       sarif_artifact: true
       sarif_artifact_name: dependency-audit-clean-sarif
 

@@ -2382,8 +2382,8 @@ for, with one severity threshold for all of them, and write one SARIF report.
 | Auditor | Selected by | Tool |
 |---|---|---|
 | `npm` | `package-lock.json`, `npm-shrinkwrap.json` | `npm audit --package-lock-only` |
-| `pnpm` | `pnpm-lock.yaml` | `pnpm audit` through corepack |
-| `pip` | `requirements.txt`, else `pyproject.toml` | pip-audit, `PIP_AUDIT_VERSION` |
+| `pnpm` | `pnpm-lock.yaml` | `pnpm audit`, `PNPM_VERSION` and `PNPM_SHA512` through corepack |
+| `pip` | `requirements.txt`, every line pinned | pip-audit `--no-deps`, `PIP_AUDIT_VERSION` |
 | `cargo` | `Cargo.lock` | cargo-audit, `CARGO_AUDIT_VERSION` |
 | `composer` | `composer.lock` | `composer audit --locked` |
 | `bundler` | `Gemfile.lock` | bundle-audit, `BUNDLER_AUDIT_VERSION` |
@@ -2392,6 +2392,16 @@ The auditors are pinned in the library's `toolchain-pins.env`. bundle-audit
 and the one gem it needs (thor) are downloaded from rubygems.org and checked
 against `BUNDLER_AUDIT_GEM_SHA256` and `THOR_GEM_SHA256` before they are
 installed. npm, corepack, pipx, cargo, composer and gem are the runner's.
+
+No project code runs. Each auditor reads copies of the lockfiles in a
+directory under `RUNNER_TEMP`, so a `setup.py`, a Composer plugin or script, a
+`.cargo/config.toml`, an `.npmrc` or a `packageManager` field has nothing to
+act on. pip-audit reads `requirements.txt` with `--no-deps --disable-pip` and
+installs nothing, so every line must be pinned with `==`; a project with only
+`pyproject.toml` is not audited (`auto` skips it, `auditors: pip` fails).
+composer runs with `--no-plugins --no-scripts`, `cargo install` with its own
+`CARGO_HOME`, and pnpm is the pinned version, its download checked against
+`PNPM_SHA512`.
 
 Severity comes from each auditor's report: npm, pnpm and composer give one,
 bundle-audit gives a criticality or a CVSS score, cargo-audit gives a CVSS
@@ -2413,11 +2423,11 @@ Inputs:
 - `severity` (string, default `high`) -- `low`, `moderate`, `high` or
   `critical`; `medium` reads as `moderate`.
 - `fail_on_unknown` (boolean, default `true`)
-- `pnpm_version` (string, default `""`) -- the pnpm version corepack runs.
-  Empty: the root `package.json` `packageManager`, else corepack's default.
 - `sarif_artifact` (boolean, default `false`) -- upload
   `dependency-audit.sarif` as an artifact, also when findings fail the job.
-  It holds the findings that fail the job, located at the lockfile.
+  It holds the findings that fail the job, located at the lockfile. The
+  artifact is uploaded only when the audit wrote the report in this run; a
+  file of that name in the repository is deleted first and never published.
 - `sarif_artifact_name` (string, default `dependency-audit-sarif`)
 
 To see the findings in the Security tab, add `sarif-upload.yml` as a sibling

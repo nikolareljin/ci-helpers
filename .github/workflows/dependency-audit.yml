@@ -13,7 +13,7 @@ on:
         description: >
           `auto` runs every auditor whose lockfile is in working_directory:
           npm (package-lock.json, npm-shrinkwrap.json), pnpm (pnpm-lock.yaml),
-          pip (requirements.txt, else pyproject.toml), cargo (Cargo.lock),
+          pip (requirements.txt, every line pinned), cargo (Cargo.lock),
           composer (composer.lock), bundler (Gemfile.lock). Or a
           comma-separated list of those names; a named auditor without its
           lockfile fails the job. `auto` with no lockfile fails it too.
@@ -33,12 +33,6 @@ on:
           are then left out of the SARIF report too.
         type: boolean
         default: true
-      pnpm_version:
-        description: >
-          pnpm version for corepack. Empty: the root package.json's
-          packageManager, whose hash corepack checks, else corepack's own default.
-        type: string
-        default: ""
       sarif_artifact:
         description: >
           Upload the SARIF report as a workflow artifact, also when findings
@@ -163,9 +157,13 @@ jobs:
           exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 WF_SHA="$WF_SHA" RUNNER_TEMP="$RUNNER_TEMP" GITHUB_OUTPUT="$GITHUB_OUTPUT" /bin/bash --noprofile --norc .ci-helpers-publication/scripts/lib_isolate.sh .ci-helpers-publication --keep
 
       # Runs the auditors the lockfiles call for, each pinned in the
-      # library's toolchain-pins.env, and applies one threshold to all of
-      # them. Exit 1 is a finding at or above the threshold, 2 an auditor
-      # that did not run; the SARIF report is written before either.
+      # library's toolchain-pins.env, on copies of the lockfiles outside the
+      # workspace, and applies one threshold to all of them. Exit 1 is a
+      # finding at or above the threshold, 2 an auditor that did not run.
+      # The script deletes any dependency-audit.sarif first and sets
+      # sarif_written only after it wrote the report; the upload steps below
+      # read that output, so a file of that name in the repository is never
+      # published.
       - name: Dependency audit
         id: audit
         shell: sh
@@ -176,7 +174,6 @@ jobs:
           AUDITORS: ${{ inputs.auditors }}
           SEVERITY: ${{ inputs.severity }}
           FAIL_ON_UNKNOWN: ${{ inputs.fail_on_unknown }}
-          PNPM_VERSION: ${{ inputs.pnpm_version }}
           BASH_ENV: ""
           ENV: ""
           SHELLOPTS: ""
@@ -200,7 +197,7 @@ jobs:
         run: |
           set +xv
           case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
-          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 STEP_PATH="$PATH" LIB="$LIB" LIB_HASH="$LIB_HASH" WORKING_DIRECTORY="$WORKING_DIRECTORY" AUDITORS="$AUDITORS" SEVERITY="$SEVERITY" FAIL_ON_UNKNOWN="$FAIL_ON_UNKNOWN" PNPM_VERSION="$PNPM_VERSION" GITHUB_OUTPUT="$GITHUB_OUTPUT" GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_TOOL_CACHE="$RUNNER_TOOL_CACHE" CI="$CI" \
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 STEP_PATH="$PATH" LIB="$LIB" LIB_HASH="$LIB_HASH" WORKING_DIRECTORY="$WORKING_DIRECTORY" AUDITORS="$AUDITORS" SEVERITY="$SEVERITY" FAIL_ON_UNKNOWN="$FAIL_ON_UNKNOWN" GITHUB_OUTPUT="$GITHUB_OUTPUT" GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_TOOL_CACHE="$RUNNER_TOOL_CACHE" CI="$CI" \
             /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
           [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
           [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
@@ -214,14 +211,14 @@ jobs:
           . "$run_lib/scripts/lib_path.sh"
           work="$(/usr/bin/mktemp -d "$RUNNER_TEMP/dependency-audit.XXXXXX")"
           /usr/bin/python3 -I "$run_lib/scripts/dependency_audit.py" --dir "$GITHUB_WORKSPACE/$WORKING_DIRECTORY" --sarif-prefix "$WORKING_DIRECTORY" \
-            --auditors "$AUDITORS" --severity "$SEVERITY" --fail-on-unknown "$FAIL_ON_UNKNOWN" --pnpm-version "$PNPM_VERSION" \
+            --auditors "$AUDITORS" --severity "$SEVERITY" --fail-on-unknown "$FAIL_ON_UNKNOWN" \
             --pins "$run_lib/toolchain-pins.env" --work "$work" --sarif "$GITHUB_WORKSPACE/dependency-audit.sarif"
           CI_HELPERS_RUN
           )"
 
       # The steps since the checkout above could rewrite it; take a fresh one.
       - name: Remove the .ci-helpers-publication checkout
-        if: ${{ (!cancelled() && inputs.sarif_artifact && hashFiles('dependency-audit.sarif') != '') && steps.ci_publication_verify.outcome == 'success' }}
+        if: ${{ (!cancelled() && inputs.sarif_artifact && steps.audit.outputs.sarif_written == 'true') && steps.ci_publication_verify.outcome == 'success' }}
         shell: sh
         env:
           BASH_ENV: ""
@@ -244,7 +241,7 @@ jobs:
         run: /bin/rm -rf -- .ci-helpers-publication
 
       - name: Check out trusted publication action
-        if: ${{ (!cancelled() && inputs.sarif_artifact && hashFiles('dependency-audit.sarif') != '') && steps.ci_publication_verify.outcome == 'success' }}
+        if: ${{ (!cancelled() && inputs.sarif_artifact && steps.audit.outputs.sarif_written == 'true') && steps.ci_publication_verify.outcome == 'success' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
         with:
           repository: ${{ job.workflow_repository }}
@@ -257,7 +254,7 @@ jobs:
           persist-credentials: false
 
       - name: Verify publication action revision
-        if: ${{ (!cancelled() && inputs.sarif_artifact && hashFiles('dependency-audit.sarif') != '') && steps.ci_publication_verify.outcome == 'success' }}
+        if: ${{ (!cancelled() && inputs.sarif_artifact && steps.audit.outputs.sarif_written == 'true') && steps.ci_publication_verify.outcome == 'success' }}
         shell: bash
         env:
           TRUSTED_SHA: ${{ job.workflow_sha }}
@@ -297,7 +294,7 @@ jobs:
 
       - name: Check publication files
         id: ci_publication_check_1
-        if: ${{ (!cancelled() && inputs.sarif_artifact && hashFiles('dependency-audit.sarif') != '') && steps.ci_publication_verify.outcome == 'success' }}
+        if: ${{ (!cancelled() && inputs.sarif_artifact && steps.audit.outputs.sarif_written == 'true') && steps.ci_publication_verify.outcome == 'success' }}
         uses: ./.ci-helpers-publication/.github/actions/publication-check
         env:
           BASH_ENV: ""
