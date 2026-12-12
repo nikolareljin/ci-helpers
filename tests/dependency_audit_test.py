@@ -21,6 +21,7 @@ import re
 import stat
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -475,8 +476,14 @@ class EndToEnd(unittest.TestCase):
                      # A comment line ending in a backslash does not join the next.
                      "# note \\\n-r other.txt",
                      "evil @ file:///etc", "./local-pkg", "https://example.invalid/x.whl", "six",
-                     "six==1.17.0\\x"):
-            (self.project / "requirements.txt").write_text(f"six==1.17.0\n{line}\n")
+                     "six==1.17.0\\x",
+                     # pip drops one backslash when it joins, so one is left.
+                     "six==1.17.0 \\\\\n--hash=sha256:ab", "\\six==1.17.0 \\\n--hash=sha256:ab",
+                     # An extra is a name, so it cannot start with "-".
+                     "six [ -rother.txt ]==1.17.0",
+                     # pip splits on a space, not on other whitespace.
+                     "six==1.17.0\u00a0--hash=sha256:ab", "six==1.17.0; os_name\u2003==\"a\""):
+            (self.project / "requirements.txt").write_text(f"six==1.17.0\n{line}\n", encoding="utf-8")
             rc, _, text = self.run_main()
             self.assertEqual(rc, 2, line)
             self.assertIn("not a pinned requirement", text)
@@ -495,6 +502,27 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(rc, 0, text)
         for fixture in ("dependency-audit-clean", "python-vuln", "python-install"):
             da.check_requirements((ROOT / "tests/fixtures" / fixture / "requirements.txt").read_text())
+
+    def test_pip_allows_byte_order_mark(self):
+        (self.project / "package-lock.json").unlink()
+        self.recorder("pipx", json.dumps({"dependencies": []}), 0)
+        (self.project / "requirements.txt").write_bytes(b"\xef\xbb\xbfsix==1.17.0\r\n")
+        rc, _, text = self.run_main()
+        self.assertEqual(rc, 0, text)
+        (self.project / "requirements.txt").write_bytes(b"six==1.17.0 \xff\n")
+        rc, _, text = self.run_main()
+        self.assertEqual(rc, 2, text)
+        self.assertIn("not UTF-8", text)
+
+    def test_pip_requirement_regex_is_linear(self):
+        # A space run between two optional whitespace tokens backtracked
+        # quadratically: 50k spaces took over a minute.
+        for line in ('six==1.17.0; os_name=="a"' + " " * 20000 + "!",
+                     "six==1.17.0;" + " " * 20000 + "!",
+                     'six==1.17.0; (os_name=="a"' + " )" * 10000 + "!"):
+            start = time.monotonic()
+            self.assertIsNone(da.REQUIREMENT_LINE.match(line))
+            self.assertLess(time.monotonic() - start, 1.0)
 
     def test_bundler_stale_report_is_not_read(self):
         (self.project / "package-lock.json").unlink()

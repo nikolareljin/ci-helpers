@@ -440,14 +440,17 @@ def _fetch_gem(name: str, version: str, sha256: str, dest: Path) -> Path:
 # path, a quote outside a marker value, a backslash) fails the run: pip
 # splits a line shell-style, so a quoted "-r" is an option to pip.
 _REQ_SPEC = r"(===|==|~=|!=|<=|>=|<|>)\s*[A-Za-z0-9.*+!_]+"
-_REQ_MARKER_ATOM = (r"\(*\s*[a-z_.]+\s*(===|==|!=|<=|>=|~=|<|>|not\s+in|in)\s*"
-                    r"(\"[A-Za-z0-9._+*]*\"|'[A-Za-z0-9._+*]*')\s*\)*")
+_REQ_NAME = r"[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?"
+# No two adjacent whitespace runs: each `\s` run is followed by a fixed
+# token, so a long run of spaces fails in linear time, not quadratic.
+_REQ_MARKER_ATOM = (r"(\(\s*)*[a-z_.]+\s*(===|==|!=|<=|>=|~=|<|>|not\s+in|in)\s*"
+                    r"(\"[A-Za-z0-9._+*]*\"|'[A-Za-z0-9._+*]*')(\s*\))*")
 REQUIREMENT_LINE = re.compile(
-    r"^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?"
-    r"(\s*\[\s*[A-Za-z0-9._-]+(\s*,\s*[A-Za-z0-9._-]+)*\s*\])?"
+    rf"^{_REQ_NAME}"
+    rf"(\s*\[\s*{_REQ_NAME}(\s*,\s*{_REQ_NAME})*\s*\])?"
     rf"\s*{_REQ_SPEC}(\s*,\s*{_REQ_SPEC})*"
     rf"(\s*;\s*{_REQ_MARKER_ATOM}(\s+(and|or)\s+{_REQ_MARKER_ATOM})*)?"
-    r"(\s+--hash=[a-z0-9]+:[0-9a-f]+)*$")
+    r"(\s+--hash=[a-z0-9]+:[0-9a-f]+)*$", re.ASCII)
 _PIP_COMMENT = re.compile(r"(^|\s+)#.*$")
 
 
@@ -468,7 +471,7 @@ def requirement_lines(text: str) -> list[str]:
             else:
                 out.append(line)
         else:
-            pending.append(line.strip("\\"))
+            pending.append(line[:-1])
     if pending:
         out.append("".join(pending))
     return [_PIP_COMMENT.sub("", line).strip() for line in out]
@@ -506,7 +509,12 @@ def stage(tool: str, directory: Path, work: Path) -> Path:
         if src.is_file() and not src.is_symlink():
             shutil.copyfile(src, dest / name)
     if tool == "pip" and (dest / "requirements.txt").is_file():
-        check_requirements((dest / "requirements.txt").read_text())
+        try:
+            # pip drops a UTF-8 byte order mark before parsing.
+            text = (dest / "requirements.txt").read_bytes().decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise AuditError(f"pip: requirements.txt is not UTF-8 ({exc})") from None
+        check_requirements(text)
     if tool in ("npm", "pnpm") and (dest / "package.json").is_file():
         # Only what an audit needs: no packageManager, scripts or config.
         try:
