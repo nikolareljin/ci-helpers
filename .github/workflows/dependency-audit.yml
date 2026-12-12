@@ -202,6 +202,7 @@ jobs:
           CI_HELPERS_RUN
           )"
 
+      # The copies are read-only; a self-hosted runner clears its _temp
       # between jobs and needs them writable again.
       - name: Release ci-helpers library copy
         if: ${{ always() }}

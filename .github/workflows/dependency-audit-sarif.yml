@@ -222,6 +222,7 @@ jobs:
           sarif_file: ${{ runner.temp }}/dependency-audit.sarif
           category: ${{ inputs.category }}
 
+      # The copies are read-only; a self-hosted runner clears its _temp
       # between jobs and needs them writable again.
       - name: Release ci-helpers library copy
         if: ${{ always() }}

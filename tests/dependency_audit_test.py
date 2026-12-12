@@ -436,6 +436,19 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertEqual(self.output.read_text(), "")
 
+    def test_a_report_that_cannot_be_written_is_an_error_not_a_finding(self):
+        # A clean audit whose report cannot be written exits 2, not 1 or a traceback.
+        self.stub(json.dumps({"vulnerabilities": {}}), 0)
+        out, err = io.StringIO(), io.StringIO()
+        argv = ["--dir", str(self.project), "--pins", str(self.pins), "--work", str(self.tmp / "work"),
+                "--sarif", str(self.tmp / "missing" / "out.sarif")]
+        env = {"PATH": f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}", "GITHUB_STEP_SUMMARY": "",
+               "GITHUB_OUTPUT": str(self.output)}
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = da.main(argv)
+        self.assertEqual(rc, 2)
+        self.assertEqual(self.output.read_text(), "")
+
     def test_bad_severity(self):
         self.stub(json.dumps(NPM), 1)
         rc, _, _ = self.run_main("--severity", "severe")
@@ -523,6 +536,15 @@ class EndToEnd(unittest.TestCase):
             start = time.monotonic()
             self.assertIsNone(da.REQUIREMENT_LINE.match(line))
             self.assertLess(time.monotonic() - start, 1.0)
+
+    def test_pip_comment_stripping_is_linear(self):
+        # `(^|\s+)#` searched a space run quadratically: 50k spaces took 24s.
+        line = "six==1.17.0" + " " * 30000 + "!"
+        start = time.monotonic()
+        with self.assertRaises(da.AuditError):
+            da.check_requirements(line + "\n")
+        self.assertLess(time.monotonic() - start, 1.0)
+        self.assertEqual(da.requirement_lines("a==1  # c\n  # d\nb==2 #x\\\nc==3\n"), ["a==1", "", "b==2"])
 
     def test_bundler_stale_report_is_not_read(self):
         (self.project / "package-lock.json").unlink()

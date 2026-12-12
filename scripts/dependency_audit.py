@@ -33,7 +33,7 @@ EXIT_CODES:
   0  no finding at or above the threshold
   1  at least one finding at or above the threshold
   2  bad arguments, no lockfile, or an auditor that did not run or whose
-     output could not be read
+     output could not be read, or a report that could not be written
 """
 from __future__ import annotations
 
@@ -451,7 +451,11 @@ REQUIREMENT_LINE = re.compile(
     rf"\s*{_REQ_SPEC}(\s*,\s*{_REQ_SPEC})*"
     rf"(\s*;\s*{_REQ_MARKER_ATOM}(\s+(and|or)\s+{_REQ_MARKER_ATOM})*)?"
     r"(\s+--hash=[a-z0-9]+:[0-9a-f]+)*$", re.ASCII)
-_PIP_COMMENT = re.compile(r"(^|\s+)#.*$")
+# pip's COMMENT_RE is `(^|\s+)#.*$`. Searched with re.sub, its `\s+` retries
+# every suffix of a space run, which is quadratic; a lookbehind finds the
+# same `#`, and the whitespace before it goes with the final strip().
+_PIP_COMMENT = re.compile(r"\s*#")
+_PIP_COMMENT_TAIL = re.compile(r"(?<!\S)#.*$")
 
 
 def requirement_lines(text: str) -> list[str]:
@@ -474,7 +478,7 @@ def requirement_lines(text: str) -> list[str]:
             pending.append(line[:-1])
     if pending:
         out.append("".join(pending))
-    return [_PIP_COMMENT.sub("", line).strip() for line in out]
+    return [_PIP_COMMENT_TAIL.sub("", line).strip() for line in out]
 
 
 def check_requirements(text: str) -> None:
@@ -674,18 +678,24 @@ def main(argv: list[str] | None = None) -> int:
         print(f"::error::{f.tool}: {f.package} {f.version} {f.advisory} ({f.severity}) {f.title}".replace("\n", " "))
     text = summary(findings, failing, ran, threshold)
     print(text)
-    step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if step_summary:
-        with Path(step_summary).open("a", encoding="utf-8") as fh:
-            fh.write(text)
-    if args.sarif:
-        Path(args.sarif).write_text(json.dumps(sarif(failing, locations), indent=2) + "\n")
-        # The workflow publishes the report only on this line, never because
-        # a file of that name exists.
-        output = os.environ.get("GITHUB_OUTPUT")
-        if output:
-            with Path(output).open("a", encoding="utf-8") as fh:
-                fh.write("sarif_written=true\n")
+    # A report that cannot be written is exit 2, not a traceback that reads
+    # as exit 1 (a finding) or, on a clean audit, hides the failure.
+    try:
+        step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if step_summary:
+            with Path(step_summary).open("a", encoding="utf-8") as fh:
+                fh.write(text)
+        if args.sarif:
+            Path(args.sarif).write_text(json.dumps(sarif(failing, locations), indent=2) + "\n")
+            # The workflow publishes the report only on this line, never
+            # because a file of that name exists.
+            output = os.environ.get("GITHUB_OUTPUT")
+            if output:
+                with Path(output).open("a", encoding="utf-8") as fh:
+                    fh.write("sarif_written=true\n")
+    except OSError as exc:
+        print(f"::error::cannot write the report ({exc})", file=sys.stderr)
+        return 2
     return 1 if failing else 0
 
 
