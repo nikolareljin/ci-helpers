@@ -3780,7 +3780,8 @@ must show the file's sha256, sha1 and size.
 With `build_info: true`, the same step then publishes a JFrog build-info
 (`PUT /api/build`) once every file is uploaded and read back: `build_name`,
 `build_number`, the run URL, and each file with its path, sha256 and sha1. It
-is sent once: a 5xx, a redirect or a lost answer fails the run with
+is sent once: a 5xx, a redirect, a lost answer or a 200 that is not a JSON
+object fails the run with
 `published: true` and `build_info: false`, and a message to look at the build
 in Artifactory before running again. A failed upload sends no build-info. The
 deploy user needs deploy permission on builds as well.
