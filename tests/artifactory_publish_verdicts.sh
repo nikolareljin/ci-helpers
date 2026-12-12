@@ -20,7 +20,12 @@
 #              JSON nested past the parser's limit
 #              and a lost answer to an upload are sent once and reported as
 #              unsure; a 429 is waited out; a read-back of other bytes
-#              fails. The credential is in no log.
+#              fails. build_info: the build-info is PUT once, after every
+#              file is read back, with each file's sha256 and sha1; a bad
+#              name, number or URL is refused before anything is sent; a
+#              5xx or a lost answer to it is sent once and reported as
+#              unsure; a failed upload sends none; none without the input.
+#              The credential is in no log.
 #              The workflow's own steps, as written, through the isolate
 #              step's copy of the library and the clean environment.
 #              No real Artifactory is contacted.
@@ -71,7 +76,7 @@ for name, job in (("pack", pack), ("publish", pub)):
         errs.append(f"{name} must hold contents: read, nothing else")
 if pub.get("needs") != "pack":
     errs.append("publish must need pack")
-for name in ("dry_run", "allow_overwrite"):
+for name in ("dry_run", "allow_overwrite", "build_info"):
     if ins[name] != {"type": "boolean", "default": False}:
         errs.append(f"{name} must be a boolean defaulting to false")
 if sorted(secrets) != ["artifactory_password", "artifactory_token", "artifactory_user"] \
@@ -105,7 +110,7 @@ for k in ("ARTIFACTORY_TOKEN", "ARTIFACTORY_USER", "ARTIFACTORY_PASSWORD"):
     if publish["env"].get(k) != "${{ secrets.%s }}" % k.lower():
         errs.append(f"the Publish step reads {k.lower()} as {k}")
 for k in ("EXPECT_MANIFEST_SHA256", "PUBLISH_BASE_URL", "PUBLISH_REPOSITORY", "PUBLISH_TARGET_PATH",
-          "ALLOW_OVERWRITE", "MAX_FILE_BYTES"):
+          "ALLOW_OVERWRITE", "MAX_FILE_BYTES", "BUILD_INFO", "BUILD_NAME", "BUILD_NUMBER", "BUILD_URL"):
     if publish["env"].get(k) != plan["env"].get(k) or not plan["env"].get(k):
         errs.append(f"the check step and the Publish step must read the same {k}")
 keep = re.search(r"ci-helpers-env '([A-Za-z0-9_ ]+)' \\\n", publish["run"])
@@ -130,6 +135,8 @@ for s in (stage, plan):
             errs.append(f"{k} is in the {s['name']} step's env and not passed into its clean environment")
 if (d.get("concurrency") or {}).get("cancel-in-progress") != "${{ inputs.dry_run }}":
     errs.append("only a dry run may be cancelled")
+if call["outputs"]["build_info"]["value"] != "${{ jobs.publish.outputs.build_info || 'false' }}":
+    errs.append("output build_info must default to false")
 if call["outputs"]["published"]["value"] != "${{ jobs.publish.outputs.published || 'false' }}":
     errs.append("output published must default to false")
 for key, s in (("isolate", step(pub, "Isolate ci-helpers scripts")), ("stage", stage), ("plan", plan), ("publish", publish)):
@@ -333,14 +340,17 @@ run a4 plan $(settings) ALLOW_OVERWRITE=true
 if [[ "$rc" != 0 ]]; then bad "plan with allow_overwrite and files at the target: exit $rc"; show a4
 else echo "ok   plan with allow_overwrite passes over files that exist"; fi
 
-# Writes with no clear answer: sent once, reported as unsure.
-for f in 5xx redirect nojson deep drop; do
+build_env=(BUILD_INFO=true BUILD_NAME=example-app BUILD_NUMBER=12.1 BUILD_URL=https://github.com/example/app/actions/runs/99)
+# Writes with no clear answer: sent once, reported as unsure, no build-info.
+for f in 5xx redirect nojson deep drop empty201; do
   server "f-$f" "$f"
   # shellcheck disable=SC2046
-  run "f-$f" publish $(settings) ARTIFACTORY_TOKEN="$token"
+  run "f-$f" publish $(settings) "${build_env[@]}" ARTIFACTORY_TOKEN="$token"
   sent="$(grep -c '^PUT .* auth$' "$work/f-$f.reqs" || true)"
   if [[ "$rc" != 1 ]] || ! grep -q "the target may have changed" "$work/f-$f.log" \
-      || ! grep -q "is not sent again" "$work/f-$f.log" || [[ "$sent" != 1 ]]; then
+      || ! grep -q "is not sent again" "$work/f-$f.log" || [[ "$sent" != 1 ]] \
+      || grep -q "api/build" "$work/f-$f.reqs" \
+      || [[ "$(out "f-$f" published)" != false || "$(out "f-$f" build_info)" != false ]]; then
     bad "an upload answered with $f: exit $rc, $sent upload(s) sent"; show "f-$f"
   else
     echo "ok   an upload answered with $f is sent once and reported as unsure"
@@ -359,6 +369,111 @@ server f-lie lie
 # shellcheck disable=SC2046
 run f-lie publish $(settings) ARTIFACTORY_TOKEN="$token"
 refused f-lie "a read-back of other bytes fails" "holds other bytes than were sent"
+
+# ---------------------------------------------------------------- build-info
+grep -q "api/build" "$work/main.reqs" && bad "a publish without build_info sent a build-info"
+[[ "$(out u1 build_info)" == false ]] || bad "a publish without build_info reports build_info '$(out u1 build_info)'"
+server b none
+# shellcheck disable=SC2046
+run b1 publish $(settings) "${build_env[@]}" ARTIFACTORY_TOKEN="$token"
+if [[ "$rc" != 0 || "$(out b1 published)" != true || "$(out b1 build_info)" != true ]] \
+    || [[ "$(grep -c '^PUT /artifactory/api/build auth build$' "$work/b.reqs")" != 1 ]] \
+    || [[ "$(grep '^PUT ' "$work/b.reqs" | tail -n 1)" != "PUT /artifactory/api/build auth build" ]]; then
+  bad "publish with build_info: exit $rc, build_info '$(out b1 build_info)'"; show b1; cat "$work/b.reqs"
+elif ! sed -n 's/^BODY //p' "$work/b.reqs" > "$work/b.json" || ! python3 - "$work/b.json" "$work/payload/manifest" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1]))
+want = dict(reversed(l.split("  ")) for l in open(sys.argv[2]).read().splitlines())
+arts = doc["modules"][0]["artifacts"]
+assert (doc["name"], doc["number"]) == ("example-app", "12.1"), doc
+assert doc["url"] == "https://github.com/example/app/actions/runs/99", doc
+assert {a["name"]: a["sha256"] for a in arts} == want, arts
+assert all(a["path"] == "com/example/app/1.0.0/" + a["name"] and len(a["sha1"]) == 40 for a in arts), arts
+PY
+then
+  bad "the build-info does not list the files with their sha256"; cat "$work/b.json"
+else
+  echo "ok   build_info PUTs one build-info after every file is read back, with each file's sha256 and sha1"
+fi
+# shellcheck disable=SC2046
+run b2 plan $(settings) BUILD_INFO=true BUILD_NAME= BUILD_NUMBER=1 BUILD_URL=https://github.com/o/r/actions/runs/1
+refused b2 "build_info with no build name is refused" "build_name is empty"
+# shellcheck disable=SC2046
+run b3 plan $(settings) BUILD_INFO=true BUILD_NAME=app BUILD_NUMBER='1;2' BUILD_URL=https://github.com/o/r/actions/runs/1
+refused b3 "a build number with a ';' is refused" "build_number is empty"
+# shellcheck disable=SC2046
+run b4 plan $(settings) BUILD_INFO=true BUILD_NAME=app BUILD_NUMBER=1 BUILD_URL=http://github.com/o/r
+refused b4 "a build URL that is not https is refused" "the build URL is not https://"
+# shellcheck disable=SC2046
+run b5 plan $(settings) BUILD_INFO=true BUILD_NAME=app BUILD_NUMBER=1 BUILD_URL=https://gith$'\xc3\xbc'b.com/o/r
+refused b5 "a build URL with a host that is not ASCII is refused" "the build URL is not https://"
+# shellcheck disable=SC2046
+run b7 plan $(settings) BUILD_INFO=true BUILD_NAME=.github BUILD_NUMBER=1 BUILD_URL=https://github.com/o/.github/actions/runs/1
+if [[ "$rc" != 0 ]]; then bad "a build named after a .github repository: exit $rc"; show b7
+else echo "ok   a build name that starts with '.' (the .github repository) is taken"; fi
+# shellcheck disable=SC2046
+run b8 plan $(settings) BUILD_INFO=true BUILD_NAME=.. BUILD_NUMBER=1 BUILD_URL=https://github.com/o/r/actions/runs/1
+refused b8 "a build name '..' is refused" "build_name is empty"
+# shellcheck disable=SC2046
+run b9 plan $(settings) BUILD_INFO=true BUILD_NAME="$(printf 'a%.0s' $(seq 1 201))" BUILD_NUMBER=1 BUILD_URL=https://github.com/o/r/actions/runs/1
+refused b9 "a build name over 200 characters is refused" "over 200 characters"
+# shellcheck disable=SC2046
+run b10 plan $(settings) BUILD_INFO=true BUILD_NAME="$(printf 'a%.0s' $(seq 1 200))" BUILD_NUMBER=1 BUILD_URL=https://github.com/o/r/actions/runs/1
+if [[ "$rc" != 0 ]]; then bad "a build name of 200 characters: exit $rc"; show b10
+else echo "ok   a build name of 200 characters is taken"; fi
+# shellcheck disable=SC2046
+run b11 plan $(settings) BUILD_NAME="my app" BUILD_NUMBER=1
+if [[ "$rc" != 0 ]]; then bad "a build_name with a space and no build_info: exit $rc"; show b11
+else echo "ok   build_name is not checked when build_info is off"; fi
+# shellcheck disable=SC2046
+run b12 plan $(settings) BUILD_INFO=true BUILD_NAME="my app" BUILD_NUMBER=1 BUILD_URL=https://github.com/o/r/actions/runs/1
+refused b12 "a build name with a space is refused with build_info" "build_name, build_number or the build URL holds white space"
+# shellcheck disable=SC2046
+run b6 plan $(settings) BUILD_INFO=yes
+refused b6 "a build_info that is not a boolean is refused" "build_info must be true or false"
+# build-slow waits 5 s; CI_HELPERS_TEST_TIMEOUT=1 (127.0.0.1 only) times it out.
+for f in build-5xx build-503 build-302 build-drop build-slow build-text build-list; do
+  server "$f" "$f"
+  # shellcheck disable=SC2046
+  run "$f" publish $(settings) "${build_env[@]}" ARTIFACTORY_TOKEN="$token" CI_HELPERS_TEST_TIMEOUT=1
+  sent="$(grep -c '^PUT /artifactory/api/build auth build$' "$work/$f.reqs" || true)"
+  if [[ "$rc" != 1 || "$(out "$f" published)" != true || "$(out "$f" build_info)" != false || "$sent" != 1 ]] \
+      || grep -q elsewhere.invalid "$work/$f.reqs" \
+      || { [[ "$f" == build-slow ]] && ! grep -q "timed out" "$work/$f.log"; } \
+      || ! grep -q "build-info PUT got no clear answer" "$work/$f.log"; then
+    bad "a build-info answered with $f: exit $rc, $sent sent"; show "$f"
+  else
+    echo "ok   a build-info answered with ${f#build-} is sent once and reported as unsure; the files stay published"
+  fi
+done
+for f in build-200 build-201; do
+  server "$f" "$f"
+  # shellcheck disable=SC2046
+  run "$f" publish $(settings) "${build_env[@]}" ARTIFACTORY_TOKEN="$token"
+  if [[ "$rc" != 0 || "$(out "$f" published)" != true || "$(out "$f" build_info)" != true ]]; then
+    bad "a build-info answered ${f#build-} with no body: exit $rc, build_info '$(out "$f" build_info)'"; show "$f"
+  else
+    echo "ok   a build-info answered ${f#build-} with no body is taken"
+  fi
+done
+server build-403 build-403
+# shellcheck disable=SC2046
+run build-403 publish $(settings) "${build_env[@]}" ARTIFACTORY_TOKEN="$token"
+if [[ "$rc" != 1 || "$(out build-403 published)" != true || "$(out build-403 build_info)" != false ]] \
+    || ! grep -q "Deploy permission on builds is needed" "$work/build-403.log" \
+    || ! grep -q "every file was uploaded, but the build-info was not published" "$work/build-403.log"; then
+  bad "a build-info refused with 403: exit $rc"; show build-403
+else
+  echo "ok   a build-info refused with 403 says build deploy permission is needed; the files stay published"
+fi
+server bf 5xx
+# shellcheck disable=SC2046
+run bf publish $(settings) "${build_env[@]}" ARTIFACTORY_TOKEN="$token"
+if [[ "$rc" != 1 ]] || grep -q "api/build" "$work/bf.reqs" || [[ "$(out bf build_info)" != false ]]; then
+  bad "a failed upload with build_info: exit $rc"; show bf
+else
+  echo "ok   a failed upload sends no build-info"
+fi
 
 if grep -l -F -e "$token" -e "$basic_pass" "$work"/*.log "$work"/*.out 2>/dev/null | grep -q .; then
   bad "a log or an output holds the credential"
@@ -405,19 +520,20 @@ fi
 cp -R "$wrt/artifactory-publish-out" "$wrt/artifactory-publish-in"
 server wf none anon
 step_env=(EXPECT_MANIFEST_SHA256="$(out w1 manifest_sha256)" PUBLISH_BASE_URL="$base" PUBLISH_REPOSITORY=generic-local
-          PUBLISH_TARGET_PATH=tool/2.0.0 ALLOW_OVERWRITE=false MAX_FILE_BYTES=1000)
+          PUBLISH_TARGET_PATH=tool/2.0.0 ALLOW_OVERWRITE=false MAX_FILE_BYTES=1000 BUILD_INFO=true BUILD_NAME=tool
+          BUILD_NUMBER=3.1 BUILD_URL=https://github.com/example/tool/actions/runs/3)
 wstep w2 plan "/usr/bin:/bin" "${step_env[@]}"
 if [[ "$rc" != 0 || "$(out w2 published)" != false ]]; then bad "the workflow's check step: exit $rc"; show w2
 else echo "ok   the workflow's check step passes and publishes nothing"; fi
 wstep w3 publish "$work/hostile:/usr/bin:/bin" "${step_env[@]}" ARTIFACTORY_TOKEN="$token" ARTIFACTORY_USER="" ARTIFACTORY_PASSWORD=""
-if [[ "$rc" != 0 || "$(out w3 published)" != true || "$(out w3 uploaded)" != 1 ]]; then
+if [[ "$rc" != 0 || "$(out w3 published)" != true || "$(out w3 uploaded)" != 1 || "$(out w3 build_info)" != true ]]; then
   bad "the workflow's Publish step: exit $rc"; show w3
 elif [[ -s "$work/hostile.calls" ]]; then
   bad "the Publish step ran python3 from the step's PATH"
 elif grep -q -F -e "$token" -e decoy-value "$work/w3.log" "$work/w3.out"; then
   bad "the Publish step printed the token, or a variable outside its keep list reached it"
 else
-  echo "ok   the workflow's Publish step uploads with the system python3; no token in its output"
+  echo "ok   the workflow's Publish step uploads and records the build-info with the system python3; no token in its output"
 fi
 wstep w4 plan "/usr/bin:/bin" "${step_env[@]}"
 refused w4 "the workflow's check step refuses a second publish of the same files" "already exist at"

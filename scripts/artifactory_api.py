@@ -6,8 +6,9 @@
     /usr/bin/python3 -I artifactory_api.py exists NAME=value ...
     env ARTIFACTORY_TOKEN=... /usr/bin/python3 -I artifactory_api.py publish NAME=value ...
 
-    NAME is base, repo, target, payload, manifest, max and overwrite; each
-    is given once.
+    NAME is base, repo, target, payload, manifest, max, overwrite, build,
+    build_name, build_number and build_url; each is given once. build is
+    true or false; the build_* values are read only when it is true.
 
 manifest  The files of PAYLOAD_DIR, one `<sha256>  <name>` line each,
           sorted, on stdout. Refused: anything but regular files directly
@@ -30,6 +31,11 @@ publish   The checks, then with the credential:
                                            which Artifactory checks
     GET <base>/api/storage/<repo>/<path>   the read-back: the sha256, sha1
                                            and size must be the file's
+    PUT <base>/api/build                   with build=true, after every file
+                                           is uploaded and read back: the
+                                           build-info JSON (build_name,
+                                           build_number, build_url, and each
+                                           file with its sha256 and sha1)
 
 No JFrog CLI: the Python standard library only. This process reads the
 files under the payload and the manifest and nothing else of the runner: no
@@ -44,14 +50,16 @@ http is taken for 127.0.0.1 only, where the tests run a stand-in. Nothing
 secret is printed: a message of the server is cut to printable ASCII and
 the credential is blanked in it.
 
-Only a 429 is tried again, after its Retry-After. A write (either PUT) that
-gets no answer, a 5xx, a redirect or an answer that is not JSON is not sent
-again: Artifactory may have taken it. The message says so and
-unsure=upload is printed.
+Only a 429 is tried again, after its Retry-After. A write (any PUT) that
+gets no answer, a 5xx, a redirect or an answer that is not JSON (or, for
+the build-info, not an empty 200, 201 or 204) is not sent again: Artifactory may have
+taken it. The message says so and unsure=upload or unsure=build-info is
+printed.
 
 Prints uploaded=<n>, the files Artifactory answered for, also when the
-publish fails; then state=done on stdout; progress goes to stderr. Exit 0
-done, 1 refused or failed, 2 usage.
+publish fails; state=uploaded once every file is read back; build_info=true
+once the build-info is taken; then state=done on stdout; progress goes to
+stderr. Exit 0 done, 1 refused or failed, 2 usage.
 Runs on the macOS system Python (3.9).
 """
 import base64
@@ -78,7 +86,15 @@ MAX_FILES = 1000
 # The digest Artifactory takes in X-Checksum-Sha1 next to the sha256. It is
 # the API's choice; the sha256 is what is checked.
 SECOND_DIGEST = "sha1"
-KEYS = ("base", "repo", "target", "payload", "manifest", "max", "overwrite")
+KEYS = ("base", "repo", "target", "payload", "manifest", "max", "overwrite", "build", "build_name", "build_number",
+        "build_url")
+NETLOC_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}(:[0-9]{1,5})?", re.ASCII)
+# The run URL in the build-info: https, an ASCII host, a plain path.
+BUILD_URL_RE = re.compile(r"https://[A-Za-z0-9][A-Za-z0-9.-]{0,252}(:[0-9]{1,5})?(/[A-Za-z0-9._~-]+)*/?", re.ASCII)
+BUILD_INFO_VERSION = "1.0.1"
+# A build name or number: it goes in the JSON body, never a path, so it may
+# start with '.' (a repository named .github), but is not '.' or '..'.
+BUILD_NAME_RE = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._+~-]{0,199}", re.ASCII)
 
 secrets = []
 
@@ -218,7 +234,7 @@ def settings(args):
     plain = parts.scheme == "http" and parts.hostname == "127.0.0.1"
     if (parts.scheme != "https" and not plain) or not parts.hostname or parts.query or parts.fragment \
             or parts.username or parts.password or "@" in parts.netloc \
-            or not re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9.-]{0,252})(:[0-9]{1,5})?", parts.netloc) \
+            or not NETLOC_RE.fullmatch(parts.netloc) \
             or not re.fullmatch(r"(/[A-Za-z0-9._~-]+)*/?", parts.path) \
             or any(seg in (".", "..") for seg in parts.path.split("/")):
         raise Failed("artifactory_url is not https://<host>[/<path>] (an ASCII host name or IPv4 address; no "
@@ -236,8 +252,20 @@ def settings(args):
         raise Failed("max_file_bytes is not a positive number")
     if args["overwrite"] not in ("true", "false"):
         raise Failed("allow_overwrite must be true or false")
-    return {"plain": plain, "host": parts.hostname, "port": port, "netloc": parts.netloc, "path": parts.path.rstrip("/"),
-            "repo": repo, "target": target, "limit": limit, "overwrite": args["overwrite"] == "true"}
+    if args["build"] not in ("true", "false"):
+        raise Failed("build_info must be true or false")
+    build = None
+    if args["build"] == "true":
+        if not BUILD_NAME_RE.fullmatch(args["build_name"]) or args["build_name"] in (".", ".."):
+            raise Failed("build_name is empty, '.' or '..', over 200 characters, or has a character other than letters, digits and '._+~-'")
+        if not BUILD_NAME_RE.fullmatch(args["build_number"]) or args["build_number"] in (".", ".."):
+            raise Failed("build_number is empty, '.' or '..', over 200 characters, or has a character other than letters, digits and '._+~-'")
+        if len(args["build_url"]) > 500 or not BUILD_URL_RE.fullmatch(args["build_url"]):
+            raise Failed("the build URL is not https://<host>/<path> (an ASCII host name, a plain path)")
+        build = {"name": args["build_name"], "number": args["build_number"], "url": args["build_url"]}
+    return {"build": build, "plain": plain, "host": parts.hostname, "port": port, "netloc": parts.netloc,
+            "path": parts.path.rstrip("/"), "repo": repo, "target": target, "limit": limit,
+            "overwrite": args["overwrite"] == "true"}
 
 
 def checked(args):
@@ -262,7 +290,11 @@ class Api:
     def connect(self):
         c = self.conf
         if c["plain"]:
-            return http.client.HTTPConnection(c["host"], c["port"], timeout=TIMEOUT)
+            # The tests' stand-in on 127.0.0.1 only: CI_HELPERS_TEST_TIMEOUT
+            # shortens the wait for an answer that never comes.
+            wait = os.environ.get("CI_HELPERS_TEST_TIMEOUT", "")
+            wait = int(wait) if re.fullmatch(r"[1-9][0-9]{0,2}", wait) else TIMEOUT
+            return http.client.HTTPConnection(c["host"], c["port"], timeout=wait)
         return http.client.HTTPSConnection(c["host"], c["port"], timeout=TIMEOUT,
                                            context=ssl.create_default_context())
 
@@ -294,14 +326,17 @@ class Api:
             raise Failed(f"the server answered {method} with more than {LIMIT} bytes")
         return answer.status, answer.getheader("Retry-After") or "", data
 
-    def call(self, method, path, headers=None, source=None, write=False):
+    def call(self, method, path, headers=None, source=None, write=False, body=None):
         """One request; returns (status, parsed JSON or None).
 
-        Only a 429 is tried again. For a write, no answer, a 5xx, a redirect,
-        an answer that is too long and a 2xx that is not JSON raise Unsure.
+        source is a file to send, body bytes to send. Only a 429 is tried
+        again. For a write, no answer, a 5xx, a redirect, an answer that is
+        too long and a 2xx that is not JSON raise Unsure; a 200, 201 or 204
+        with no body is taken for a write of body.
         """
         what = f"{method} {clean(self.conf['netloc'] + path)}"
-        maybe = " It is not sent again: Artifactory may have taken it, and the file may be there."
+        maybe = " It is not sent again: Artifactory may have taken it, and the " + \
+            ("file may be there." if body is None else "build-info may be recorded.")
         self.close()  # a fresh connection: a kept one the server dropped would make a write Unsure unsent
         limited = 0
         while True:
@@ -312,8 +347,11 @@ class Api:
                 except OSError:
                     raise Failed(f"{what}: the file is not a regular file that can be read")
             try:
-                length = os.fstat(handle.fileno()).st_size if handle is not None else 0
-                status, retry, data = self.once(method, path, headers or {}, handle, length)
+                if handle is not None:
+                    status, retry, data = self.once(method, path, headers or {}, handle,
+                                                    os.fstat(handle.fileno()).st_size)
+                else:
+                    status, retry, data = self.once(method, path, headers or {}, body, len(body or b""))
             except (OSError, http.client.HTTPException) as exc:
                 self.close()
                 text = f"{what}: no answer ({clean(type(exc).__name__)}: {clean(exc)})"
@@ -342,6 +380,8 @@ class Api:
                 text = f"{what}: the server answered {status}{message(data)}"
                 raise Unsure(text + "." + maybe) if write else Failed(text)
             parsed = parse_json(data)
+            if write and body is not None and status in (200, 201, 204) and not data.strip():
+                return status, None
             if write and 200 <= status < 300 and not isinstance(parsed, dict):
                 raise Unsure(f"{what}: the server answered {status} with no JSON.{maybe}")
             return status, parsed
@@ -444,11 +484,49 @@ def publish(conf, files):
                 raise Failed(f"reading back '{name}': Artifactory holds other bytes than were sent "
                              "(sha256, sha1 or size differs)")
             note(f"'{name}' {how}, {size} bytes, sha256 {sha256}; read back.")
+        print("state=uploaded", flush=True)
+        if conf["build"] is not None:
+            build_info(api, conf, files)
     finally:
         api.close()
         print(f"uploaded={uploaded}", flush=True)
     print("state=done")
     return 0
+
+
+def build_document(conf, files, started):
+    """The build-info JSON: the build, the run URL, and each uploaded file."""
+    build = conf["build"]
+    prefix = conf["target"] + "/" if conf["target"] else ""
+    artifacts = [{"name": name, "type": name.rsplit(".", 1)[-1] if "." in name else "file",
+                  "sha256": sha256, "sha1": sha1, "path": prefix + name, "originalDeploymentRepo": conf["repo"]}
+                 for name, (sha256, sha1, _) in sorted(files.items())]
+    return {"version": BUILD_INFO_VERSION, "name": build["name"], "number": build["number"], "started": started,
+            "url": build["url"], "agent": {"name": AGENT}, "buildAgent": {"name": AGENT},
+            "modules": [{"id": f"{build['name']}:{build['number']}", "artifacts": artifacts}]}
+
+
+def build_info(api, conf, files):
+    """PUT the build-info, once every file is uploaded and read back."""
+    build = conf["build"]
+    what = f"publishing build-info {build['name']} {build['number']}"
+    started = time.strftime("%Y-%m-%dT%H:%M:%S.000+0000", time.gmtime())
+    data = json.dumps(build_document(conf, files, started), sort_keys=True).encode("ascii")
+    try:
+        status, answer = api.call("PUT", api.url("api/build"), {"Content-Type": "application/json"},
+                                  write=True, body=data)
+    except Unsure:
+        print("unsure=build-info", flush=True)
+        raise
+    if status == 403:
+        raise Failed(f"{what}: the credential may not do this (403){message(answer)}. Deploy permission on builds "
+                     "is needed for build-info.")
+    if status == 401:
+        raise refused(status, answer, what)
+    if status not in (200, 201, 204):
+        raise Failed(f"{what}: the server answered {status}{message(answer)}")
+    print("build_info=true", flush=True)
+    note(f"build-info {build['name']} {build['number']} published, {len(files)} file(s).")
 
 
 def exists(conf, files):

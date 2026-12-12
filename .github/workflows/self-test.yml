@@ -3491,6 +3491,7 @@ jobs:
       artifactory_url: https://releases.jfrog.io/artifactory
       repository: ci-helpers-fixture-local
       target_path: selftest/0.0.1
+      build_info: true
       dry_run: true
 
   # What the leg above reported. A run that collected nothing would be green
@@ -3507,10 +3508,11 @@ jobs:
           SHA256: ${{ needs.artifactory-publish-dry-run-uploads-nothing.outputs.manifest_sha256 }}
           PUBLISHED: ${{ needs.artifactory-publish-dry-run-uploads-nothing.outputs.published }}
           UPLOADED: ${{ needs.artifactory-publish-dry-run-uploads-nothing.outputs.uploaded }}
+          BUILD_INFO: ${{ needs.artifactory-publish-dry-run-uploads-nothing.outputs.build_info }}
         run: |
           set -euo pipefail
-          if [[ "$FILES" != "1" || ! "$SHA256" =~ ^[0-9a-f]{64}$ || "$PUBLISHED" != "false" || "$UPLOADED" != "0" ]]; then
-            echo "::error::outputs: files '${FILES}', sha256 '${SHA256}', published '${PUBLISHED}', uploaded '${UPLOADED}'"
+          if [[ "$FILES" != "1" || ! "$SHA256" =~ ^[0-9a-f]{64}$ || "$PUBLISHED" != "false" || "$UPLOADED" != "0" || "$BUILD_INFO" != "false" ]]; then
+            echo "::error::outputs: files '${FILES}', sha256 '${SHA256}', published '${PUBLISHED}', uploaded '${UPLOADED}', build_info '${BUILD_INFO}'"
             exit 1
           fi
           echo "one file was collected and checked; nothing was uploaded"

@@ -332,7 +332,8 @@ optional npm token in one step, which publishes the packed tarball with
 `--ignore-scripts` after a sha256 check),
 `artifactory-publish.yml` (`pack`, then `publish` with the Artifactory
 token or password in one step, which uploads the collected files after a
-manifest check, with no CLI),
+manifest check and, with `build_info`, records the build-info from that
+same step, with no CLI),
 `vscode-publish.yml` (`gate`, which sees each token only as `!= ''`, then
 `pack`, then `marketplace` and `openvsx`, each with its one token in one
 step, which uploads the packed .vsix over the registry's REST API after a

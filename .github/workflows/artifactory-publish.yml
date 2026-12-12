@@ -19,7 +19,9 @@ name: artifactory-publish
 #
 # No JFrog CLI: scripts/artifactory_api.py speaks the REST API with the
 # Python standard library, to `artifactory_url` only, with TLS verified and
-# no redirect followed. Build-info is not published.
+# no redirect followed. With `build_info`, the same step then publishes a
+# build-info (the build name and number, the run URL, each file with its
+# sha256 and sha1) once every file is uploaded and read back.
 #
 # Tagging and the GitHub Release stay with auto-tag-release.yml and
 # create-github-release.yml. Callers declare both `on: push` (tags) and
@@ -86,6 +88,19 @@ on:
       dry_run:
         type: boolean
         default: false
+      # true: once every file is uploaded and read back, publish a JFrog
+      # build-info for them (PUT /api/build) in the same step.
+      build_info:
+        type: boolean
+        default: false
+      # The build-info name. Empty: the caller's repository name.
+      build_name:
+        type: string
+        default: ""
+      # The build-info number. Empty: <run_number>.<run_attempt>.
+      build_number:
+        type: string
+        default: ""
       # A GitHub Environment for the publish job; its protection rules apply.
       # Not used by a dry run. Empty: none.
       environment:
@@ -119,6 +134,9 @@ on:
       uploaded:
         description: The number of files Artifactory took; less than `files` when a publish failed part way.
         value: ${{ jobs.publish.outputs.uploaded || '0' }}
+      build_info:
+        description: "`true` when this run published the build-info, else `false`."
+        value: ${{ jobs.publish.outputs.build_info || 'false' }}
       manifest_sha256:
         description: The sha256 of the manifest (a sha256 per file) that was (or would be) published.
         value: ${{ jobs.pack.outputs.manifest_sha256 }}
@@ -423,6 +441,7 @@ jobs:
     outputs:
       published: ${{ steps.publish.outputs.published }}
       uploaded: ${{ steps.publish.outputs.uploaded }}
+      build_info: ${{ steps.publish.outputs.build_info }}
     steps:
       # The library's scripts, at this workflow's commit, before anything
       # else is in the workspace.
@@ -489,6 +508,10 @@ jobs:
           PUBLISH_TARGET_PATH: ${{ inputs.target_path }}
           ALLOW_OVERWRITE: ${{ inputs.allow_overwrite }}
           MAX_FILE_BYTES: ${{ inputs.max_file_bytes }}
+          BUILD_INFO: ${{ inputs.build_info }}
+          BUILD_NAME: ${{ inputs.build_name || github.event.repository.name }}
+          BUILD_NUMBER: ${{ inputs.build_number || format('{0}.{1}', github.run_number, github.run_attempt) }}
+          BUILD_URL: ${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
           BASH_ENV: ""
           ENV: ""
           SHELLOPTS: ""
@@ -512,7 +535,7 @@ jobs:
         run: |
           set +xv
           case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
-          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 STEP_PATH="$PATH" LIB="$LIB" LIB_HASH="$LIB_HASH" EXPECT_MANIFEST_SHA256="$EXPECT_MANIFEST_SHA256" PUBLISH_BASE_URL="$PUBLISH_BASE_URL" PUBLISH_REPOSITORY="$PUBLISH_REPOSITORY" PUBLISH_TARGET_PATH="$PUBLISH_TARGET_PATH" ALLOW_OVERWRITE="$ALLOW_OVERWRITE" MAX_FILE_BYTES="$MAX_FILE_BYTES" GITHUB_OUTPUT="$GITHUB_OUTPUT" GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_TOOL_CACHE="$RUNNER_TOOL_CACHE" CI="$CI" \
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 STEP_PATH="$PATH" LIB="$LIB" LIB_HASH="$LIB_HASH" EXPECT_MANIFEST_SHA256="$EXPECT_MANIFEST_SHA256" PUBLISH_BASE_URL="$PUBLISH_BASE_URL" PUBLISH_REPOSITORY="$PUBLISH_REPOSITORY" PUBLISH_TARGET_PATH="$PUBLISH_TARGET_PATH" ALLOW_OVERWRITE="$ALLOW_OVERWRITE" MAX_FILE_BYTES="$MAX_FILE_BYTES" BUILD_INFO="$BUILD_INFO" BUILD_NAME="$BUILD_NAME" BUILD_NUMBER="$BUILD_NUMBER" BUILD_URL="$BUILD_URL" GITHUB_OUTPUT="$GITHUB_OUTPUT" GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_TOOL_CACHE="$RUNNER_TOOL_CACHE" CI="$CI" \
             /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
           [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
           [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
@@ -544,6 +567,10 @@ jobs:
           PUBLISH_TARGET_PATH: ${{ inputs.target_path }}
           ALLOW_OVERWRITE: ${{ inputs.allow_overwrite }}
           MAX_FILE_BYTES: ${{ inputs.max_file_bytes }}
+          BUILD_INFO: ${{ inputs.build_info }}
+          BUILD_NAME: ${{ inputs.build_name || github.event.repository.name }}
+          BUILD_NUMBER: ${{ inputs.build_number || format('{0}.{1}', github.run_number, github.run_attempt) }}
+          BUILD_URL: ${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
           ARTIFACTORY_TOKEN: ${{ secrets.artifactory_token }}
           ARTIFACTORY_USER: ${{ secrets.artifactory_user }}
           ARTIFACTORY_PASSWORD: ${{ secrets.artifactory_password }}
@@ -570,7 +597,7 @@ jobs:
         run: |
           set +xv
           case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
-          exec /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 -u LD_PRELOAD -u LD_LIBRARY_PATH -u LD_AUDIT -u DYLD_INSERT_LIBRARIES -u DYLD_LIBRARY_PATH /bin/bash --noprofile --norc -c 'set +xv -f +o posix; export STEP_PATH="$PATH"; keep=($1); shift; u=(); ok=0; seen=0; bad=0; m="CI_HELPERS_ENV_END.$$.$RANDOM.$RANDOM.$RANDOM"; while IFS= read -r -d "" e; do if [[ "$ok" == 1 ]]; then bad=1; elif [[ "$e" == "$m" ]]; then ok=1; elif [[ "$e" != *=* || "$e" == =* ]]; then bad=1; else n="${e%%=*}"; [[ "$n" != PATH ]] || seen=1; k=0; for a in "${keep[@]}"; do [[ "$n" != "$a" ]] || k=1; done; [[ "$k" == 1 ]] || u+=(-u "$n"); fi; done < <(/usr/bin/env -0 && printf "%s\0" "$m"); [[ "$ok" == 1 && "$seen" == 1 && "$bad" == 0 ]] || { echo "::error::could not list the environment, or it holds an entry env -u cannot remove; nothing runs."; exit 1; }; exec /usr/bin/env "${u[@]}" PATH=/usr/bin:/bin LANG=C.UTF-8 "$@"' ci-helpers-env 'HOME STEP_PATH LIB LIB_HASH EXPECT_MANIFEST_SHA256 PUBLISH_BASE_URL PUBLISH_REPOSITORY PUBLISH_TARGET_PATH ALLOW_OVERWRITE MAX_FILE_BYTES ARTIFACTORY_TOKEN ARTIFACTORY_USER ARTIFACTORY_PASSWORD GITHUB_OUTPUT GITHUB_STEP_SUMMARY GITHUB_ACTIONS RUNNER_TEMP CI' \
+          exec /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 -u LD_PRELOAD -u LD_LIBRARY_PATH -u LD_AUDIT -u DYLD_INSERT_LIBRARIES -u DYLD_LIBRARY_PATH /bin/bash --noprofile --norc -c 'set +xv -f +o posix; export STEP_PATH="$PATH"; keep=($1); shift; u=(); ok=0; seen=0; bad=0; m="CI_HELPERS_ENV_END.$$.$RANDOM.$RANDOM.$RANDOM"; while IFS= read -r -d "" e; do if [[ "$ok" == 1 ]]; then bad=1; elif [[ "$e" == "$m" ]]; then ok=1; elif [[ "$e" != *=* || "$e" == =* ]]; then bad=1; else n="${e%%=*}"; [[ "$n" != PATH ]] || seen=1; k=0; for a in "${keep[@]}"; do [[ "$n" != "$a" ]] || k=1; done; [[ "$k" == 1 ]] || u+=(-u "$n"); fi; done < <(/usr/bin/env -0 && printf "%s\0" "$m"); [[ "$ok" == 1 && "$seen" == 1 && "$bad" == 0 ]] || { echo "::error::could not list the environment, or it holds an entry env -u cannot remove; nothing runs."; exit 1; }; exec /usr/bin/env "${u[@]}" PATH=/usr/bin:/bin LANG=C.UTF-8 "$@"' ci-helpers-env 'HOME STEP_PATH LIB LIB_HASH EXPECT_MANIFEST_SHA256 PUBLISH_BASE_URL PUBLISH_REPOSITORY PUBLISH_TARGET_PATH ALLOW_OVERWRITE MAX_FILE_BYTES BUILD_INFO BUILD_NAME BUILD_NUMBER BUILD_URL ARTIFACTORY_TOKEN ARTIFACTORY_USER ARTIFACTORY_PASSWORD GITHUB_OUTPUT GITHUB_STEP_SUMMARY GITHUB_ACTIONS RUNNER_TEMP CI' \
             /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
           [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
           [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
