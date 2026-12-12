@@ -3775,7 +3775,15 @@ answer over 1 MiB is refused. Each upload is a checksum deploy: a `PUT` with
 `X-Checksum-Deploy`, `X-Checksum-Sha256` and `X-Checksum-Sha1` and no body,
 then, when Artifactory does not hold that content yet, the file with the same
 headers, which Artifactory checks. The read-back (`GET /api/storage/...`)
-must show the file's sha256, sha1 and size. Build-info is not published.
+must show the file's sha256, sha1 and size.
+
+With `build_info: true`, the same step then publishes a JFrog build-info
+(`PUT /api/build`) once every file is uploaded and read back: `build_name`,
+`build_number`, the run URL, and each file with its path, sha256 and sha1. It
+is sent once: a 5xx, a redirect or a lost answer fails the run with
+`published: true` and `build_info: false`, and a message to look at the build
+in Artifactory before running again. A failed upload sends no build-info. The
+deploy user needs deploy permission on builds as well.
 
 Inputs:
 - `source_pattern` (string, required) -- the files to upload, one glob per line, relative to `working_directory` (`dist/*.tar.gz`). Files are uploaded flat into `target_path`
@@ -3786,6 +3794,8 @@ Inputs:
 - `max_file_bytes` (number, default `2147483648`) -- the largest file taken
 - `working_directory` (string, default `"."`)
 - `build_command` (string, default `""`) -- run before the files are collected, e.g. `make dist`
+- `build_info` (boolean, default `false`) -- also publish a build-info for the uploaded files
+- `build_name` (string, default `""`, which is the caller's repository name), `build_number` (string, default `""`, which is `<run_number>.<run_attempt>`) -- letters, digits and `._+~-`
 - `dry_run` (boolean, default `false`) -- every check, and Artifactory asked whether a file exists; nothing is uploaded
 - `environment` (string, default `""`) -- GitHub Environment for the `publish` job, not used by a dry run
 - `runner`, `publish_runner` (string, default `ubuntu-latest`)
@@ -3797,7 +3807,7 @@ Secrets (pass one form):
 - `artifactory_token` -- an access token with deploy permission on the repository, sent as a bearer token
 - `artifactory_user` and `artifactory_password` -- basic auth; the password may be an API key
 
-Outputs: `published` (`true` or `false`), `files`, `uploaded`, `manifest_sha256`.
+Outputs: `published` (`true` or `false`), `files`, `uploaded`, `build_info` (`true` or `false`), `manifest_sha256`.
 
 Refused before anything is sent: a pattern that is absolute, holds `..` or
 matches nothing, a match that is a folder or a symlink, two files with one

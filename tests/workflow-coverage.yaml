@@ -553,9 +553,12 @@ notes:
     before any upload, a 5xx, a redirect, a non-JSON answer, JSON nested too
     deep to parse and a lost answer
     are sent once and reported as unsure, a 429 is waited out, a wrong token
-    fails, and the credential is in no log. What no test here reaches is an
-    upload to a real Artifactory: its checksum-deploy and storage answers for
-    a real repository, a real token's permissions, the `environment` input
+    fails, and the credential is in no log. With `build_info` the
+    build-info is PUT once after every file reads back, with each file's
+    sha256 and sha1, and a 5xx or a lost answer to it is reported as unsure.
+    What no test here reaches is an upload to a real Artifactory: its
+    checksum-deploy, storage and build-info answers for a real repository, a
+    real token's permissions, the `environment` input
     with a real GitHub Environment, and a `publish_runner` that is not Ubuntu.
   ssh-deploy.yml: >-
     Driven as a dry run on `tests/fixtures/ssh-deploy`: `php_version`, a

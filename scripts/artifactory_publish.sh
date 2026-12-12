@@ -34,6 +34,11 @@
 #   ALLOW_OVERWRITE        plan, publish: true replaces a file that exists.
 #                          Default false
 #   MAX_FILE_BYTES         all: the largest file taken. Default 2147483648
+#   BUILD_INFO             plan, publish: true also publishes build-info
+#                          after every file is uploaded. Default false
+#   BUILD_NAME             plan, publish: the build name, with BUILD_INFO
+#   BUILD_NUMBER           plan, publish: the build number, with BUILD_INFO
+#   BUILD_URL              plan, publish: the run URL, with BUILD_INFO
 #                          None of these is named ARTIFACTORY_* or JFROG_*.
 #   ARTIFACTORY_TOKEN      publish: an access token, or
 #   ARTIFACTORY_USER       publish: a user and
@@ -46,8 +51,8 @@
 #              variables set here, a PATH that holds no program, a private
 #              HOME that is removed on exit, and nothing on stdin.
 #
-#              Writes `files`, `uploaded` and `published` to GITHUB_OUTPUT
-#              when it is set.
+#              Writes `files`, `uploaded`, `published` and `build_info` to
+#              GITHUB_OUTPUT when it is set.
 # USAGE: env SOURCE_PATTERNS='dist/*.zip' WORK_DIR=. OUT_DIR=/tmp/out bash scripts/artifactory_publish.sh stage
 #        env PAYLOAD_DIR=... MANIFEST=... EXPECT_MANIFEST_SHA256=... PUBLISH_BASE_URL=... \
 #          PUBLISH_REPOSITORY=... PUBLISH_TARGET_PATH=... bash scripts/artifactory_publish.sh plan
@@ -184,11 +189,12 @@ check_settings() {
     || fail "the manifest is not the one the pack job made: its sha256 differs"
   [[ -n "${PUBLISH_BASE_URL:-}" ]] || fail "artifactory_url is empty; it is https://<host>/artifactory"
   [[ -n "${PUBLISH_REPOSITORY:-}" ]] || fail "repository is empty"
-  case "${PUBLISH_BASE_URL}${PUBLISH_REPOSITORY}${PUBLISH_TARGET_PATH:-}" in
-    *[[:cntrl:]]*|*[[:space:]]*) fail "artifactory_url, repository or target_path holds white space or a control character" ;;
+  case "${PUBLISH_BASE_URL}${PUBLISH_REPOSITORY}${PUBLISH_TARGET_PATH:-}${BUILD_NAME:-}${BUILD_NUMBER:-}${BUILD_URL:-}" in
+    *[[:cntrl:]]*|*[[:space:]]*) fail "artifactory_url, repository, target_path, build_name, build_number or the build URL holds white space or a control character" ;;
   esac
   args=("base=$PUBLISH_BASE_URL" "repo=$PUBLISH_REPOSITORY" "target=${PUBLISH_TARGET_PATH:-}" "payload=$PAYLOAD_DIR"
-    "manifest=$MANIFEST" "max=$limit" "overwrite=${ALLOW_OVERWRITE:-false}")
+    "manifest=$MANIFEST" "max=$limit" "overwrite=${ALLOW_OVERWRITE:-false}" "build=${BUILD_INFO:-false}"
+    "build_name=${BUILD_NAME:-}" "build_number=${BUILD_NUMBER:-}" "build_url=${BUILD_URL:-}")
   py="$(python_bin system)"
   checked="$("$py" -I "$api_script" check "${args[@]}")" || fail "the settings or the files were refused (above); nothing was sent"
   files="$(sed -n 's/^files=//p' <<< "$checked" | tail -n 1)"
@@ -201,6 +207,7 @@ describe() {
   echo "target: $PUBLISH_REPOSITORY/${PUBLISH_TARGET_PATH:-}"
   echo "files: $files ($bytes bytes)"
   echo "allow_overwrite: ${ALLOW_OVERWRITE:-false}"
+  if [[ "${BUILD_INFO:-false}" == true ]]; then echo "build-info: ${BUILD_NAME:-} ${BUILD_NUMBER:-}"; fi
 }
 
 # A private directory for the one process with the credential: its HOME,
@@ -256,6 +263,7 @@ plan() {
   output "files=$files"
   output "uploaded=0"
   output "published=false"
+  output "build_info=false"
   summary "### Artifactory publish" "" "- Target: \`$PUBLISH_REPOSITORY/${PUBLISH_TARGET_PATH:-}\`" "- Files: $files" \
     "" "Checked. This step sent nothing."
 }
@@ -283,16 +291,28 @@ publish() {
   [[ "$uploaded" =~ ^[0-9]+$ ]] || uploaded=0
   output "files=$files"
   output "uploaded=$uploaded"
+  # Every file uploaded and read back: published, even when the build-info
+  # after it fails.
+  if grep -qx 'state=uploaded' "$api_home/stdout"; then output "published=true"; else output "published=false"; fi
+  if grep -qx 'build_info=true' "$api_home/stdout"; then output "build_info=true"; else output "build_info=false"; fi
   if [[ "$rc" != 0 ]] || ! grep -qx 'state=done' "$api_home/stdout"; then
-    output "published=false"
+    if grep -qx 'unsure=build-info' "$api_home/stdout"; then
+      fail "every file was uploaded, but the build-info PUT got no clear answer and is not sent again (above). Look at build ${BUILD_NAME:-} ${BUILD_NUMBER:-} in Artifactory before running again."
+    fi
+    if grep -qx 'state=uploaded' "$api_home/stdout"; then
+      fail "every file was uploaded, but the build-info was not published (above)."
+    fi
     if grep -qx 'unsure=upload' "$api_home/stdout"; then
       fail "the publish failed (above) after $uploaded of $files file(s) were uploaded: one more upload got no clear answer and is not sent again, so the target may have changed. Look at $PUBLISH_REPOSITORY/${PUBLISH_TARGET_PATH:-} in Artifactory before running again."
     fi
     fail "the publish failed (above). $uploaded of $files file(s) were uploaded before it failed."
   fi
-  output "published=true"
   summary "" "Published $files file(s) to \`$PUBLISH_REPOSITORY/${PUBLISH_TARGET_PATH:-}\`."
   echo "::notice::Published $files file(s) to $PUBLISH_REPOSITORY/${PUBLISH_TARGET_PATH:-}"
+  if [[ "${BUILD_INFO:-false}" == true ]]; then
+    summary "" "Recorded build-info \`${BUILD_NAME:-} ${BUILD_NUMBER:-}\`."
+    echo "::notice::Recorded build-info ${BUILD_NAME:-} ${BUILD_NUMBER:-}"
+  fi
 }
 
 case "${1:-}" in

@@ -16,7 +16,13 @@ fault applies to the first PUT that carries the file: `5xx` answers 500,
 `redirect` 302 to another host, `nojson` 201 with text, `deep`
 201 with JSON nested past Python's recursion limit, `drop` closes the
 connection with no answer (after storing the file), `429` answers 429 once
-and then serves, `lie` stores other bytes than were sent. `none`: no fault.
+and then serves, `lie` stores other bytes than were sent. `build-5xx` and
+`build-drop` apply to the build-info PUT instead. `none`: no fault.
+
+PUT /api/build takes a build-info: refused with 400 unless it names the
+build, its number, its URL and, for each artifact, a sha256 and a sha1 of a
+file that is stored at its path; else 204 with no body. Its body is the
+next line of the log, after `BODY `.
 
 Each request is one line in the log: method, path, whether it carried the
 credential, and `deploy` for a checksum deploy. The port it listens on is
@@ -90,7 +96,11 @@ class Handler(BaseHTTPRequestHandler):
         deploy = self.headers.get("X-Checksum-Deploy") == "true"
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length) if length else b""
-        log_out.write(f"PUT {self.path} {'auth' if ok else 'anon'}{' deploy' if deploy else ''}\n")
+        if key != "api/build":
+            log_out.write(f"PUT {self.path} {'auth' if ok else 'anon'}{' deploy' if deploy else ''}\n")
+        if key == "api/build":
+            log_out.write(f"PUT {self.path} {'auth' if ok else 'anon'} build\n")
+            return self.build(ok, body)
         if key is None or "/" not in key:
             return self.send(400, {"errors": [{"status": 400, "message": "bad path"}]})
         if not ok:
@@ -131,6 +141,34 @@ class Handler(BaseHTTPRequestHandler):
         files[key] = body
         by_sha[sha256] = body
         return self.send(201, {"repo": key.split("/")[0], "checksums": {"sha256": sha256}})
+
+
+    def build(self, ok, body):
+        if not ok:
+            return self.send(401, {"errors": [{"status": 401, "message": "Bad credentials"}]})
+        if fault == "build-5xx":
+            return self.send(500, {"errors": [{"status": 500, "message": "boom"}]})
+        if fault == "build-drop":
+            self.close_connection = True
+            self.connection.shutdown(2)
+            return None
+        log_out.write(f"BODY {body.decode('ascii', 'replace')}\n")
+        try:
+            doc = json.loads(body)
+            good = all(isinstance(doc.get(k), str) and doc[k] for k in ("name", "number", "url", "started"))
+            arts = doc["modules"][0]["artifacts"]
+            for a in arts:
+                data = files.get(a["originalDeploymentRepo"] + "/" + a["path"])
+                good = good and data is not None and a["sha256"] == hashlib.sha256(data).hexdigest() \
+                    and a["sha1"] == hashlib.new(SHA1, data).hexdigest()
+            good = good and bool(arts)
+        except (ValueError, KeyError, IndexError, TypeError):
+            good = False
+        if not good:
+            return self.send(400, {"errors": [{"status": 400, "message": "bad build-info"}]})
+        self.send_response(204)
+        self.end_headers()
+        return None
 
 
 server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
