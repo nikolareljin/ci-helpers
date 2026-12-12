@@ -2372,6 +2372,121 @@ jobs:
       match_git_basic_authorization: ${{ secrets.MATCH_GIT_BASIC_AUTHORIZATION }}
 ```
 
+## dependency-audit.yml
+
+Workflow: `.github/workflows/dependency-audit.yml`
+
+Purpose: Run the per-language dependency auditors a project's lockfiles call
+for, with one severity threshold for all of them.
+
+| Auditor | Selected by | Tool |
+|---|---|---|
+| `npm` | `package-lock.json`, `npm-shrinkwrap.json` | `npm audit --package-lock-only` |
+| `pnpm` | `pnpm-lock.yaml` | `pnpm audit`, `PNPM_VERSION` and `PNPM_SHA512` through corepack |
+| `pip` | `requirements.txt`, every line pinned | pip-audit `--no-deps`, `PIP_AUDIT_VERSION` |
+| `cargo` | `Cargo.lock` | cargo-audit, `CARGO_AUDIT_VERSION` |
+| `composer` | `composer.lock` | `composer audit --locked` |
+| `bundler` | `Gemfile.lock` | bundle-audit, `BUNDLER_AUDIT_VERSION` |
+
+The auditors are pinned in the library's `toolchain-pins.env`. bundle-audit
+and the one gem it needs (thor) are downloaded from rubygems.org and checked
+against `BUNDLER_AUDIT_GEM_SHA256` and `THOR_GEM_SHA256` before they are
+installed. npm, corepack, pipx, cargo, composer and gem are the runner's.
+
+No project code runs. Each auditor reads copies of the lockfiles in a
+directory under `RUNNER_TEMP`, so a `setup.py`, a Composer plugin or script, a
+`.cargo/config.toml`, an `.npmrc` or a `packageManager` field has nothing to
+act on. pip-audit reads `requirements.txt` with `--no-deps --disable-pip` and
+installs nothing, so every line must be a requirement with a version
+specifier, optional `; markers` and `--hash=algo:hex`. Any other line (an
+option such as `-r` or `--index-url`, a URL, a path) fails the job, and a
+requirement pip-audit cannot audit (a URL, a package not on PyPI) is an
+`unknown` finding. A project with only
+`pyproject.toml` is not audited (`auto` skips it, `auditors: pip` fails).
+composer runs with `--no-plugins --no-scripts`, `cargo install` with its own
+`CARGO_HOME`, and pnpm is the pinned version, its download checked against
+`PNPM_SHA512`, with the pnpmfile ignored, the registry set to
+registry.npmjs.org and no `pnpm-workspace.yaml`. An auditor's environment is
+an allowlist (`PATH`, `HOME`, locale, temp and proxy settings): no `GITHUB_*`
+variable and no token reaches it.
+
+Severity comes from each auditor's report: npm, pnpm and composer give one,
+bundle-audit gives a criticality or a CVSS score, cargo-audit gives a CVSS
+vector, which is scored when it is v3 (a v4 vector is not). pip-audit gives
+none, and some advisories have no score: those findings are `unknown` and fail
+the job unless `fail_on_unknown: false`.
+
+The job asks for `contents: read` only, so a caller grants nothing new. It
+exits non-zero on a finding at or above `severity`, and also when an auditor
+does not run or `auto` finds no lockfile, so a green job always audited
+something.
+
+Inputs:
+
+- `runner` (string, default `ubuntu-latest`)
+- `working_directory` (string, default `"."`)
+- `auditors` (string, default `auto`) -- `auto`, or a comma-separated list
+  of the names above. A named auditor without its lockfile fails the job.
+- `severity` (string, default `high`) -- `low`, `moderate`, `high` or
+  `critical`; `medium` reads as `moderate`. Any other word fails the job.
+- `fail_on_unknown` (boolean, default `true`)
+
+The report is never a workflow artifact: the library's publication check
+refuses scanner output. To see the findings in the Security tab, call
+`dependency-audit-sarif.yml` instead.
+
+```yaml
+jobs:
+  audit:
+    permissions:
+      contents: read
+    uses: nikolareljin/ci-helpers/.github/workflows/dependency-audit.yml@production
+    with:
+      severity: high
+```
+
+## dependency-audit-sarif.yml
+
+Workflow: `.github/workflows/dependency-audit-sarif.yml`
+
+Purpose: `dependency-audit.yml` with its findings sent to code scanning from
+the same job. Same auditors and exit codes.
+
+Inputs:
+
+- `runner` (string, default `ubuntu-latest`)
+- `working_directory` (string, default `"."`)
+- `auditors` (string, default `auto`) -- as in `dependency-audit.yml`.
+- `severity` (string, default `high`) -- as in `dependency-audit.yml`.
+- `fail_on_unknown` (boolean, default `true`) -- an `unknown` finding let
+  through is also left out of the report.
+- `category` (string, default `dependency-audit`) -- the code scanning
+  category, so this report does not replace another tool's.
+
+The report holds the findings that fail the job, located at the lockfile. It
+is written under `RUNNER_TEMP`, outside the checkout, and uploaded with
+`github/codeql-action/upload-sarif` only when the audit step reports that it
+wrote it in this run (also when findings fail the job), so a
+`dependency-audit.sarif` in the repository is never sent.
+
+It is a separate workflow because it declares `security-events: write` (and
+`actions: read`, which a private repository needs for the upload). A called
+workflow's permissions are checked against the caller's when the call loads,
+so callers of `dependency-audit.yml` grant `contents: read` only. A caller of
+this one grants all three:
+
+```yaml
+jobs:
+  audit:
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    uses: nikolareljin/ci-helpers/.github/workflows/dependency-audit-sarif.yml@production
+    with:
+      severity: high
+```
+
 ## trivy-scan.yml
 
 Workflow: `.github/workflows/trivy-scan.yml`

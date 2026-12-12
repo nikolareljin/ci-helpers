@@ -110,9 +110,12 @@ any advisory it reports; only `npm audit` and `pnpm audit` (`pnpm-scan.yml`,
 `audit_level`) take a threshold. To change the auditor's flags, call the scan
 workflow directly and set its `audit_command`.
 
-For a severity threshold, SARIF in the Security tab, or a lockfile this list
-does not cover (Bundler's `Gemfile.lock` among them), add
-[`trivy-scan.yml`](workflows.md#trivy-scanyml) as a sibling job. Trivy finds
+For one severity threshold across every auditor, SARIF in the Security tab,
+or Bundler's `Gemfile.lock`, add
+[`dependency-audit.yml`](workflows.md#dependency-audityml) as a sibling job; it
+asks for `contents: read` only. `dependency-audit-sarif.yml` is the same audit
+with the Security tab upload, and asks for `security-events: write`.
+Or add [`trivy-scan.yml`](workflows.md#trivy-scanyml) as a sibling job. Trivy finds
 every lockfile under `scan_path` itself; `severity` is the threshold and
 `fail_on_findings` makes it fail the run. It needs `security-events: write`,
 which is why it is not a `run_audit` job: a called workflow's permissions are

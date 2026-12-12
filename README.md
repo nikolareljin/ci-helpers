@@ -1,4 +1,4 @@
-![ci-helpers - shared GitHub Actions workflows for CI/CD. 106 reusable workflows, 28 stack presets, 14 actions.](docs/assets/hero.svg)
+![ci-helpers - shared GitHub Actions workflows for CI/CD. 108 reusable workflows, 28 stack presets, 14 actions.](docs/assets/hero.svg)
 
 [![Latest Release](https://img.shields.io/github/v/release/nikolareljin/ci-helpers?style=flat-square&logo=github&color=2ea44f&label=release)](https://github.com/nikolareljin/ci-helpers/releases/latest)
 [![License](https://img.shields.io/github/license/nikolareljin/ci-helpers?style=flat-square)](LICENSE)
@@ -111,6 +111,8 @@ jobs:
 - `.github/workflows/vue-scan.yml`: reusable Vue scan workflow (lint/test/build/audit)
 - `.github/workflows/docker-scan.yml`: reusable Docker scan workflow (Trivy; Snyk disabled)
 - `.github/workflows/trivy-scan.yml`: reusable Trivy scan workflow
+- `.github/workflows/dependency-audit.yml`: per-language dependency auditors picked by lockfile, one severity threshold
+- `.github/workflows/dependency-audit-sarif.yml`: the same audit with its SARIF report sent to code scanning (needs `security-events: write`)
 - `.github/workflows/gitleaks-scan.yml`: reusable Gitleaks scan workflow
 - `.github/workflows/foxguard-scan.yml`: reusable Foxguard static-analysis workflow
 - `.github/workflows/workflow-lint.yml`: actionlint plus duplicate-trigger and concurrency checks for the caller's own workflows
