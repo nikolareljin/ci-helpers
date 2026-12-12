@@ -416,6 +416,17 @@ refused b8 "a build name '..' is refused" "build_name is empty"
 run b9 plan $(settings) BUILD_INFO=true BUILD_NAME="$(printf 'a%.0s' $(seq 1 201))" BUILD_NUMBER=1 BUILD_URL=https://github.com/o/r/actions/runs/1
 refused b9 "a build name over 200 characters is refused" "over 200 characters"
 # shellcheck disable=SC2046
+run b10 plan $(settings) BUILD_INFO=true BUILD_NAME="$(printf 'a%.0s' $(seq 1 200))" BUILD_NUMBER=1 BUILD_URL=https://github.com/o/r/actions/runs/1
+if [[ "$rc" != 0 ]]; then bad "a build name of 200 characters: exit $rc"; show b10
+else echo "ok   a build name of 200 characters is taken"; fi
+# shellcheck disable=SC2046
+run b11 plan $(settings) BUILD_NAME="my app" BUILD_NUMBER=1
+if [[ "$rc" != 0 ]]; then bad "a build_name with a space and no build_info: exit $rc"; show b11
+else echo "ok   build_name is not checked when build_info is off"; fi
+# shellcheck disable=SC2046
+run b12 plan $(settings) BUILD_INFO=true BUILD_NAME="my app" BUILD_NUMBER=1 BUILD_URL=https://github.com/o/r/actions/runs/1
+refused b12 "a build name with a space is refused with build_info" "build_name, build_number or the build URL holds white space"
+# shellcheck disable=SC2046
 run b6 plan $(settings) BUILD_INFO=yes
 refused b6 "a build_info that is not a boolean is refused" "build_info must be true or false"
 for f in build-5xx build-drop; do

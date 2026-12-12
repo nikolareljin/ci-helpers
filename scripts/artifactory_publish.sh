@@ -189,9 +189,15 @@ check_settings() {
     || fail "the manifest is not the one the pack job made: its sha256 differs"
   [[ -n "${PUBLISH_BASE_URL:-}" ]] || fail "artifactory_url is empty; it is https://<host>/artifactory"
   [[ -n "${PUBLISH_REPOSITORY:-}" ]] || fail "repository is empty"
-  case "${PUBLISH_BASE_URL}${PUBLISH_REPOSITORY}${PUBLISH_TARGET_PATH:-}${BUILD_NAME:-}${BUILD_NUMBER:-}${BUILD_URL:-}" in
-    *[[:cntrl:]]*|*[[:space:]]*) fail "artifactory_url, repository, target_path, build_name, build_number or the build URL holds white space or a control character" ;;
+  case "${PUBLISH_BASE_URL}${PUBLISH_REPOSITORY}${PUBLISH_TARGET_PATH:-}" in
+    *[[:cntrl:]]*|*[[:space:]]*) fail "artifactory_url, repository or target_path holds white space or a control character" ;;
   esac
+  # The build_* values are read only with BUILD_INFO=true, as in the API script.
+  if [[ "${BUILD_INFO:-false}" == true ]]; then
+    case "${BUILD_NAME:-}${BUILD_NUMBER:-}${BUILD_URL:-}" in
+      *[[:cntrl:]]*|*[[:space:]]*) fail "build_name, build_number or the build URL holds white space or a control character" ;;
+    esac
+  fi
   args=("base=$PUBLISH_BASE_URL" "repo=$PUBLISH_REPOSITORY" "target=${PUBLISH_TARGET_PATH:-}" "payload=$PAYLOAD_DIR"
     "manifest=$MANIFEST" "max=$limit" "overwrite=${ALLOW_OVERWRITE:-false}" "build=${BUILD_INFO:-false}"
     "build_name=${BUILD_NAME:-}" "build_number=${BUILD_NUMBER:-}" "build_url=${BUILD_URL:-}")
