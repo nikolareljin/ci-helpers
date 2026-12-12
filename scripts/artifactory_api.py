@@ -52,7 +52,7 @@ the credential is blanked in it.
 
 Only a 429 is tried again, after its Retry-After. A write (any PUT) that
 gets no answer, a 5xx, a redirect or an answer that is not JSON (or, for
-the build-info, not an empty 204) is not sent again: Artifactory may have
+the build-info, not an empty 200, 201 or 204) is not sent again: Artifactory may have
 taken it. The message says so and unsure=upload or unsure=build-info is
 printed.
 
@@ -257,9 +257,9 @@ def settings(args):
     build = None
     if args["build"] == "true":
         if not BUILD_NAME_RE.fullmatch(args["build_name"]) or args["build_name"] in (".", ".."):
-            raise Failed("build_name is empty, '.' or '..', or has a character other than letters, digits and '._+~-'")
+            raise Failed("build_name is empty, '.' or '..', over 200 characters, or has a character other than letters, digits and '._+~-'")
         if not BUILD_NAME_RE.fullmatch(args["build_number"]) or args["build_number"] in (".", ".."):
-            raise Failed("build_number is empty, '.' or '..', or has a character other than letters, digits and '._+~-'")
+            raise Failed("build_number is empty, '.' or '..', over 200 characters, or has a character other than letters, digits and '._+~-'")
         if len(args["build_url"]) > 500 or not BUILD_URL_RE.fullmatch(args["build_url"]):
             raise Failed("the build URL is not https://<host>/<path> (an ASCII host name, a plain path)")
         build = {"name": args["build_name"], "number": args["build_number"], "url": args["build_url"]}
@@ -327,8 +327,8 @@ class Api:
 
         source is a file to send, body bytes to send. Only a 429 is tried
         again. For a write, no answer, a 5xx, a redirect, an answer that is
-        too long and a 2xx that is not JSON raise Unsure; a 204 with no body
-        is taken for a write of body.
+        too long and a 2xx that is not JSON raise Unsure; a 200, 201 or 204
+        with no body is taken for a write of body.
         """
         what = f"{method} {clean(self.conf['netloc'] + path)}"
         maybe = " It is not sent again: Artifactory may have taken it, and the " + \
@@ -376,7 +376,7 @@ class Api:
                 text = f"{what}: the server answered {status}{message(data)}"
                 raise Unsure(text + "." + maybe) if write else Failed(text)
             parsed = parse_json(data)
-            if write and body is not None and status == 204 and not data.strip():
+            if write and body is not None and status in (200, 201, 204) and not data.strip():
                 return status, None
             if write and 200 <= status < 300 and not isinstance(parsed, dict):
                 raise Unsure(f"{what}: the server answered {status} with no JSON.{maybe}")

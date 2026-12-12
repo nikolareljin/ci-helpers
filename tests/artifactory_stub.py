@@ -17,7 +17,8 @@ fault applies to the first PUT that carries the file: `5xx` answers 500,
 201 with JSON nested past Python's recursion limit, `drop` closes the
 connection with no answer (after storing the file), `429` answers 429 once
 and then serves, `lie` stores other bytes than were sent. `build-5xx` and
-`build-drop` apply to the build-info PUT instead. `none`: no fault.
+`build-drop` apply to the build-info PUT instead; `build-403` refuses it,
+`build-200` and `build-201` take it with that status and no body. `none`: no fault.
 
 PUT /api/build takes a build-info: refused with 400 unless it names the
 build, its number, its URL and, for each artifact, a sha256 and a sha1 of a
@@ -148,6 +149,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(401, {"errors": [{"status": 401, "message": "Bad credentials"}]})
         if fault == "build-5xx":
             return self.send(500, {"errors": [{"status": 500, "message": "boom"}]})
+        if fault == "build-403":
+            return self.send(403, {"errors": [{"status": 403, "message": "no build deploy"}]})
         if fault == "build-drop":
             self.close_connection = True
             self.connection.shutdown(2)
@@ -166,7 +169,8 @@ class Handler(BaseHTTPRequestHandler):
             good = False
         if not good:
             return self.send(400, {"errors": [{"status": 400, "message": "bad build-info"}]})
-        self.send_response(204)
+        self.send_response({"build-200": 200, "build-201": 201}.get(fault, 204))
+        self.send_header("Content-Length", "0")
         self.end_headers()
         return None
 

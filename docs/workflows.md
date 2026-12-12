@@ -3795,7 +3795,7 @@ Inputs:
 - `working_directory` (string, default `"."`)
 - `build_command` (string, default `""`) -- run before the files are collected, e.g. `make dist`
 - `build_info` (boolean, default `false`) -- also publish a build-info for the uploaded files
-- `build_name` (string, default `""`, which is the caller's repository name), `build_number` (string, default `""`, which is `<run_number>.<run_attempt>`) -- letters, digits and `._+~-`; set `build_name` for an event whose payload names no repository
+- `build_name` (string, default `""`, which is the caller's repository name), `build_number` (string, default `""`, which is `<run_number>.<run_attempt>`) -- up to 200 of letters, digits and `._+~-`; set `build_name` for an event whose payload names no repository
 - `dry_run` (boolean, default `false`) -- every check, and Artifactory asked whether a file exists; nothing is uploaded
 - `environment` (string, default `""`) -- GitHub Environment for the `publish` job, not used by a dry run
 - `runner`, `publish_runner` (string, default `ubuntu-latest`)

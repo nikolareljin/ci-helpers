@@ -413,6 +413,9 @@ else echo "ok   a build name that starts with '.' (the .github repository) is ta
 run b8 plan $(settings) BUILD_INFO=true BUILD_NAME=.. BUILD_NUMBER=1 BUILD_URL=https://github.com/o/r/actions/runs/1
 refused b8 "a build name '..' is refused" "build_name is empty"
 # shellcheck disable=SC2046
+run b9 plan $(settings) BUILD_INFO=true BUILD_NAME="$(printf 'a%.0s' $(seq 1 201))" BUILD_NUMBER=1 BUILD_URL=https://github.com/o/r/actions/runs/1
+refused b9 "a build name over 200 characters is refused" "over 200 characters"
+# shellcheck disable=SC2046
 run b6 plan $(settings) BUILD_INFO=yes
 refused b6 "a build_info that is not a boolean is refused" "build_info must be true or false"
 for f in build-5xx build-drop; do
@@ -427,6 +430,26 @@ for f in build-5xx build-drop; do
     echo "ok   a build-info answered with ${f#build-} is sent once and reported as unsure; the files stay published"
   fi
 done
+for f in build-200 build-201; do
+  server "$f" "$f"
+  # shellcheck disable=SC2046
+  run "$f" publish $(settings) "${build_env[@]}" ARTIFACTORY_TOKEN="$token"
+  if [[ "$rc" != 0 || "$(out "$f" published)" != true || "$(out "$f" build_info)" != true ]]; then
+    bad "a build-info answered ${f#build-} with no body: exit $rc, build_info '$(out "$f" build_info)'"; show "$f"
+  else
+    echo "ok   a build-info answered ${f#build-} with no body is taken"
+  fi
+done
+server build-403 build-403
+# shellcheck disable=SC2046
+run build-403 publish $(settings) "${build_env[@]}" ARTIFACTORY_TOKEN="$token"
+if [[ "$rc" != 1 || "$(out build-403 published)" != true || "$(out build-403 build_info)" != false ]] \
+    || ! grep -q "Deploy permission on builds is needed" "$work/build-403.log" \
+    || ! grep -q "every file was uploaded, but the build-info was not published" "$work/build-403.log"; then
+  bad "a build-info refused with 403: exit $rc"; show build-403
+else
+  echo "ok   a build-info refused with 403 says build deploy permission is needed; the files stay published"
+fi
 server bf 5xx
 # shellcheck disable=SC2046
 run bf publish $(settings) "${build_env[@]}" ARTIFACTORY_TOKEN="$token"
