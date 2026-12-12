@@ -92,6 +92,9 @@ NETLOC_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}(:[0-9]{1,5})?", re.ASCI
 # The run URL in the build-info: https, an ASCII host, a plain path.
 BUILD_URL_RE = re.compile(r"https://[A-Za-z0-9][A-Za-z0-9.-]{0,252}(:[0-9]{1,5})?(/[A-Za-z0-9._~-]+)*/?", re.ASCII)
 BUILD_INFO_VERSION = "1.0.1"
+# A build name or number: it goes in the JSON body, never a path, so it may
+# start with '.' (a repository named .github), but is not '.' or '..'.
+BUILD_NAME_RE = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._+~-]{0,199}", re.ASCII)
 
 secrets = []
 
@@ -253,10 +256,10 @@ def settings(args):
         raise Failed("build_info must be true or false")
     build = None
     if args["build"] == "true":
-        if not NAME_RE.fullmatch(args["build_name"]):
-            raise Failed("build_name is empty or has a character other than letters, digits and '._+~-'")
-        if not NAME_RE.fullmatch(args["build_number"]):
-            raise Failed("build_number is empty or has a character other than letters, digits and '._+~-'")
+        if not BUILD_NAME_RE.fullmatch(args["build_name"]) or args["build_name"] in (".", ".."):
+            raise Failed("build_name is empty, '.' or '..', or has a character other than letters, digits and '._+~-'")
+        if not BUILD_NAME_RE.fullmatch(args["build_number"]) or args["build_number"] in (".", ".."):
+            raise Failed("build_number is empty, '.' or '..', or has a character other than letters, digits and '._+~-'")
         if len(args["build_url"]) > 500 or not BUILD_URL_RE.fullmatch(args["build_url"]):
             raise Failed("the build URL is not https://<host>/<path> (an ASCII host name, a plain path)")
         build = {"name": args["build_name"], "number": args["build_number"], "url": args["build_url"]}

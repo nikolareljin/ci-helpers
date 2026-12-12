@@ -406,6 +406,13 @@ refused b4 "a build URL that is not https is refused" "the build URL is not http
 run b5 plan $(settings) BUILD_INFO=true BUILD_NAME=app BUILD_NUMBER=1 BUILD_URL=https://gith$'\xc3\xbc'b.com/o/r
 refused b5 "a build URL with a host that is not ASCII is refused" "the build URL is not https://"
 # shellcheck disable=SC2046
+run b7 plan $(settings) BUILD_INFO=true BUILD_NAME=.github BUILD_NUMBER=1 BUILD_URL=https://github.com/o/.github/actions/runs/1
+if [[ "$rc" != 0 ]]; then bad "a build named after a .github repository: exit $rc"; show b7
+else echo "ok   a build name that starts with '.' (the .github repository) is taken"; fi
+# shellcheck disable=SC2046
+run b8 plan $(settings) BUILD_INFO=true BUILD_NAME=.. BUILD_NUMBER=1 BUILD_URL=https://github.com/o/r/actions/runs/1
+refused b8 "a build name '..' is refused" "build_name is empty"
+# shellcheck disable=SC2046
 run b6 plan $(settings) BUILD_INFO=yes
 refused b6 "a build_info that is not a boolean is refused" "build_info must be true or false"
 for f in build-5xx build-drop; do
