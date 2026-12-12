@@ -11,7 +11,7 @@ aws_deploy.sh ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL HOME L
 azure_deploy.sh ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL HOME LANG PATH TMPDIR  # runner OIDC
 gcp_deploy.sh ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL HOME LANG PATH TMPDIR  # runner OIDC
 netlify_deploy.sh HOME LANG NETLIFY_AUTH_TOKEN PATH TMPDIR  # netlify-deploy.yml secret
-artifactory_publish.sh ARTIFACTORY_PASSWORD ARTIFACTORY_TOKEN ARTIFACTORY_USER HOME IFS LANG PATH TMPDIR  # artifactory-publish.yml secrets
+artifactory_publish.sh ARTIFACTORY_PASSWORD ARTIFACTORY_TOKEN ARTIFACTORY_USER CI_HELPERS_TEST_TIMEOUT HOME IFS LANG PATH TMPDIR  # artifactory-publish.yml secrets; the tests' API timeout
 vscode_publish.sh LANG PATH  # set again for the REST client in its subshell
 browser_extension_publish.sh LANG PATH  # set again for the REST client in its subshell
 amazon_appstore.sh LANG PATH  # set again for the REST client in its subshell

@@ -78,7 +78,7 @@ set +xv
 # name would stay exported and hand its value to cp and python3. run_api
 # starts artifactory_api.py from an emptied environment.
 unset -v here nl cr token user password api_script api_home py cleanup_dir here_v limit args files bytes
-unset -v root out pattern rel hits hits_list match dir base names count rc uploaded existing checked tmp
+unset -v root out pattern rel hits hits_list match dir base names count rc uploaded existing checked tmp test_timeout
 unset -v LC_ALL
 export LC_ALL=C
 
@@ -234,11 +234,14 @@ private_home() {
 # environment is built here, not by env(1), so the credential is in no
 # argument list.
 run_api() {
+  local test_timeout="${CI_HELPERS_TEST_TIMEOUT:-}"
   (
     for here_v in $(compgen -e); do unset "$here_v" 2>/dev/null || true; done
     while read -r _ _ here_v; do unset -f "$here_v" 2>/dev/null || true; done < <(declare -Fx)
     unset here_v
     export PATH="$api_home/bin" HOME="$api_home" TMPDIR="$api_home/tmp" LANG=C.UTF-8
+    # Read by the API script for http://127.0.0.1 only (the tests' stand-in).
+    if [[ -n "$test_timeout" ]]; then export CI_HELPERS_TEST_TIMEOUT="$test_timeout"; fi
     if [[ "${3:-}" == credential ]]; then
       if [[ -n "$token" ]]; then export ARTIFACTORY_TOKEN="$token"; fi
       if [[ -n "$user" ]]; then export ARTIFACTORY_USER="$user"; fi

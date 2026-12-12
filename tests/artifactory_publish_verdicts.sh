@@ -340,14 +340,17 @@ run a4 plan $(settings) ALLOW_OVERWRITE=true
 if [[ "$rc" != 0 ]]; then bad "plan with allow_overwrite and files at the target: exit $rc"; show a4
 else echo "ok   plan with allow_overwrite passes over files that exist"; fi
 
-# Writes with no clear answer: sent once, reported as unsure.
-for f in 5xx redirect nojson deep drop; do
+build_env=(BUILD_INFO=true BUILD_NAME=example-app BUILD_NUMBER=12.1 BUILD_URL=https://github.com/example/app/actions/runs/99)
+# Writes with no clear answer: sent once, reported as unsure, no build-info.
+for f in 5xx redirect nojson deep drop empty201; do
   server "f-$f" "$f"
   # shellcheck disable=SC2046
-  run "f-$f" publish $(settings) ARTIFACTORY_TOKEN="$token"
+  run "f-$f" publish $(settings) "${build_env[@]}" ARTIFACTORY_TOKEN="$token"
   sent="$(grep -c '^PUT .* auth$' "$work/f-$f.reqs" || true)"
   if [[ "$rc" != 1 ]] || ! grep -q "the target may have changed" "$work/f-$f.log" \
-      || ! grep -q "is not sent again" "$work/f-$f.log" || [[ "$sent" != 1 ]]; then
+      || ! grep -q "is not sent again" "$work/f-$f.log" || [[ "$sent" != 1 ]] \
+      || grep -q "api/build" "$work/f-$f.reqs" \
+      || [[ "$(out "f-$f" published)" != false || "$(out "f-$f" build_info)" != false ]]; then
     bad "an upload answered with $f: exit $rc, $sent upload(s) sent"; show "f-$f"
   else
     echo "ok   an upload answered with $f is sent once and reported as unsure"
@@ -368,7 +371,6 @@ run f-lie publish $(settings) ARTIFACTORY_TOKEN="$token"
 refused f-lie "a read-back of other bytes fails" "holds other bytes than were sent"
 
 # ---------------------------------------------------------------- build-info
-build_env=(BUILD_INFO=true BUILD_NAME=example-app BUILD_NUMBER=12.1 BUILD_URL=https://github.com/example/app/actions/runs/99)
 grep -q "api/build" "$work/main.reqs" && bad "a publish without build_info sent a build-info"
 [[ "$(out u1 build_info)" == false ]] || bad "a publish without build_info reports build_info '$(out u1 build_info)'"
 server b none
@@ -429,12 +431,15 @@ refused b12 "a build name with a space is refused with build_info" "build_name, 
 # shellcheck disable=SC2046
 run b6 plan $(settings) BUILD_INFO=yes
 refused b6 "a build_info that is not a boolean is refused" "build_info must be true or false"
-for f in build-5xx build-drop; do
+# build-slow waits 5 s; CI_HELPERS_TEST_TIMEOUT=1 (127.0.0.1 only) times it out.
+for f in build-5xx build-503 build-302 build-drop build-slow build-text build-list; do
   server "$f" "$f"
   # shellcheck disable=SC2046
-  run "$f" publish $(settings) "${build_env[@]}" ARTIFACTORY_TOKEN="$token"
+  run "$f" publish $(settings) "${build_env[@]}" ARTIFACTORY_TOKEN="$token" CI_HELPERS_TEST_TIMEOUT=1
   sent="$(grep -c '^PUT /artifactory/api/build auth build$' "$work/$f.reqs" || true)"
   if [[ "$rc" != 1 || "$(out "$f" published)" != true || "$(out "$f" build_info)" != false || "$sent" != 1 ]] \
+      || grep -q elsewhere.invalid "$work/$f.reqs" \
+      || { [[ "$f" == build-slow ]] && ! grep -q "timed out" "$work/$f.log"; } \
       || ! grep -q "build-info PUT got no clear answer" "$work/$f.log"; then
     bad "a build-info answered with $f: exit $rc, $sent sent"; show "$f"
   else

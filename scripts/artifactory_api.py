@@ -290,7 +290,11 @@ class Api:
     def connect(self):
         c = self.conf
         if c["plain"]:
-            return http.client.HTTPConnection(c["host"], c["port"], timeout=TIMEOUT)
+            # The tests' stand-in on 127.0.0.1 only: CI_HELPERS_TEST_TIMEOUT
+            # shortens the wait for an answer that never comes.
+            wait = os.environ.get("CI_HELPERS_TEST_TIMEOUT", "")
+            wait = int(wait) if re.fullmatch(r"[1-9][0-9]{0,2}", wait) else TIMEOUT
+            return http.client.HTTPConnection(c["host"], c["port"], timeout=wait)
         return http.client.HTTPSConnection(c["host"], c["port"], timeout=TIMEOUT,
                                            context=ssl.create_default_context())
 
