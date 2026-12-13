@@ -93,8 +93,8 @@ def check_wrangler(root: Path, pins: dict[str, str]) -> list[str]:
     return out
 
 
-# package -> (first affected, first fixed); a locked version in [first affected,
-# first fixed) is refused.
+# First affected and first fixed version per package; a locked version in
+# [affected, fixed) is refused.
 PUBLICATION_CHECK_FLOORS = {"glob": "0.0.0", "minimatch": "7.4.0"}
 PUBLICATION_CHECK_FIXED = {"glob": "14.0.6", "minimatch": "11.0.8"}
 
