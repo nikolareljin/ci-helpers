@@ -2,7 +2,8 @@
 # SCRIPT: toolchain_lockfiles_test.sh
 # DESCRIPTION: scripts/check_toolchain_lockfiles.py passes on this tree and
 #              fails on a copy where one of the fastlane or wrangler pins and
-#              its lockfile disagree.
+#              its lockfile disagree, or where the publication-check
+#              lockfile holds a glob or minimatch with a known advisory.
 # USAGE: bash tests/toolchain_lockfiles_test.sh
 # ----------------------------------------------------
 set -euo pipefail
@@ -21,6 +22,8 @@ fresh() {
   rm -rf "${work:?}/t"; mkdir -p "$work/t/scripts"
   cp "$root/toolchain-pins.env" "$work/t/"
   cp -r "$root/scripts/fastlane" "$root/scripts/wrangler" "$work/t/scripts/"
+  mkdir -p "$work/t/.github/actions/publication-check"
+  cp "$root/.github/actions/publication-check/package-lock.json" "$work/t/.github/actions/publication-check/"
 }
 
 # expect <name> <rc> <pattern>; the tree in $work/t is already edited
@@ -59,6 +62,26 @@ d["packages"]["node_modules/wrangler"]["resolved"] = "https://example.invalid/wr
 json.dump(d, open(p, "w"))
 EOF
 expect "wrangler from another URL" 1 "does not lock wrangler"
+
+# publication-check lockfile with an advisory version; minimatch 3.x is below
+# the affected range and stays allowed.
+pc=".github/actions/publication-check/package-lock.json"
+setver() {
+  python3 - "$work/t/$pc" "$1" "$2" <<'EOF'
+import json, sys
+p, key, v = sys.argv[1:]; d = json.load(open(p))
+d["packages"][key]["version"] = v
+json.dump(d, open(p, "w"))
+EOF
+}
+fresh; setver node_modules/glob 14.0.5
+expect "glob 14.0.5" 1 "locks node_modules/glob 14.0.5, below 14.0.6"
+fresh; setver node_modules/glob/node_modules/minimatch 11.0.7
+expect "minimatch 11.0.7" 1 "locks node_modules/glob/node_modules/minimatch 11.0.7, below 11.0.8"
+fresh; setver node_modules/minimatch 9.0.5
+expect "minimatch 9.0.5" 1 "locks node_modules/minimatch 9.0.5, below 11.0.8"
+fresh; setver node_modules/glob/node_modules/minimatch 11.0.8
+expect "minimatch 11.0.8" 0 ""
 
 # A missing file is exit 2, not a pass.
 fresh; rm "$work/t/scripts/wrangler/package-lock.json"
