@@ -112,7 +112,7 @@ def check_publication_check(root: Path) -> list[str]:
     lock = json.loads((root / rel).read_text(encoding="utf-8"))
     for key, entry in sorted((lock.get("packages") or {}).items()):
         name = key.rsplit("node_modules/", 1)[-1]
-        if name not in PUBLICATION_CHECK_FIXED or not key:
+        if name not in PUBLICATION_CHECK_FIXED:
             continue
         version = (entry or {}).get("version", "")
         if _ver(PUBLICATION_CHECK_FLOORS[name]) <= _ver(version) < _ver(PUBLICATION_CHECK_FIXED[name]):
