@@ -577,6 +577,38 @@ expect "plain step: secret on stdin of a function that reads it back" 1 "$(wf_ra
         run: |
           f() { ./deploy "$(cat)"; }
           f <<< "$T"')"
+expect "plain step: function with its brace on the next line, secret on stdin" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          f()
+          {
+            ./deploy "$(cat)"
+          }
+          f <<< "$T"')"
+expect "plain step: function that calls a function that reads stdin back" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          f() { g; }
+          g() { ./deploy "$(cat)"; }
+          f <<< "$T"')"
+expect "plain step: function called with an assignment prefix, secret on stdin" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          f() { ./deploy "$(cat)"; }
+          X=1 f <<< "$T"')"
+expect "plain step: process substitution over several lines read back" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          while true; do ./deploy "$(cat)"; done < <(
+            printf %s "$T"
+          )')"
+expect "plain step: process substitution over several lines, no secret" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          while read -r l; do ./deploy "$(date)"; done < <(
+            git ls-files
+          )
+          ./tool <<< "$T"')"
 expect "plain step: function with a substitution, secret on another command" 0 "$(wf_raw '      - env:
           T: ${{ secrets.t }}
         run: |

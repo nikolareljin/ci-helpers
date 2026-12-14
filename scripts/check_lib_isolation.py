@@ -668,22 +668,52 @@ def has_subst(text: str) -> bool:
     return False
 
 
-FUNC_DEF = re.compile(r"(?:^|[\s;&|])(?:function\s+([A-Za-z_][\w.:-]*)(?:\s*\(\s*\))?|([A-Za-z_][\w.:-]*)\s*\(\s*\))\s*[{(]")
+FUNC_DEF = re.compile(r"(?:^|[\s;&|])(?:function\s+([A-Za-z_][\w.:-]*)(?:\s*\(\s*\))?|([A-Za-z_][\w.:-]*)\s*\(\s*\))[\s;]*[{(]")
 
 
 def sub_functions(text: str) -> set[str]:
     """The names of the functions defined in text whose body holds a
-    substitution (`f() { cmd "$(cat)"; }`): a call reads its caller's stdin."""
-    out: set[str] = set()
+    substitution (`f() { cmd "$(cat)"; }`), or a call to one such function:
+    a call reads its caller's stdin."""
+    bodies: dict[str, str] = {}
     for m in FUNC_DEF.finditer(text):
         i, depth = m.end() - 1, 0
         for j in range(i, len(text)):
             depth += (text[j] in "{(") - (text[j] in "})")
             if not depth:
                 break
-        if has_subst(text[i:j + 1]):
-            out.add(m.group(1) or m.group(2))
-    return out
+        name = m.group(1) or m.group(2)
+        bodies[name] = bodies.get(name, "") + " ; " + text[i:j + 1]
+    out = {n for n, b in bodies.items() if has_subst(b)}
+    while True:
+        more = {n for n, b in bodies.items() if calls(b, out)} - out
+        if not more:
+            return out
+        out |= more
+
+
+def calls(text: str, funcs: set[str]) -> bool:
+    """True when a simple command in text runs one of funcs, past its
+    keywords and `X=1` assignments."""
+    for words in simple_commands(text):
+        lead = [w for w in words if w not in ARGV_LEAD and not ASSIGN_WORD.match(w)][:1]
+        if lead and lead[0] in funcs:
+            return True
+    return False
+
+
+ASSIGN_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
+
+
+def open_psub(line: str) -> bool:
+    """True when line leaves a `<(` process substitution open."""
+    stack: list[int] = []
+    for i, c in enumerate(line):
+        if c == "(":
+            stack.append(i)
+        elif c == ")" and stack:
+            stack.pop()
+    return any(line[i - 1:i] == "<" for i in stack)
 
 
 OPENS = {"while", "until", "for", "select", "if", "case", "{"}
@@ -698,7 +728,9 @@ def stdin_subst(lines: list[str], held: set[str]) -> bool:
     true; do cmd "$(cat)"; done <<< "$S"`), on one line or over several."""
     joined: list[str] = []
     for line in braced(tuple(lines)):
-        if joined and re.search(r"(?<!\|)\|&?\s*$", joined[-1]):
+        # A pipe at a line end, or a `<(` left open, carries on below.
+        if joined and (re.search(r"(?<!\|)\|&?\s*$", joined[-1]) or (
+                open_psub(joined[-1]))):
             joined[-1] += " " + line
         else:
             joined.append(line)
@@ -706,9 +738,7 @@ def stdin_subst(lines: list[str], held: set[str]) -> bool:
 
     def subst(text: str) -> bool:
         # A call to a function whose body holds a substitution is one.
-        return has_subst(text) or any(
-            [w for w in words if w not in ARGV_LEAD][:1] in [[f] for f in funcs]
-            for words in simple_commands(text))
+        return has_subst(text) or calls(text, funcs)
     # Each open compound command: the stages that pipe into it, and
     # whether its body holds a substitution.
     frames: list[list] = []
