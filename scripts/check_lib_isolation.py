@@ -559,11 +559,12 @@ ALT = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*:?\+([^}$`]*)\}")
 
 def lists(line: str) -> list[str]:
     """line split at each unquoted ; && || or lone &, so each part is one
-    pipeline. Not split when the line opens a heredoc, whose stdin the
-    check appends at the end of the line."""
+    pipeline. Not split inside ( ) or { }, which share the pipe's stdin,
+    nor when the line opens a heredoc, whose stdin the check appends at
+    the end of the line."""
     if re.search(r"<<(?!<)", line):
         return [line]
-    parts, cur, quote, i = [], "", "", 0
+    parts, cur, quote, i, depth = [], "", "", 0, 0
     while i < len(line):
         c = line[i]
         if quote:
@@ -579,7 +580,14 @@ def lists(line: str) -> list[str]:
         elif c in "'\"":
             cur += c
             quote = c
-        elif c == ";" or line.startswith(("&&", "||"), i) or (c == "&" and line[i + 1:i + 2] != ">" and line[i - 1:i] not in "<>"):
+        elif c in "({":
+            cur += c
+            depth += 1
+        elif c in ")}":
+            cur += c
+            depth = max(depth - 1, 0)
+        elif depth == 0 and (c == ";" or line.startswith(("&&", "||"), i)
+                             or (c == "&" and line[i + 1:i + 2] != ">" and line[i - 1:i] not in "<>|")):
             parts.append(cur)
             cur = ""
             i += 1 if c == ";" or line[i + 1:i + 2] not in "&|" else 2
@@ -626,24 +634,25 @@ def argv_secrets(run: str, secrets: set[str]) -> list[str]:
                 words = words[1:]
             if not words or words[0].strip("'\"") in ARGV_SAFE:
                 continue
-            kept, skip = [], False
-            for w in words:
+            # Each argument by its index, with ${S:+word} read as word: it
+            # expands to word, never to the value of S.
+            kept: dict[int, str] = {}
+            skip = False
+            for n, w in enumerate(words):
                 if skip:
                     skip = False
                 elif w == "<<<":
                     skip = True
                 elif not w.startswith("<<<"):
-                    kept.append(w)
-            # ${S:+word} expands to word, never to the value of S.
-            kept = [ALT.sub(r"\1", w) for w in kept]
-            args = " ".join(kept)
+                    kept[n] = ALT.sub(r"\1", w)
+            args = " ".join(kept.values())
             # ssh and its kin take the destination only as an argument, so a
             # user@host copied from secrets is let through there; a secret
             # itself, or a copy in an option or the remote command, is not.
             names = {r.group(1) for r in VAR_REF.finditer(args)} & secrets
             dest = destinations(words) if words[0] in SSH_LIKE else set()
-            for n, w in enumerate(words):
-                if n not in dest and w in kept:
+            for n, w in kept.items():
+                if n not in dest:
                     names |= {r.group(1) for r in VAR_REF.finditer(w)} & held
             hit = sorted(SUBST_HIT if n == SUBST else n for n in names)
             if SECRET_EXPR.search(args):

@@ -316,6 +316,15 @@ expect "plain step: pipe into a substitution, then a secret in a separate comman
 expect "plain step: secret read back by a substitution, then another command" 1 "$(wf_raw '      - env:
           T: ${{ secrets.t }}
         run: printf %s "$T" | ./deploy "$(cat)"; echo done')"
+expect "plain step: secret piped into a group that reads it back" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: printf %s "$T" | { read -r _; ./deploy "$(cat)"; }')"
+expect "plain step: secret copy next to a parameter alternate in one word" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: U="$T"; ./deploy "x${T:+a}$U"')"
+expect "plain step: secret on a |& pipe read back by a substitution" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: printf %s "$T" |& ./deploy "$(cat)"')"
 expect "plain step: a flag chosen by whether a secret is set" 0 "$(wf_raw '      - env:
           T: ${{ secrets.t }}
         run: ./deploy ${T:+--token-from-env}')"
