@@ -238,8 +238,12 @@ workflow or action that:
   argument, such as `python3 x.py "$WEBHOOK_URL"`, in the run line or a
   library heredoc. A builtin (`printf`, `echo`, `[[ ]]`), an assignment,
   an env prefix (`T="$S" cmd`), stdin and a data heredoc are fine, and so
-  is a value that is only `${{ secrets.x != '' }}`. An input named like a
-  password is not counted: inputs are in the run log already;
+  is a value that is only `${{ secrets.x != '' }}`. A copy of a secret
+  (`U="Bearer $S"`, `read -r U <<< "$S"`) counts as the secret, and so
+  does a secret fed to `xargs`; a here-string (`cmd <<< "$S"`) is stdin.
+  For `ssh`, `scp`, `sftp` and `rsync` only the secret itself counts, so
+  a `user@host` destination built from secrets is fine. An input named
+  like a password is not counted: inputs are in the run log already;
 - runs git on a library checkout later than the step right after it, or on
   the copy;
 - mounts the copy or a checkout into a container (`-v`, `--volume`,

@@ -204,6 +204,30 @@ expect "plain step: secret as an argument inside a command substitution" 1 "$(wf
         run: out="$(curl -u "x:$T" https://example.com)"')"
 expect "plain step: secret from the job env as an argument" 1 "$(printf 'jobs:\n  j:\n    runs-on: ubuntu-latest\n    env:\n      API_KEY: ${{ secrets.K }}\n    steps:\n      - run: ./deploy --key "$API_KEY"\n')"
 expect "plain step: secrets expression as an argument" 1 "$(wf_raw '      - run: ./deploy ${{ secrets.K }}')"
+expect "plain step: secret copied into another variable, then an argument" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          auth="Bearer $T"
+          curl -H "$auth" https://example.com')"
+expect "plain step: secret copied by export, then an argument" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: export U="${T}"; ./deploy $U')"
+expect "plain step: secret copied by read, then an argument" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: read -r U <<< "$T"; ./deploy "$U"')"
+expect "plain step: secret handed to xargs" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: printf %s "$T" | xargs ./deploy')"
+expect "plain step: secret itself as an ssh argument" 1 "$(wf_raw '      - env:
+          K: ${{ secrets.ssh_key }}
+        run: ssh -i "$K" host true')"
+expect "plain step: secret on a here-string, an ssh destination built from secrets" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+          H: ${{ secrets.ssh_host }}
+        run: |
+          tool login <<< "$T"
+          dest="deploy@${H}"
+          ssh "$dest" true')"
 expect "plain step: secret on stdin, in a test, an assignment and an env prefix" 0 "$(wf_raw '      - env:
           T: ${{ secrets.t }}
         run: |

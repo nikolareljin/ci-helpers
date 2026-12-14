@@ -31,7 +31,8 @@ second lookup cannot point it elsewhere.
 The body is built with json.dumps, so no value can change its shape. For
 Slack, `&`, `<` and `>` in each value are escaped, so a branch name or a
 message cannot add a link or a mention. Control characters other than a
-newline or a tab, C1 controls included, become `?`.
+newline or a tab, C1 controls, bidi overrides and zero-width characters
+included, become `?`.
 
 TLS is verified, a redirect is an error and never followed, the body and
 the answer are capped. Only a 429 is tried again, after its Retry-After. The
@@ -139,8 +140,11 @@ def target(url, fmt):
 
 
 def text_of(value, limit):
-    """value with control characters other than newline and tab as '?', cut to limit."""
-    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "?", value)[:limit]
+    """value with control characters other than newline and tab as '?', cut to
+    limit. Bidi overrides, zero-width and line-separator characters count too:
+    U+202E can make a message read backwards in Slack."""
+    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]",
+                  "?", value)[:limit]
 
 
 def mrkdwn(value):

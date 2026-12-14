@@ -51,6 +51,7 @@ with PyYAML. In every job, and in a composite action:
              SECRET_NAME name, or a secrets. expression; nor hands a
              secrets. or github.token value to any other command as an
              argument (argv_secrets), only in the environment or on stdin;
+             a copy of one (U="$S"), or one fed to xargs, counts too;
   release    a job with an isolate step ends with an always() step that
              makes the read-only copy writable again;
   git        git on a library checkout runs only in the step right after
@@ -385,11 +386,15 @@ def simple_commands(line: str) -> list[list[str]]:
     return cmds
 
 
-def argv_secrets(run: str, secrets: set[str]) -> list[str]:
-    """Each secret name, or a secrets. expression, that a run: hands to an
-    external command as an argument. Data heredocs other than the library
-    body (CI_HELPERS_RUN) are skipped: they reach the command on stdin."""
-    found: list[str] = []
+SSH_LIKE = {"ssh", "scp", "sftp", "rsync"}
+DECLARE = {"export", "declare", "local", "readonly", "typeset"}
+
+
+def code_lines(run: str) -> list[str]:
+    """The logical lines of a run: other than the body of a data heredoc,
+    which reaches its command on stdin. The library body (CI_HELPERS_RUN)
+    is code and is kept."""
+    out: list[str] = []
     until = None
     for line in logical_lines(run):
         if until is not None:
@@ -399,15 +404,72 @@ def argv_secrets(run: str, secrets: set[str]) -> list[str]:
         doc = HEREDOC.search(line)
         if doc and doc.group(2) != "CI_HELPERS_RUN":
             until = doc.group(2)
-        for words in simple_commands(line):
+        out.append(line)
+    return out
+
+
+def refs(text: str, names: set[str]) -> bool:
+    return bool({r.group(1) for r in VAR_REF.finditer(text)} & names)
+
+
+def tainted(lines: list[str], secrets: set[str]) -> set[str]:
+    """secrets plus each variable a run copies one into: `U=$S`, `export
+    U="$S"`, `a=("$S")`, `read -r U <<< "$S"`, `for U in $S`. In any order,
+    so a copy made later in the run counts too."""
+    held = set(secrets)
+    while True:
+        more = set()
+        for line in lines:
+            for words in simple_commands(line):
+                while words and words[0] in ARGV_LEAD:
+                    words = words[1:]
+                lead = words[0] if words else ""
+                if lead in DECLARE:
+                    words = [w for w in words[1:] if not w.startswith("-")]
+                for w in words:
+                    m = ASSIGN.match(w)
+                    if not m:
+                        break
+                    if refs(w[m.end():], held):
+                        more.add(re.match(r"[A-Za-z_][A-Za-z0-9_]*", w).group(0))
+                if lead in ("read", "for", "mapfile", "readarray") and refs(" ".join(words), held):
+                    more.update(w for w in words[1:] if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", w) and w != "in")
+        if more <= held:
+            return held
+        held |= more
+
+
+def argv_secrets(run: str, secrets: set[str]) -> list[str]:
+    """Each secret name, or a secrets. expression, that a run: hands to an
+    external command as an argument, also by way of a copy (`U=$S; cmd
+    "$U"`) or xargs. A here-string (`cmd <<< "$S"`) is stdin and is fine."""
+    found: list[str] = []
+    lines = code_lines(run)
+    held = tainted(lines, secrets)
+    for line in lines:
+        cmds = simple_commands(line)
+        if any(w and w[0] == "xargs" for w in cmds) and refs(line, held):
+            found += [h for h in ["a secret through xargs"] if h not in found]
+        for words in cmds:
             while words and words[0] in ARGV_LEAD:
                 words = words[1:]
             while words and ASSIGN.match(words[0]):
                 words = words[1:]
             if not words or words[0].strip("'\"") in ARGV_SAFE:
                 continue
-            args = " ".join(words)
-            hit = sorted({r.group(1) for r in VAR_REF.finditer(args)} & secrets)
+            kept, skip = [], False
+            for w in words:
+                if skip:
+                    skip = False
+                elif w == "<<<":
+                    skip = True
+                elif not w.startswith("<<<"):
+                    kept.append(w)
+            args = " ".join(kept)
+            # ssh and its kin take the destination only as an argument, so a
+            # user@host built from secrets is let through; a secret itself is not.
+            names = secrets if words[0] in SSH_LIKE else held
+            hit = sorted({r.group(1) for r in VAR_REF.finditer(args)} & names)
             if SECRET_EXPR.search(args):
                 hit.append("a secrets. or github.token expression")
             found += [h for h in hit if h not in found]

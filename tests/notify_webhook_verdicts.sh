@@ -149,6 +149,10 @@ nb b4 NOTIFY_MESSAGE="$(printf 'a\302\205b\302\233c')"
 if [[ "$rc" != 0 ]] || ! grep -q 'a?b?c' "$work/b4.out"; then bad "a C1 control character in the message"; show b4; cat "$work/b4.out"
 else echo "ok   a C1 control character (U+0085, U+009B) is replaced"; fi
 
+nb b5 NOTIFY_MESSAGE="$(printf 'a\342\200\256b\342\200\213c\342\200\250d')"
+if [[ "$rc" != 0 ]] || ! grep -q 'a?b?c?d' "$work/b5.out"; then bad "a bidi override or zero-width character in the message"; show b5; cat "$work/b5.out"
+else echo "ok   a bidi override, zero-width space and line separator (U+202E, U+200B, U+2028) are replaced"; fi
+
 # 2000 characters of the widest kind (\ud83d\ude00, 12 bytes each in the
 # body) and 255 in the ref and the workflow name stay under the body cap.
 wide="$(python3 -c 'import sys; sys.stdout.write("\U0001F600" * 2000)')"
