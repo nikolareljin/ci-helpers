@@ -394,6 +394,43 @@ class DiffTest(unittest.TestCase):
             del self.r.env["GIT_REPLACE_REF_BASE"]
         self.assertEqual((rc, out.get("changed")), (0, "true"), log)
 
+    def test_hostile_global_config_ignored(self):
+        self.r.git("checkout", "-q", "-b", "pr")
+        pr = self.r.commit({"apps/web/a.ts": "2"})
+        decoy = self.tmp / "decoy"
+        self.r.git("init", "-q", "--bare", str(decoy), cwd=self.tmp)
+        clone = self.r.clone("pr")
+        marker = self.tmp / "ran"
+        hostile = (f'[url "file://{decoy}"]\n\tinsteadOf = file://{self.r.origin}\n'
+                   f'[core]\n\tfsmonitor = touch {marker}\n'
+                   f'[diff]\n\texternal = touch {marker}\n\tignoreSubmodules = all\n'
+                   f'[alias]\n\tls = !touch {marker}\n')
+        xdg = self.tmp / "xdg"
+        (xdg / "git").mkdir(parents=True)
+        for f in (self.tmp / "gitconfig", self.tmp / ".gitconfig", xdg / "git" / "config"):
+            f.write_text(f.read_text() + hostile if f.exists() else hostile)
+        self.r.env["XDG_CONFIG_HOME"] = str(xdg)
+        try:
+            rc, out, log = self.r.run(clone, "apps/web/**", base=self.c0)
+        finally:
+            del self.r.env["XDG_CONFIG_HOME"]
+        self.assertEqual((rc, out.get("changed"), out.get("all_changed")),
+                         (0, "true", "false"), log)
+        self.assertEqual(out.get("changed_files"), "apps/web/a.ts")
+        self.assertFalse(marker.exists())
+        del pr
+
+    def test_replace_refs_ignored(self):
+        decoy = self.r.commit({"README.md": "2"})
+        self.r.git("reset", "-q", "--hard", self.c0)
+        head = self.r.commit({"apps/web/a.ts": "2"})
+        self.r.git("update-ref", "refs/heads/decoy", decoy)
+        clone = self.r.clone("main", depth=None)
+        self.r.git("fetch", "-q", "origin", "decoy", cwd=clone)
+        self.r.git("replace", head, decoy, cwd=clone)
+        rc, out, log = self.r.run(clone, "apps/web/**", base=self.c0)
+        self.assertEqual((rc, out.get("changed")), (0, "true"), log)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

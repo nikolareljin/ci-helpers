@@ -27,9 +27,12 @@ import json
 import os
 import pathlib
 import re
+import atexit
 import secrets
+import shutil
 import subprocess
 import sys
+import tempfile
 
 ZERO_SHA = re.compile(r"^0{40}$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -38,6 +41,9 @@ REF = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._/-]*$")
 # git at a fixed path, never looked up on a PATH the caller can extend.
 GIT = "/usr/bin/git"
 DEEPEN_ROUNDS = 5
+# The only caller variables git sees: temp dir and proxies for the fetch.
+ENV_KEEP = ("TMPDIR", "http_proxy", "https_proxy", "no_proxy",
+            "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY")
 
 
 class UsageError(Exception):
@@ -151,15 +157,25 @@ class Git:
             raise UsageError(f"no git at {GIT}")
         self.workdir = workdir
         # GIT is checked above; the literal below is the same path.
-        # The caller's GITHUB_ENV can set any GIT_* variable (GIT_DIR,
-        # GIT_REPLACE_REF_BASE, GIT_SHALLOW_FILE...); each one steers git.
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-        self.env["LC_ALL"] = "C"
-        self.env["GIT_TERMINAL_PROMPT"] = "0"
+        # Allowlist: GITHUB_ENV can set any GIT_* variable, HOME or
+        # XDG_CONFIG_HOME, and global or system config can set aliases,
+        # url.insteadOf or diff drivers. Only the repository's own config
+        # (where actions/checkout keeps its auth header) and -c below apply.
+        home = tempfile.mkdtemp(prefix="changed-paths-")
+        atexit.register(shutil.rmtree, home, True)
+        self.env = {k: v for k, v in os.environ.items() if k in ENV_KEEP}
+        self.env.update(PATH=os.environ.get("PATH") or "/usr/bin:/bin", LC_ALL="C",
+                        HOME=home, XDG_CONFIG_HOME=home, GIT_CONFIG_NOSYSTEM="1",
+                        GIT_CONFIG_GLOBAL="/dev/null", GIT_NO_REPLACE_OBJECTS="1",
+                        GIT_TERMINAL_PROMPT="0")
+        # safe.directory is honoured from the command line; container jobs
+        # had it only in the global config dropped above.
+        self.safe = os.path.realpath(workdir)
 
     def run(self, *args: str, check: bool = False) -> subprocess.CompletedProcess:
         p = subprocess.run(["/usr/bin/git", "-c", "core.fsmonitor=", "-c", "core.quotepath=false",
                             "-c", "diff.ignoreSubmodules=none",
+                            "-c", "core.hooksPath=/dev/null", "-c", f"safe.directory={self.safe}",
                             "-C", self.workdir, *args],
                            env=self.env, stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)

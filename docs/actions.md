@@ -103,6 +103,10 @@ the pull request's head to get a real diff. A `schedule` or
 file as changed. A submodule pointer change is always reported, whatever
 `ignore` setting `.gitmodules` or git config holds.
 
+git runs with no system or global config, an empty `HOME`, no caller `GIT_*`
+variables and no replace refs; the repository's own `.git/config`, where
+`actions/checkout` stores its auth header, still applies.
+
 Fetching uses the checkout's `origin`. With `persist-credentials: false` in a
 private repository the fetch fails and every file counts as changed; use
 `fetch-depth: 0` on the checkout there.
