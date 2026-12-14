@@ -145,6 +145,18 @@ nb b3 NOTIFY_MESSAGE="$(printf 'a\033[31mb\nc')"
 if [[ "$rc" != 0 ]] || ! grep -q 'a?\[31mb\\nc' "$work/b3.out"; then bad "a control character in the message"; show b3; cat "$work/b3.out"
 else echo "ok   a control character other than a newline or tab is replaced"; fi
 
+nb b4 NOTIFY_MESSAGE="$(printf 'a\302\205b\302\233c')"
+if [[ "$rc" != 0 ]] || ! grep -q 'a?b?c' "$work/b4.out"; then bad "a C1 control character in the message"; show b4; cat "$work/b4.out"
+else echo "ok   a C1 control character (U+0085, U+009B) is replaced"; fi
+
+# 2000 characters of the widest kind (\ud83d\ude00, 12 bytes each in the
+# body) and 255 in the ref and the workflow name stay under the body cap.
+wide="$(python3 -c 'import sys; sys.stdout.write("\U0001F600" * 2000)')"
+wide_ref="$(python3 -c 'import sys; sys.stdout.write("\U0001F600" * 255)')"
+nb b5 NOTIFY_MESSAGE="$wide" NOTIFY_REF="$wide_ref" NOTIFY_WORKFLOW="$wide_ref"
+if [[ "$rc" != 0 ]]; then bad "a 2000-character message of wide characters is refused by the body cap"; show b5
+else echo "ok   a message at the 2000-character limit fits the body cap whatever its characters"; fi
+
 refuse_setting() {  # <label> <message> NAME=value...
   local label="$1" want="$2"; shift 2
   nb r "$@"
@@ -246,6 +258,18 @@ refuse_url generic "https://hooks.exampl$(printf '\357\275\205').com/$token" "is
 refuse_url generic "https://hooks.example.com/a/../$token" "is not https://"
 refuse_url generic "https://hooks.example.com/$token#frag" "is not https://"
 refuse_url generic "ftp://hooks.example.com/$token" "is not https://"
+refuse_url slack "https://HOOKS.SLACK.COM/services/T0/B0/$token" "takes https://hooks.slack.com"
+refuse_url slack "https://hooks.slack.com./services/T0/B0/$token" "takes https://hooks.slack.com"
+refuse_url slack "https://hooks.slack.com@evil.example/services/T0/B0/$token" "is not https://"
+refuse_url slack "https://xn--hooks-slck-com.example/services/T0/B0/$token" "takes https://hooks.slack.com"
+# The generic format takes a public address only: no request to the
+# runner's metadata service, its loopback or a private network, in any
+# spelling of the address. These resolve locally, with no network.
+for host in 127.0.0.1 169.254.169.254 10.1.2.3 172.16.0.1 192.168.100.7 100.64.0.1 0.0.0.0 224.0.0.1 \
+    localhost 2130706433 0x7f.1 0251.0376.0251.0376; do
+  refuse_url generic "https://$host/$token" "only a public address is taken"
+  refuse_url generic "https://$host:8443/$token" "only a public address is taken"
+done
 echo "ok   the URL: Slack takes hooks.slack.com only; generic takes https with an ASCII host and no user, '..' or fragment; plain http only on 127.0.0.1"
 
 # The generic format sends to the stand-in with a query string.

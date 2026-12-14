@@ -234,6 +234,12 @@ workflow or action that:
   key holding a `secrets.*` or `github.token` expression or named like a
   token, password, secret, licence or serial, or a `secrets.*` expression
   itself), in any step;
+- passes a `secrets.*` or `github.token` value to any other command as an
+  argument, such as `python3 x.py "$WEBHOOK_URL"`, in the run line or a
+  library heredoc. A builtin (`printf`, `echo`, `[[ ]]`), an assignment,
+  an env prefix (`T="$S" cmd`), stdin and a data heredoc are fine, and so
+  is a value that is only `${{ secrets.x != '' }}`. An input named like a
+  password is not counted: inputs are in the run log already;
 - runs git on a library checkout later than the step right after it, or on
   the copy;
 - mounts the copy or a checkout into a container (`-v`, `--volume`,

@@ -2227,7 +2227,7 @@ Inputs:
 - `status` (string, required) - `success`, `failure` or `cancelled`. Anything else fails the `gate` job
 - `message` (string, default `""`) - text under the status line, at most 2000 characters
 - `channel` (string, default `""`) - `#name` or `@name`, sent as `channel`. Slack's current incoming webhooks post to the channel they were made for and ignore it
-- `format` (string, default `slack`) - `slack`: a Slack incoming webhook on `hooks.slack.com`, mrkdwn text. `generic`: any https host, a flat JSON object with `status`, `repository`, `ref`, `sha`, `workflow`, `run_url`, `message` and, when set, `channel`
+- `format` (string, default `slack`) - `slack`: a Slack incoming webhook on `hooks.slack.com`, mrkdwn text. `generic`: any https host with a public address, a flat JSON object with `status`, `repository`, `ref`, `sha`, `workflow`, `run_url`, `message` and, when set, `channel`
 
 Secret, optional. Pass it by name, never with `secrets: inherit`:
 
@@ -2240,14 +2240,18 @@ Output: `sent` (`true` when the webhook answered 2xx, else `false`).
 The body is built with `json.dumps`, so a branch name, a workflow name or
 `message` cannot add a field or break the JSON. For Slack, `&`, `<` and `>`
 in each value are escaped, so none of them can add a link or a
-`<!channel>` mention. Control characters other than a newline or a tab
-become `?`.
+`<!channel>` mention. Control characters other than a newline or a tab,
+C1 controls included, become `?`.
 
 `format: slack` takes `https://hooks.slack.com/services/...` only.
 `format: generic` takes an https URL with an ASCII host name or IPv4
 address and an optional port; a user part, a fragment or a `..` segment is
-refused. TLS is verified, a redirect is not followed, the body is capped at
-16 KiB and the answer at 64 KiB. Only a 429 is tried again, after its
+refused. The host must resolve to public addresses only: loopback,
+private, link-local (the runner's metadata service at `169.254.169.254`),
+shared, reserved and multicast addresses are refused in any spelling, and
+the request goes to the address that was checked. TLS is verified, a
+redirect is not followed, the body is capped at 32 KiB and the answer at
+64 KiB. Only a 429 is tried again, after its
 `Retry-After`, up to three times; a 5xx, no answer or another 4xx fails the
 `notify` job. The URL, its path and its query are blanked in every message
 the script prints.

@@ -43,7 +43,7 @@ on:
         type: string
         default: ""
       # slack: a Slack incoming webhook (hooks.slack.com only), mrkdwn text.
-      # generic: any https host, a flat JSON object.
+      # generic: any https host with a public address, a flat JSON object.
       format:
         type: string
         default: slack

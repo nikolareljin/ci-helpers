@@ -19,15 +19,19 @@ Read from the environment:
                      the run, from the workflow's github context
 
 slack    the host is hooks.slack.com, https, no port, path /services/...
-generic  any https host: an ASCII host name or IPv4 address, an optional
-         port, no user part, no fragment
+generic  any https host with public addresses only: an ASCII host name
+         or IPv4 address, an optional port, no user part, no fragment
 
 Plain http is taken for 127.0.0.1 only, where the tests run a stand-in.
+Otherwise the host is resolved once, every address it gives must be public
+(no loopback, private, link-local such as 169.254.169.254, shared, reserved
+or multicast range), and the request goes to that checked address, so a
+second lookup cannot point it elsewhere.
 
 The body is built with json.dumps, so no value can change its shape. For
 Slack, `&`, `<` and `>` in each value are escaped, so a branch name or a
 message cannot add a link or a mention. Control characters other than a
-newline or a tab become `?`.
+newline or a tab, C1 controls included, become `?`.
 
 TLS is verified, a redirect is an error and never followed, the body and
 the answer are capped. Only a 429 is tried again, after its Retry-After. The
@@ -39,9 +43,11 @@ failed, 2 usage. Python standard library only; runs on the macOS system
 Python (3.9).
 """
 import http.client
+import ipaddress
 import json
 import os
 import re
+import socket
 import ssl
 import sys
 import time
@@ -55,7 +61,7 @@ EMOJI = {"success": ":white_check_mark:", "failure": ":x:", "cancelled": ":warni
 TIMEOUT = 30            # one request
 RATE_WAITS = 3          # times a 429 is waited out
 LIMIT = 64 * 1024       # of an answer that is read
-MAX_BODY = 16 * 1024    # of the body that is sent
+MAX_BODY = 32 * 1024    # of the body that is sent: 2000 characters of 12 bytes each fit
 MAX_MESSAGE = 2000
 NETLOC_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}(:[0-9]{1,5})?", re.ASCII)
 PATH_RE = re.compile(r"(/[A-Za-z0-9._~%+=-]*)*", re.ASCII)
@@ -134,7 +140,7 @@ def target(url, fmt):
 
 def text_of(value, limit):
     """value with control characters other than newline and tab as '?', cut to limit."""
-    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "?", value)[:limit]
+    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "?", value)[:limit]
 
 
 def mrkdwn(value):
@@ -189,10 +195,43 @@ def body(conf):
     return data
 
 
-def connect(plain, host, port):
+def public_address(host, port):
+    """The one address the request goes to: host resolved once, refused
+    unless every address is public. A host name, a decimal IPv4 address or
+    a name like localhost all resolve here, so each form meets one check."""
+    try:
+        found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        raise Failed("the webhook host does not resolve")
+    addrs = []
+    for *_, sockaddr in found:
+        ip = ipaddress.ip_address(sockaddr[0].split("%")[0])
+        if not ip.is_global or ip.is_multicast or ip.is_reserved or ip.is_link_local:
+            raise Failed("the webhook host resolves to a loopback, private, link-local or reserved "
+                         "address; only a public address is taken")
+        addrs.append(sockaddr[0])
+    if not addrs:
+        raise Failed("the webhook host does not resolve")
+    return addrs[0]
+
+
+class PinnedHTTPS(http.client.HTTPSConnection):
+    """HTTPS to a checked address, with the host name kept for SNI and the
+    certificate check."""
+
+    def __init__(self, host, port, addr, **kw):
+        super().__init__(host, port, **kw)
+        self.addr = addr
+
+    def connect(self):
+        sock = socket.create_connection((self.addr, self.port), self.timeout)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+def connect(plain, host, port, addr):
     if plain:
         return http.client.HTTPConnection(host, port, timeout=TIMEOUT)
-    return http.client.HTTPSConnection(host, port, timeout=TIMEOUT, context=ssl.create_default_context())
+    return PinnedHTTPS(host, port, addr, timeout=TIMEOUT, context=ssl.create_default_context())
 
 
 def number(text):
@@ -202,9 +241,11 @@ def number(text):
 def post(where, data):
     """POST data once, and again only after a 429."""
     plain, host, port, path = where
+    port = port or (80 if plain else 443)
+    addr = None if plain else public_address(host, port)
     limited = 0
     while True:
-        conn = connect(plain, host, port)
+        conn = connect(plain, host, port, addr)
         try:
             conn.request("POST", path, body=data, headers={
                 "User-Agent": AGENT, "Content-Type": "application/json", "Content-Length": str(len(data))})

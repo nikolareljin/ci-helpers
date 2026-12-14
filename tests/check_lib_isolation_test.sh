@@ -190,6 +190,37 @@ expect "plain step: secret as an argument of the command env starts" 1 "$(wf_raw
 expect "plain step: secret read from the environment" 0 "$(wf_raw '      - env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish')"
+# A secret as an argument of any command, not only env: the process list
+# shows it, and tools echo their command line into logs.
+expect "plain step: secret as a script argument" 1 "$(wf_raw '      - env:
+          WEBHOOK_URL: ${{ secrets.webhook_url }}
+        run: python3 x.py "$WEBHOOK_URL"')"
+expect "plain step: secret as a braced argument after a test" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          if [[ -n "$T" && -d . ]]; then curl -H "Authorization: ${T}" https://example.com; fi')"
+expect "plain step: secret as an argument inside a command substitution" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: out="$(curl -u "x:$T" https://example.com)"')"
+expect "plain step: secret from the job env as an argument" 1 "$(printf 'jobs:\n  j:\n    runs-on: ubuntu-latest\n    env:\n      API_KEY: ${{ secrets.K }}\n    steps:\n      - run: ./deploy --key "$API_KEY"\n')"
+expect "plain step: secrets expression as an argument" 1 "$(wf_raw '      - run: ./deploy ${{ secrets.K }}')"
+expect "plain step: secret on stdin, in a test, an assignment and an env prefix" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          [[ -n "$T" ]] || exit 1
+          if [ -z "${T}" ]; then exit 1; fi
+          printf %s "$T" | tool login --password-stdin
+          auth="$(printf %s "$T" | base64)"
+          GH_TOKEN="$T" gh api user
+          cat > f <<EOF
+          $T
+          EOF')"
+expect "plain step: only whether a secret is set, as an argument" 0 "$(wf_raw '      - env:
+          HAVE: ${{ secrets.t != '"''"' }}
+        run: ./x "$HAVE"')"
+expect "plain step: an input named like a secret, as an argument" 0 "$(wf_raw '      - env:
+          DB_PASSWORD: ${{ inputs.db_password }}
+        run: ./setup --db-password "$DB_PASSWORD"')"
 
 expect "script run from the checkout after a build" 1 "$(wf "$checkout" "$isolate" "$build" '      - run: bash .ci-helpers-scripts/scripts/setup_rust.sh')"
 expect "script run from a checkout moved under RUNNER_TEMP" 1 "$(wf "$checkout" "$isolate" '      - run: bash "$RUNNER_TEMP/ci-helpers-scripts/scripts/setup_php.sh"')"
@@ -363,6 +394,14 @@ expect_action "composite step running a script by github.action_path without bla
       run: bash "${{ github.action_path }}/data-safety-scan.sh"'
 
 python3 "$gate" --root "$root" > "$work/out" 2>&1 || { echo "FAIL the repository's workflows:"; cat "$work/out"; fail=1; }
+# notify.yml hands the webhook to its script in the environment; the same
+# workflow with the URL as an argument is refused.
+rm -rf "$work/n"; mkdir -p "$work/n/.github/workflows"
+sed 's|notify_webhook.py" send >>|notify_webhook.py" send "$WEBHOOK_URL" >>|' "$root/.github/workflows/notify.yml" > "$work/n/.github/workflows/notify.yml"
+cmp -s "$root/.github/workflows/notify.yml" "$work/n/.github/workflows/notify.yml" && { echo "FAIL premise: the notify.yml edit did not apply"; fail=1; }
+if python3 "$gate" --root "$work/n" > "$work/out" 2>&1 || ! grep -q 'passes WEBHOOK_URL to a command as an argument' "$work/out"; then
+  echo "FAIL notify.yml with the webhook as an argument passed:"; cat "$work/out"; fail=1
+fi
 
 # lib_isolate.sh against a real git checkout. lib_hash is the listing and
 # content hash every workflow step computes inline.

@@ -48,7 +48,9 @@ with PyYAML. In every job, and in a composite action:
   secret     no step passes a secret to env, or to the command env
              starts, as an argument: a $X where X is a step, job or
              workflow env: key with a secrets. or github.token value or a
-             SECRET_NAME name, or a secrets. expression;
+             SECRET_NAME name, or a secrets. expression; nor hands a
+             secrets. or github.token value to any other command as an
+             argument (argv_secrets), only in the environment or on stdin;
   release    a job with an isolate step ends with an always() step that
              makes the read-only copy writable again;
   git        git on a library checkout runs only in the step right after
@@ -292,6 +294,126 @@ def envelope(run: str) -> tuple[list[str], str, str | None, list[str]]:
     return names, tail, body, errs
 
 
+# A command that is a shell builtin or keyword takes its words without a
+# new process, so no /proc/<pid>/cmdline shows them. `printf '%s' "$S" |
+# tool --password-stdin` and `[[ -z "$S" ]]` are fine; `tool "$S"` is not.
+ARGV_SAFE = {"printf", "echo", "[", "[[", "test", "for", "case", "local", "export", "declare",
+             "readonly", "read", ":", "]]", "esac", "fi", "done", "in"}
+ARGV_LEAD = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "time"}
+ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\[[^]]*\])?\+?=")
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+
+TEST_EXPR = re.compile(r"^\$\{\{(.*)\}\}$", re.S)
+
+
+def is_test(value: str) -> bool:
+    """True for `${{ secrets.x != '' }}` and the like: a value that is only
+    true or false, where every operand of || and && is a comparison."""
+    m = TEST_EXPR.match(value.strip())
+    return bool(m) and all(re.search(r"[!=]=", op) for op in re.split(r"\|\||&&", m.group(1)))
+
+
+def simple_commands(line: str) -> list[list[str]]:
+    """The words of each simple command on a logical line, split at unquoted
+    ; | & ( ) and at each $( or backtick, quoted or not, since a command
+    substitution starts a command of its own. A heuristic, not a parser."""
+    cmds: list[list[str]] = []
+    words: list[str] = []
+    word = ""
+    quote = ""
+    nest: list[str] = []
+    i = 0
+
+    test = False  # inside [[ ]], where && and || do not end the command
+
+    def end_word() -> None:
+        nonlocal word, test
+        if word:
+            if word == "[[" and all(w in ARGV_LEAD for w in words):
+                test = True
+            elif word == "]]":
+                test = False
+            words.append(word)
+            word = ""
+
+    def end_cmd() -> None:
+        nonlocal words, test
+        end_word()
+        test = False
+        if words:
+            cmds.append(words)
+        words = []
+
+    while i < len(line):
+        c = line[i]
+        if quote == "'":
+            word += c
+            if c == "'":
+                quote = ""
+        elif c == "\\" and i + 1 < len(line):
+            word += line[i:i + 2]
+            i += 1
+        elif c == "$" and line[i + 1:i + 2] == "(":
+            end_cmd()
+            nest.append(quote)
+            quote = ""
+            i += 1
+        elif c == ")" and nest and not quote:
+            end_cmd()
+            quote = nest.pop()
+        elif c == "`":
+            end_cmd()
+        elif quote == '"':
+            word += c
+            if c == '"':
+                quote = ""
+        elif c in "'\"":
+            word += c
+            quote = c
+        elif c in ";|&()":
+            end_word()
+            if not test:
+                end_cmd()
+        elif c.isspace():
+            end_word()
+        elif c == "#" and not word:
+            break
+        else:
+            word += c
+        i += 1
+    end_cmd()
+    return cmds
+
+
+def argv_secrets(run: str, secrets: set[str]) -> list[str]:
+    """Each secret name, or a secrets. expression, that a run: hands to an
+    external command as an argument. Data heredocs other than the library
+    body (CI_HELPERS_RUN) are skipped: they reach the command on stdin."""
+    found: list[str] = []
+    until = None
+    for line in logical_lines(run):
+        if until is not None:
+            if line.strip() == until:
+                until = None
+            continue
+        doc = HEREDOC.search(line)
+        if doc and doc.group(2) != "CI_HELPERS_RUN":
+            until = doc.group(2)
+        for words in simple_commands(line):
+            while words and words[0] in ARGV_LEAD:
+                words = words[1:]
+            while words and ASSIGN.match(words[0]):
+                words = words[1:]
+            if not words or words[0].strip("'\"") in ARGV_SAFE:
+                continue
+            args = " ".join(words)
+            hit = sorted({r.group(1) for r in VAR_REF.finditer(args)} & secrets)
+            if SECRET_EXPR.search(args):
+                hit.append("a secrets. or github.token expression")
+            found += [h for h in hit if h not in found]
+    return found
+
+
 def check_steps(where: str, steps: list, container: dict | None, windows: bool = False,
                 dynamic: bool = False, outer_env: dict | None = None) -> list[str]:
     # A runs-on with an expression can be a Windows runner, where /bin/sh is
@@ -346,6 +468,16 @@ def check_steps(where: str, steps: list, container: dict | None, windows: bool =
             for s in leaked:
                 errors.append(f"{name}: passes {s} to env as an argument, which /proc/<pid>/cmdline shows; "
                               f"keep it by name with KEEP_PREFIX (docs/SECURITY.md)")
+
+        # Nor to any other command: an argument is in the process list, and
+        # tools echo their command line into logs and error messages. Only
+        # a value read from secrets. or github.token counts here; an input
+        # is in the run log already.
+        held = {k for k, v in {**(outer_env or {}), **env}.items()
+                if SECRET_VALUE.search(str(v)) and not is_test(str(v))}
+        for s in argv_secrets(run, held):
+            errors.append(f"{name}: passes {s} to a command as an argument, where the process list and "
+                          f"its logs show it; hand it over in the environment or on stdin")
 
         shell = str(step.get("shell") or "")
         env_names, tail, body, env_errs = envelope(run) if "lib_isolate.sh" in run or "LIB" in env else ([], "", None, [])
