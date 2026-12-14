@@ -147,6 +147,13 @@ gate g9 HAVE_FB_UPLOAD_TOKEN=true RELEASE=true; expect_gate g9 "create_release w
 gate g10 HAVE_FB_UPLOAD_TOKEN=true APP_ID=$'1\xd9\xa1'; expect_gate g10 "an app id with an Arabic-Indic digit" 1 "app_id is empty or not"
 gate g11 HAVE_FB_UPLOAD_TOKEN=true RELEASE=true RELEASE_TAG=v1.2.3 TAG_PREFIX=v; expect_gate g11 "a release tag with its prefix" 0
 gate g12 HAVE_FB_UPLOAD_TOKEN=true RELEASE=true RELEASE_TAG=1.2.3 TAG_PREFIX=v; expect_gate g12 "a release tag without its prefix" 1 "release_tag does not start with tag_prefix"
+# The version after the prefix is checked here, before the upload, not only by the release job.
+gate g13 HAVE_FB_UPLOAD_TOKEN=true RELEASE=true RELEASE_TAG=v1.2.3-rc.1 TAG_PREFIX=v; expect_gate g13 "a prefixed candidate" 0
+n=13
+for t in v1.2 v1.2.3-beta.1 vv1.2.3 v $'v1.2.3\nx' $'v1.\xd9\xa1.3' v1.2.3x; do
+  n=$((n + 1)); gate "g$n" HAVE_FB_UPLOAD_TOKEN=true RELEASE=true RELEASE_TAG="$t" TAG_PREFIX=v
+  expect_gate "g$n" "release_tag $(printf '%q' "$t") is not prefix + semver" 1 "not tag_prefix followed by a valid semver"
+done
 n=0
 for p in -v .v 'a..b' 'v/' 'v x' 'v$(id)' $'v\nx' $'\xc3\xa9' aaaaaaaaaaaaaaaaaaaaa; do
   n=$((n + 1)); gate "gp$n" HAVE_FB_UPLOAD_TOKEN=true RELEASE=true RELEASE_TAG="${p}1.2.3" TAG_PREFIX="$p"

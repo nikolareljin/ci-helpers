@@ -125,6 +125,16 @@ if doc[True]["workflow_call"]["inputs"].get("tag_prefix") != {"type": "string", 
     err("tag_prefix is not a string input that defaults to empty")
 gate = [s for s in jobs["gate"]["steps"] if s.get("id") == "gate"][0]
 open(f"{work}/gate.sh", "w").write(gate["run"])
+# The release version is checked in pack, after stage and before the upload,
+# so a version create-github-release.yml refuses fails before any publish.
+ids = [s.get("id") for s in jobs["pack"]["steps"]]
+rv = [s for s in jobs["pack"]["steps"] if s.get("id") == "release_version"]
+if not rv or "stage" not in ids or not ids.index("stage") < ids.index("release_version") \
+        or rv[0].get("if") != "${{ inputs.create_release }}" \
+        or rv[0].get("env") != {"VERSION": "${{ steps.stage.outputs.version }}"}:
+    err("pack has no release_version step after stage, on create_release, reading the staged version")
+else:
+    open(f"{work}/release_version.sh", "w").write(rv[0]["run"])
 if errs:
     print("\n".join("FAIL " + e for e in errs)); sys.exit(1)
 PY
@@ -173,6 +183,19 @@ for p in -v .v 'a..b' 'v/' 'v x' 'v$(id)' $'v\nx' $'\xc3\xa9' aaaaaaaaaaaaaaaaaa
     echo "ok   gate: tag_prefix $(printf '%q' "$p") is refused"
   fi
 done
+
+# The release version: what create-github-release.yml accepts after tag_prefix.
+relver() {  # relver <version> <rc>
+  rc=0
+  env -i PATH=/usr/bin:/bin LC_ALL=en_US.UTF-8 VERSION="$1" /bin/bash -e "$work/release_version.sh" > "$work/rv.log" 2>&1 || rc=$?
+  if [[ "$rc" != "$2" ]] || { [[ "$2" == 1 ]] && ! grep -q 'create_release needs a' "$work/rv.log"; }; then
+    bad "release version $(printf '%q' "$1"): exit $rc, want $2"; cat "$work/rv.log"
+  else
+    echo "ok   release version $(printf '%q' "$1"): exit $rc"
+  fi
+}
+for v in 1.2.3 10.0.0-rc1 1.2.3-rc.4; do relver "$v" 0; done
+for v in '' 1.2 1.2.3-beta.1 v1.2.3 1.2.3+build $'1.2.3\nx' $'1.\xd9\xa1.3'; do relver "$v" 1; done
 
 # ------------------------------------------------------------- the .vsix
 # vsix <file> <publisher> <name> <version> [twice|outside|link|mismatch|nopkg]

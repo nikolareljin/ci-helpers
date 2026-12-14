@@ -342,6 +342,23 @@ jobs:
           CI_HELPERS_RUN
           )"
 
+      # create-github-release.yml takes only X.Y.Z, X.Y.Z-rcN or X.Y.Z-rc.N
+      # after tag_prefix. Checked here, so a versionName it would refuse fails
+      # before anything is published, not in the release job after.
+      - name: Check the release version
+        id: release_version
+        if: ${{ inputs.create_release }}
+        shell: bash
+        env:
+          VERSION: ${{ steps.stage.outputs.version_name }}
+        run: |
+          set -euo pipefail
+          LC_ALL=C  # ASCII ranges in the regex below, whatever the runner's locale
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.?[0-9]+)?$ ]]; then
+            echo "::error::create_release needs a versionName of X.Y.Z, X.Y.Z-rcN or X.Y.Z-rc.N; got '${VERSION//[^A-Za-z0-9._+-]/?}'."
+            exit 1
+          fi
+
       - name: Reserve trusted publication action directory
         id: ci_publication_prepare
         if: ${{ always() }}

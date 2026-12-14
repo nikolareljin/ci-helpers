@@ -181,6 +181,9 @@ jobs:
             echo "::error::tag_prefix must be empty or up to 20 of A-Z a-z 0-9 . _ -, starting with a letter or digit, with no '..'."; broken=true
           elif [[ "$RELEASE" == true && "${RELEASE_TAG:0:${#TAG_PREFIX}}" != "$TAG_PREFIX" ]]; then
             echo "::error::release_tag does not start with tag_prefix."; broken=true
+          elif [[ "$RELEASE" == true && ! "${RELEASE_TAG:${#TAG_PREFIX}}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.?[0-9]+)?$ ]]; then
+            # The rule create-github-release.yml applies, checked here so a bad tag fails before the upload.
+            echo "::error::release_tag is not tag_prefix followed by a valid semver (expected X.Y.Z, X.Y.Z-rcN, or X.Y.Z-rc.N)"; broken=true
           fi
           if [[ "$DRY_RUN" == true ]]; then
             echo "::notice::a dry run reads no secret; nothing is uploaded."

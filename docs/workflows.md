@@ -3390,7 +3390,7 @@ Inputs:
 - `publish_openvsx` (boolean, default `true`) -- `false` turns Open VSX off
 - `dry_run` (boolean, default `false`) -- pack, check the .vsix and ask both registries whether the version exists; nothing is published and no token is needed
 - `create_release` (boolean, default `false`) -- after a publish, run `create-github-release.yml` for the tag `<tag_prefix><version>`, which must exist
-- `tag_prefix` (string, default `""`) -- text before the version in the release tag: `v` releases `v1.2.3`, empty releases `1.2.3`; up to 20 of `A-Z a-z 0-9 . _ -`, starting with a letter or digit, no `..`. Any other value fails the gate before a publish
+- `tag_prefix` (string, default `""`) -- text before the version in the release tag: `v` releases `v1.2.3`, empty releases `1.2.3`; up to 20 of `A-Z a-z 0-9 . _ -`, starting with a letter or digit, no `..`. Any other value fails the gate before a publish. With `create_release`, a version other than `X.Y.Z`, `X.Y.Z-rcN` or `X.Y.Z-rc.N` fails `pack` before a publish
 - `environment` (string, default `""`) -- GitHub Environment for the publish jobs, not used by a dry run
 - `runner`, `publish_runner` (string, default `ubuntu-latest`)
 - `fetch_depth` (number, default `1`), `submodules` (string, default `"false"`)
@@ -3626,7 +3626,7 @@ Inputs:
 - `commit` (boolean, default `true`) -- `false` replaces the APK and leaves the edit open in the Developer Console
 - `dry_run` (boolean, default `false`) -- build and check the APK; the step with the secrets is skipped and Amazon is not contacted
 - `create_release` (boolean, default `false`) -- after a commit, run `create-github-release.yml` for the tag `<tag_prefix><versionName>`, which must exist
-- `tag_prefix` (string, default `""`) -- text before the versionName in the release tag: `v` releases `v1.2.3`; up to 20 of `A-Z a-z 0-9 . _ -`, starting with a letter or digit, no `..`. Any other value fails the gate before a submission
+- `tag_prefix` (string, default `""`) -- text before the versionName in the release tag: `v` releases `v1.2.3`; up to 20 of `A-Z a-z 0-9 . _ -`, starting with a letter or digit, no `..`. Any other value fails the gate before a submission. With `create_release`, a versionName other than `X.Y.Z`, `X.Y.Z-rcN` or `X.Y.Z-rc.N` fails `pack` before a submission
 - `environment` (string, default `""`) -- GitHub Environment for the publish job, not used by a dry run
 - `runner`, `publish_runner` (string, default `ubuntu-latest`)
 - `fetch_depth` (number, default `1`), `submodules` (string, default `"false"`)
@@ -3703,7 +3703,7 @@ Inputs:
 - `dry_run` (boolean, default `false`) -- pack and check the zip and the settings; nothing is sent and no secret is needed
 - `create_release` (boolean, default `false`) -- after an upload, run `create-github-release.yml` for `release_tag`
 - `release_tag` (string, default `""`) -- the existing tag for `create_release`
-- `tag_prefix` (string, default `""`) -- the part of `release_tag` before the version (`v` with `v1.2.3`); up to 20 of `A-Z a-z 0-9 . _ -`, starting with a letter or digit, no `..`. `release_tag` must start with it
+- `tag_prefix` (string, default `""`) -- the part of `release_tag` before the version (`v` with `v1.2.3`); up to 20 of `A-Z a-z 0-9 . _ -`, starting with a letter or digit, no `..`. With `create_release`, `release_tag` must be the prefix followed by `X.Y.Z`, `X.Y.Z-rcN` or `X.Y.Z-rc.N`; the gate refuses anything else before the upload
 - `environment` (string, default `""`) -- GitHub Environment for the `publish` job, not used by a dry run
 - `runner`, `publish_runner` (string, default `ubuntu-latest`)
 - `fetch_depth` (number, default `1`), `submodules` (string, default `"false"`)
