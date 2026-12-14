@@ -170,28 +170,27 @@ if st["env"] != {"INPUT_TAG": "${{ inputs.release_tag }}", "INPUT_PREFIX": "${{ 
     sys.exit(f"Resolve tag env is {st['env']}")
 open(sys.argv[2], "w").write(st["run"])
 PY
-resolve() {  # resolve <case> <release_tag> <tag_prefix>
-  rc=0; : > "$work/$1.out"
-  env -i PATH=/usr/bin:/bin LANG=C.UTF-8 GITHUB_OUTPUT="$work/$1.out" INPUT_TAG="$2" INPUT_PREFIX="$3" \
-    /bin/bash -e "$work/resolve_tag.sh" > "$work/$1.log" 2>&1 || rc=$?
+resolve() {  # resolve <release_tag> <tag_prefix>: writes $work/resolve.out and .log
+  rc=0; : > "$work/resolve.out"
+  env -i PATH=/usr/bin:/bin LANG=C.UTF-8 GITHUB_OUTPUT="$work/resolve.out" INPUT_TAG="$1" INPUT_PREFIX="$2" \
+    /bin/bash -e "$work/resolve_tag.sh" > "$work/resolve.log" 2>&1 || rc=$?
 }
-resolved() {  # resolved <case> <label> <tag> <version> <prerelease>
-  local got; got="$(sed -n -E 's/^(tag|version|is_prerelease)=//p' "$work/$1.out" | paste -sd ' ')"
-  if [ "$rc" = 0 ] && [ "$got" = "$3 $4 $5" ]; then echo "ok   resolve tag: $2"; else tag_fail "resolve tag, $2: exit $rc, got '$got'"; cat "$work/$1.log"; fi
+resolved() {  # resolved <label> <tag> <version> <prerelease>
+  local got; got="$(sed -n -E 's/^(tag|version|is_prerelease)=//p' "$work/resolve.out" | paste -sd ' ')"
+  if [ "$rc" = 0 ] && [ "$got" = "$2 $3 $4" ]; then echo "ok   resolve tag: $1"; else tag_fail "resolve tag, $1: exit $rc, got '$got'"; cat "$work/resolve.log"; fi
 }
-refused_tag() {  # refused_tag <case> <label> <message>
-  if [ "$rc" = 1 ] && grep -qF -- "$3" "$work/$1.log" && ! [ -s "$work/$1.out" ]; then echo "ok   resolve tag: $2"; else tag_fail "resolve tag, $2: exit $rc"; cat "$work/$1.log"; fi
+refused_tag() {  # refused_tag <label> <message>
+  if [ "$rc" = 1 ] && grep -qF -- "$2" "$work/resolve.log" && ! [ -s "$work/resolve.out" ]; then echo "ok   resolve tag: $1"; else tag_fail "resolve tag, $1: exit $rc"; cat "$work/resolve.log"; fi
 }
-resolve r1 1.2.3 ""; resolved r1 "a bare version" 1.2.3 1.2.3 false
-resolve r2 v1.2.3 v; resolved r2 "a v prefix" v1.2.3 1.2.3 false
-resolve r3 ext-1.2.3 ext-; resolved r3 "a prefix with a hyphen is not a candidate" ext-1.2.3 1.2.3 false
-resolve r4 v1.2.3-rc.1 v; resolved r4 "a prefixed candidate" v1.2.3-rc.1 1.2.3-rc.1 true
-resolve r5 v1.2.3 ""; refused_tag r5 "a prefixed tag with no tag_prefix" "not tag_prefix followed by a valid semver"
-resolve r6 1.2.3 v; refused_tag r6 "a tag without its prefix" "release_tag does not start with tag_prefix"
-resolve r7 vv1.2.3 v; refused_tag r7 "a doubled prefix" "not tag_prefix followed by a valid semver"
-n=0
+resolve 1.2.3 ""; resolved "a bare version" 1.2.3 1.2.3 false
+resolve v1.2.3 v; resolved "a v prefix" v1.2.3 1.2.3 false
+resolve ext-1.2.3 ext-; resolved "a prefix with a hyphen is not a candidate" ext-1.2.3 1.2.3 false
+resolve v1.2.3-rc.1 v; resolved "a prefixed candidate" v1.2.3-rc.1 1.2.3-rc.1 true
+resolve v1.2.3 ""; refused_tag "a prefixed tag with no tag_prefix" "not tag_prefix followed by a valid semver"
+resolve 1.2.3 v; refused_tag "a tag without its prefix" "release_tag does not start with tag_prefix"
+resolve vv1.2.3 v; refused_tag "a doubled prefix" "not tag_prefix followed by a valid semver"
 for p in -v .v 'a..b' 'v/' 'v x' 'v$(id)' $'\xc3\xa9' aaaaaaaaaaaaaaaaaaaaa; do
-  n=$((n + 1)); resolve "rp$n" "${p}1.2.3" "$p"; refused_tag "rp$n" "tag_prefix $(printf '%q' "$p")" "tag_prefix must be empty"
+  resolve "${p}1.2.3" "$p"; refused_tag "tag_prefix $(printf '%q' "$p")" "tag_prefix must be empty"
 done
 # The tauri dist repo release has its own `gh release create`; without
 # --latest GitHub marks it Latest whatever its version.
