@@ -152,9 +152,12 @@ for name, preset in presets.items():
     if name == "go":
         want.discard("test_command")
     check(set(with_) == want, "%s: forwards %s, want %s" % (name, sorted(set(with_)), sorted(want)))
+    # An input matrix-ci does not forward takes the preset's default, so a
+    # preset adding an optional input must not fail this test. Only a required
+    # one, which no leg could satisfy, does.
     for key in set(pinputs) - want - {"test_command"}:
-        check(key in NOT_FORWARDED, "%s: %s's input %s is neither forwarded nor documented as not forwarded"
-              % (name, preset, key))
+        check(not pinputs[key].get("required"),
+              "%s: %s's input %s is required and not forwarded" % (name, preset, key))
     for key in set(with_) & (set(inputs) - OWN):
         if not key.endswith("_command") and key != "concurrency_key":
             check(with_[key] == "${{ inputs.%s }}" % key, "%s: %s is %r" % (name, key, with_[key]))
