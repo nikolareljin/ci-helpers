@@ -255,7 +255,13 @@ workflow or action that:
   counted: inputs are in the run log already. The check follows variables
   through one run, not data: a secret written to a file and read back
   (`cmd "$(cat f)"`), one read through an indirect name (`${!N}`, `eval`),
-  or one carried between steps in `$GITHUB_ENV` or `$GITHUB_OUTPUT` is not seen;
+  or one carried between steps in `$GITHUB_ENV` or `$GITHUB_OUTPUT` is not seen,
+  and neither is a copy that `read` or `mapfile` takes from a pipe, a process
+  substitution or a loop's redirection (`printf %s "$S" | while read -r l`,
+  `done <<< "$S"`) or that a `read` with an assignment prefix makes
+  (`IFS=: read -r a b <<< "$S"`). The rule is a heuristic, not a shell parser:
+  it catches the common slips, and a determined author can get past it
+  (https://github.com/nikolareljin/ci-helpers/issues/486);
 - runs git on a library checkout later than the step right after it, or on
   the copy;
 - mounts the copy or a checkout into a container (`-v`, `--volume`,

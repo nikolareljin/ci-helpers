@@ -310,6 +310,18 @@ expect "plain step: secret read back by a command substitution from a pipe" 1 "$
 expect "plain step: secret read back by a command substitution from a here-string" 1 "$(wf_raw '      - env:
           T: ${{ secrets.t }}
         run: ./deploy "$(cat)" <<< "$T"')"
+expect "plain step: pipe into a substitution, then a secret in a separate command" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: echo hi | ./deploy "$(date)"; printf %s "$T" > "$RUNNER_TEMP/t"')"
+expect "plain step: secret read back by a substitution, then another command" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: printf %s "$T" | ./deploy "$(cat)"; echo done')"
+expect "plain step: a flag chosen by whether a secret is set" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: ./deploy ${T:+--token-from-env}')"
+expect "plain step: a secret inside the alternate value of a parameter" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: ./deploy ${T:+"$T"}')"
 expect "plain step: secret copy as the value of rsync --rsh" 1 "$(wf_raw '      - env:
           T: ${{ secrets.t }}
         run: U="ssh -i $T"; rsync --rsh "$U" a host:b')"

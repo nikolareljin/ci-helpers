@@ -554,6 +554,42 @@ def substituted(line: str, held: set[str]) -> str:
     return out
 
 
+ALT = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*:?\+([^}$`]*)\}")
+
+
+def lists(line: str) -> list[str]:
+    """line split at each unquoted ; && || or lone &, so each part is one
+    pipeline. Not split when the line opens a heredoc, whose stdin the
+    check appends at the end of the line."""
+    if re.search(r"<<(?!<)", line):
+        return [line]
+    parts, cur, quote, i = [], "", "", 0
+    while i < len(line):
+        c = line[i]
+        if quote:
+            cur += c
+            if c == "\\" and quote == '"' and i + 1 < len(line):
+                cur += line[i + 1]
+                i += 1
+            elif c == quote:
+                quote = ""
+        elif c == "\\" and i + 1 < len(line):
+            cur += line[i:i + 2]
+            i += 1
+        elif c in "'\"":
+            cur += c
+            quote = c
+        elif c == ";" or line.startswith(("&&", "||"), i) or (c == "&" and line[i + 1:i + 2] != ">" and line[i - 1:i] not in "<>"):
+            parts.append(cur)
+            cur = ""
+            i += 1 if c == ";" or line[i + 1:i + 2] not in "&|" else 2
+            continue
+        else:
+            cur += c
+        i += 1
+    return parts + [cur]
+
+
 def argv_secrets(run: str, secrets: set[str]) -> list[str]:
     """Each secret name, or a secrets. expression, that a run: hands to an
     external command as an argument, also by way of a copy (`U=$S; cmd
@@ -576,7 +612,7 @@ def argv_secrets(run: str, secrets: set[str]) -> list[str]:
         # A substitution left on a line that sends a secret down a pipe or
         # a here-string can read it back (`printf %s "$S" | cmd "$(cat)"`).
         rest = substituted(line, held)
-        if re.search(r"\$\(|`", rest) and re.search(r"\||<<<", rest) and refs(rest, held):
+        if any(re.search(r"\$\(|`", r) and re.search(r"\||<<<", r) and refs(r, held) for r in lists(rest)):
             found += [h for h in ["a secret on stdin next to a command substitution"] if h not in found]
         if refs(line, held) and any(w and w[0].rsplit("/", 1)[-1] in SHELLS and all(
                 a.startswith(("-", "<")) or a == "/dev/stdin" for a in w[1:]) for w in cmds):
@@ -598,6 +634,8 @@ def argv_secrets(run: str, secrets: set[str]) -> list[str]:
                     skip = True
                 elif not w.startswith("<<<"):
                     kept.append(w)
+            # ${S:+word} expands to word, never to the value of S.
+            kept = [ALT.sub(r"\1", w) for w in kept]
             args = " ".join(kept)
             # ssh and its kin take the destination only as an argument, so a
             # user@host copied from secrets is let through there; a secret
