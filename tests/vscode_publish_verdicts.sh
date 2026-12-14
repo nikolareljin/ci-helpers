@@ -133,6 +133,9 @@ if not rv or "stage" not in ids or not ids.index("stage") < ids.index("release_v
         or rv[0].get("if") != "${{ inputs.create_release }}" \
         or rv[0].get("env") != {"VERSION": "${{ steps.stage.outputs.version }}"}:
     err("pack has no release_version step after stage, on create_release, reading the staged version")
+elif rv[0].get("continue-on-error") or not ids.index("release_version") < \
+        [s.get("name") for s in jobs["pack"]["steps"]].index("Upload the payload"):
+    err("release_version does not stop pack before the payload upload")
 else:
     open(f"{work}/release_version.sh", "w").write(rv[0]["run"])
 if errs:
@@ -196,6 +199,14 @@ relver() {  # relver <version> <rc>
 }
 for v in 1.2.3 10.0.0-rc1 1.2.3-rc.4; do relver "$v" 0; done
 for v in '' 1.2 1.2.3-beta.1 v1.2.3 1.2.3+build $'1.2.3\nx' $'1.\xd9\xa1.3'; do relver "$v" 1; done
+# The refused value is echoed with only A-Z a-z 0-9 . _ + - kept, so it
+# cannot start a workflow command or split the error line.
+relver $'1.2\n::warning::x%0Ay' 1
+if grep -q '::warning::' "$work/rv.log" || grep -q '%0A' "$work/rv.log" || [[ "$(wc -l < "$work/rv.log")" != 1 ]]; then
+  bad "release version: the refused value reaches the log unmasked"; cat "$work/rv.log"
+else
+  echo "ok   release version: the refused value is masked in the error"
+fi
 
 # ------------------------------------------------------------- the .vsix
 # vsix <file> <publisher> <name> <version> [twice|outside|link|mismatch|nopkg]
