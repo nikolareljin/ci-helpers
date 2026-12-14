@@ -9,6 +9,7 @@
 
 ### Fixed
 
+- **`distribute-facebook-instant-games.yml`**: the gate checks `app_id` and `graph_version` under `LC_ALL=C`, so under a locale such as `en_US.UTF-8` an Arabic-Indic digit no longer passes `[0-9]`. `tests/facebook_instant_games_verdicts.sh` runs the gate under `en_US.UTF-8`.
 - **`publication-check` action**: locks glob 14.0.6 (was 14.0.3) and minimatch 11.0.13 (was 11.0.5), past the advisories fixed in glob 14.0.6 and minimatch 11.0.8. `scripts/check_toolchain_lockfiles.py` refuses a glob below 14.0.6 or a minimatch from 7.4.0 below 11.0.8 in that lockfile, prereleases and npm aliases included; an entry with no version (a linked package) exits 2, as does a malformed lockfile (`packages` or an entry not an object, a non-string name or version, nesting too deep to parse). `tests/toolchain_lockfiles_test.sh`.
 
 ## 2026-12-10 — v1.3.0
