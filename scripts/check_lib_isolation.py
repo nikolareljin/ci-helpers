@@ -96,6 +96,8 @@ Exit 0 with nothing found, 1 with a finding, 2 on a usage or parse error.
 from __future__ import annotations
 
 import argparse
+import copy
+import functools
 import re
 import sys
 from pathlib import Path
@@ -327,6 +329,7 @@ def arith_end(line: str, i: int) -> int:
     return j
 
 
+@functools.lru_cache(maxsize=None)
 def simple_commands(line: str) -> list[list[str]]:
     """The words of each simple command on a logical line, split at unquoted
     ; | & ( ) and at each $( or backtick, quoted or not, since a command
@@ -464,6 +467,9 @@ def code_lines(run: str) -> list[str]:
     and a `$(cat)` on that line see them."""
     out: list[str] = []
     until, expand = None, False
+    # The quote and $( ) state the lines above leave open, so a `<<EOF`
+    # in a string over several lines is text.
+    ctx: list | None = None
     for line in logical_lines(run):
         if until is not None:
             if line.strip() == until:
@@ -473,7 +479,8 @@ def code_lines(run: str) -> list[str]:
                 if names:
                     out[-1] += f' <<< "{names}"'
             continue
-        doc = HEREDOC.search(line)
+        doc = heredoc(line, ctx)
+        ctx = scan(line, ctx)[0]
         lead = line.split()[0] if line.split() else ""
         # A heredoc a shell reads is its script, and code; quoted, the
         # body is not expanded and holds no secret.
@@ -487,14 +494,17 @@ def refs(text: str, names: set[str]) -> bool:
     return bool({r.group(1) for r in VAR_REF.finditer(text)} & names)
 
 
-def tainted(lines: list[str], secrets: set[str]) -> set[str]:
+def tainted(runs: list[list[str]], secrets: set[str]) -> set[str]:
     """secrets plus each variable a run copies one into: `U=$S`, `export
-    U="$S"`, `a=("$S")`, `read -r U <<< "$S"`, `for U in $S`. In any order,
-    so a copy made later in the run counts too."""
+    U="$S"`, `a=("$S")`, `read -r U <<< "$S"`, `for U in $S`, and what
+    stdin_copies finds. In any order, so a copy made later in the run
+    counts too. Each of runs is the lines of one run, in order."""
     held = set(secrets)
     while True:
         more = set()
-        for line in lines:
+        for run in runs:
+            more |= stdin_copies(run, held)
+        for line in (ln for run in runs for ln in run):
             for words in simple_commands(line):
                 while words and words[0] in ARGV_LEAD:
                     words = words[1:]
@@ -503,20 +513,26 @@ def tainted(lines: list[str], secrets: set[str]) -> set[str]:
                 if lead in DECLARE:
                     nameref = any(re.fullmatch(r"-[a-zA-Z]*n[a-zA-Z]*", w) for w in words[1:])
                     words = [w for w in words[1:] if not w.startswith("-")]
+                prefix = 0
                 for w in words:
                     m = ASSIGN.match(w)
                     if not m:
                         break
+                    prefix += 1
                     # declare -n R=S makes $R the secret by name, with no $.
                     if refs(w[m.end():], held) or (nameref and w[m.end():].strip("'\"") in held):
                         more.add(re.match(r"[A-Za-z_][A-Za-z0-9_]*", w).group(0))
+                # The command after an assignment prefix: `IFS=: read -r a b`.
+                if lead not in DECLARE:
+                    words = words[prefix:]
+                    lead = words[0] if words else ""
                 if lead == "printf" and refs(" ".join(words), held):
                     for n, w in enumerate(words):
                         v = re.fullmatch(r"-v(.*)", w)
                         if v:
                             more.add((v.group(1) or (words[n + 1] if n + 1 < len(words) else "")).strip("'\""))
-                if lead in ("read", "for", "mapfile", "readarray") and refs(" ".join(words), held):
-                    more.update(w for w in words[1:] if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", w) and w != "in")
+                if lead in READERS | {"for"} and refs(" ".join(words), held):
+                    more |= targets(words)
         if more <= held:
             return held
         held |= more
@@ -557,16 +573,27 @@ def substituted(line: str, held: set[str]) -> str:
 ALT = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*:?\+([^}$`]*)\}")
 
 
-def lists(line: str) -> list[str]:
+# Where a command starts: what comes before a `case` or a ( ) subshell.
+CMD_AT = re.compile(r"(?:^|[;&|({!]|(?:^|\s)(?:then|do|else|elif|if|while|until|time))\s*$")
+CASE = re.compile(r"case\s")
+ESAC = re.compile(r"esac(?![A-Za-z0-9_])")
+# What is left of a case pattern after a `|` in it: `b)` of `a|b)`.
+PATTERN_END = re.compile(r"\s*[^\s;&|()<>]+\s*\)")
+
+
+@functools.lru_cache(maxsize=None)
+def split(line: str, pipe: bool = False) -> list[str]:
     """line split at each unquoted ; && || or lone &, so each part is one
-    pipeline. Not split inside ( ) or { }, which share the pipe's stdin,
-    nor when the line opens a heredoc, whose stdin the check appends at
-    the end of the line."""
-    if re.search(r"<<(?!<)", line):
-        return [line]
-    parts, cur, quote, i, depth = [], "", "", 0, 0
+    pipeline; with pipe, at each | or |& instead, so each part is one
+    stage. Not split inside ( ) or { }, nor inside a case that a pipe
+    feeds; any other case is split like the rest of the line. A `)` in a
+    case that closes no `(` of that case ends a pattern and closes
+    nothing, and the `|` of a pattern (`a|b)`) is no pipe."""
+    parts, cur, quote, i = [], "", "", 0
+    open_: list[str] = []
     while i < len(line):
         c = line[i]
+        word = not (cur[-1:].isalnum() or cur[-1:] == "_")
         if quote:
             cur += c
             if c == "\\" and quote == '"' and i + 1 < len(line):
@@ -580,14 +607,30 @@ def lists(line: str) -> list[str]:
         elif c in "'\"":
             cur += c
             quote = c
+        elif word and CASE.match(line, i) and CMD_AT.search(cur):
+            cur += c
+            open_.append("piped case" if cur[:-1].rstrip().endswith(("|", "|&")) else "case")
+        elif word and ESAC.match(line, i) and any(o.endswith("case") for o in open_):
+            cur += c
+            while not open_.pop().endswith("case"):
+                pass
         elif c in "({":
             cur += c
-            depth += 1
+            open_.append(c)
         elif c in ")}":
             cur += c
-            depth = max(depth - 1, 0)
-        elif depth == 0 and (c == ";" or line.startswith(("&&", "||"), i)
-                             or (c == "&" and line[i + 1:i + 2] != ">" and line[i - 1:i] not in "<>|")):
+            if open_ and open_[-1] == "({"[")}".index(c)]:
+                open_.pop()
+        elif any(o != "case" for o in open_):
+            cur += c
+        elif (pipe and c == "|" and line[i + 1:i + 2] != "|" and line[i - 1:i] not in (">", "|")
+              and not PATTERN_END.match(line, i + 1)):
+            parts.append(cur)
+            cur = ""
+            i += 2 if line[i + 1:i + 2] == "&" else 1
+            continue
+        elif not pipe and (c == ";" or line.startswith(("&&", "||"), i)
+                           or (c == "&" and line[i + 1:i + 2] != ">" and line[i - 1:i] not in "<>|")):
             parts.append(cur)
             cur = ""
             i += 1 if c == ";" or line[i + 1:i + 2] not in "&|" else 2
@@ -596,6 +639,422 @@ def lists(line: str) -> list[str]:
             cur += c
         i += 1
     return parts + [cur]
+
+
+def lists(line: str) -> list[str]:
+    """The pipelines of a line. A line that opens a heredoc is one part:
+    the check appends the heredoc's stdin at the end of the line."""
+    return [line] if re.search(r"(?<!<)<<(?!<)", line) else split(line)
+
+
+def has_subst(text: str) -> bool:
+    """True when text holds a $( ) or backtick. A $(( )) is arithmetic,
+    and only what it holds counts, when its parentheses pair up inside
+    and it ends in `))`; otherwise it is a $( ) around a subshell, as in
+    `$((cat) )`, which bash runs as a command."""
+    i = 0
+    while i < len(text):
+        if text.startswith("$((", i):
+            j, depth = arith_end(text, i), 0
+            inner = text[i + 3:j - 2]
+            for c in inner:
+                depth += (c == "(") - (c == ")")
+                if depth < 0:
+                    break
+            if text[j - 2:j] != "))" or depth:
+                return True
+            if has_subst(inner):
+                return True
+            i = j
+            continue
+        if text.startswith("$(", i) or text[i] == "`":
+            return True
+        i += 1
+    return False
+
+
+FUNC_DEF = re.compile(r"(?:^|[\s;&|])(?:function\s+([A-Za-z_][\w.:-]*)(?:\s*\(\s*\))?|([A-Za-z_][\w.:-]*)\s*\(\s*\))[\s;]*[{(]")
+
+
+def sub_functions(text: str) -> set[str]:
+    """The names of the functions defined in text whose body holds a
+    substitution (`f() { cmd "$(cat)"; }`), or a call to one such function:
+    a call reads its caller's stdin."""
+    bodies: dict[str, str] = {}
+    for m in FUNC_DEF.finditer(text):
+        i, depth = m.end() - 1, 0
+        for j in range(i, len(text)):
+            depth += (text[j] in "{(") - (text[j] in "})")
+            if not depth:
+                break
+        name = m.group(1) or m.group(2)
+        bodies[name] = bodies.get(name, "") + " ; " + text[i:j + 1]
+    out = {n for n, b in bodies.items() if has_subst(b)}
+    while True:
+        more = {n for n, b in bodies.items() if calls(b, out)} - out
+        if not more:
+            return out
+        out |= more
+
+
+def calls(text: str, funcs: set[str]) -> bool:
+    """True when a simple command in text runs one of funcs, past its
+    keywords and `X=1` assignments."""
+    for words in simple_commands(text):
+        lead = [w for w in words if w not in ARGV_LEAD and not ASSIGN_WORD.match(w)][:1]
+        if lead and lead[0] in funcs:
+            return True
+    return False
+
+
+ASSIGN_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
+
+
+def group_paren(line: str, i: int) -> bool:
+    """True when the `(` at line[i] opens a ( ) subshell or a (( ))
+    command, whose `)` ends a word; not a `$(`, `$((`, `<(`, `>(` or `a=(`."""
+    j = i
+    while j and line[j - 1] == "(":
+        j -= 1
+    return not j or line[j - 1] in " \t;&|"
+
+
+def comment_at(line: str, i: int, group: bool) -> bool:
+    """True when the `#` at line[i] starts a comment, as bash reads it: at
+    the line start, after a blank or one of `;&|(<>`, or after a `)` that
+    closes a subshell, a (( )) or a case pattern (group). After the `)` of
+    `$( )`, `<( )` or `$(( ))` it is text: `echo $(date)#<(` opens a `<(`."""
+    prev = line[i - 1:i]
+    return not prev or prev in " \t;&|(<>" or (prev == ")" and group)
+
+
+def scan(line: str, ctx: list | None = None) -> tuple[list, list[bool]]:
+    """Read line as bash does, from ctx (the state a line above left, or
+    none). Returns the state at its end and, for each character, whether
+    it is code: not quoted, escaped or in a comment. Each `$( )` and
+    backtick has its own quote state, also inside double quotes; `$'...'`
+    escapes `\\'`. A `#` starts a comment where comment_at says so."""
+    # One frame per nesting level: [closer, quote, open parens as
+    # (is a `<(`, is a group) pairs].
+    ctx = copy.deepcopy(ctx) if ctx else [["", "", []]]
+    code = [False] * len(line)
+    # Whether the last `)` closed a subshell, a (( )) or a case pattern.
+    group = False
+    i = 0
+    while i < len(line):
+        c, top = line[i], ctx[-1]
+        code[i] = not top[1]
+        if top[1] == "'":
+            top[1] = "" if c == "'" else "'"
+        elif c == "\\":
+            code[i] = False
+            i += 1
+        elif top[1] == "$'":
+            top[1] = "" if c == "'" else "$'"
+        elif top[1] == '"' and c == '"':
+            top[1] = ""
+        elif line.startswith("$(", i):
+            ctx.append([")", "", []])
+            i += 1
+        elif c == "`" and not line[i + 1:].strip() and line[i - 1:i].isspace():
+            # A pwsh line continuation, as in a `shell: pwsh` step.
+            pass
+        elif c == "`":
+            if top[0] == "`" and not top[1]:
+                ctx.pop()
+            else:
+                ctx.append(["`", "", []])
+        elif top[1]:
+            pass
+        elif line.startswith("$'", i):
+            top[1] = "$'"
+            i += 1
+        elif c in "'\"":
+            top[1] = c
+        elif c == "#" and comment_at(line, i, group):
+            code[i] = False
+            break
+        elif c == "(":
+            top[2].append((line[i - 1:i] == "<", group_paren(line, i)))
+        elif c == ")":
+            if top[2]:
+                group = top[2].pop()[1]
+            elif top[0] == ")":
+                ctx.pop()
+                group = False
+            else:
+                group = True
+        i += 1
+    return ctx, code
+
+
+def heredoc(line: str, ctx: list | None = None) -> re.Match | None:
+    """The first heredoc opener on line that is code, from ctx: not one
+    quoted or in a comment (`echo "<<EOF"`), nor a here-string."""
+    code = scan(line, ctx)[1]
+    for i in range(len(line) - 1):
+        if code[i] and code[i + 1] and line.startswith("<<", i) and line[i - 1:i] != "<" and line[i + 2:i + 3] != "<":
+            m = HEREDOC.match(line, i)
+            if m:
+                return m
+    return None
+
+
+def open_psub(line: str, known: bool = True) -> bool:
+    """True when line leaves a `<(` process substitution, a quote, a `$( )`
+    or a backtick open, so the next line belongs to it. A `#` at a word
+    start is a comment: `echo "<(" #<(` joins nothing. Not known: the line
+    may start inside a heredoc or a context opened above, so an open quote
+    or `$( )` counts only when the line holds a `<(`."""
+    ctx = scan(line)[0]
+    psub = any(p for frame in ctx for p, _ in frame[2])
+    rest = len(ctx) > 1 or bool(ctx[0][1])
+    # A heredoc opener leaves its `$(` and quote open until the lines below
+    # its body: `"$(cat <<EOF`. Only a `<(` it leaves open joins.
+    if heredoc(line):
+        return psub
+    return psub or (rest and (known or "<(" in line))
+
+
+OPENS = {"while", "until", "for", "select", "if", "case", "{"}
+ENDS = {"done", "fi", "esac", "}"}
+
+
+def stdin_subst(lines: list[str], held: set[str]) -> bool:
+    """True when a command substitution can read a held name back from
+    stdin: a pipeline that holds both, a pipe that ends one line and the
+    line after it, or a loop, if, case, { } group or ( ) subshell whose
+    body holds one and whose pipe or redirection holds the name (`while
+    true; do cmd "$(cat)"; done <<< "$S"`), on one line or over several."""
+    joined: list[str] = []
+    # After a heredoc the quote state of a line is not known: its body and
+    # the `)"` that closes a `"$(cat <<EOF` are split from their opener.
+    # known: no heredoc before joined[-1] starts; seen: none so far.
+    known = seen = True
+    for line in braced(tuple(lines)):
+        # A pipe at a line end, or a `<(`, quote or `$(` left open, carries on below.
+        if joined and (re.search(r"(?<!\|)\|&?\s*$", joined[-1]) or (
+                open_psub(joined[-1], known))):
+            joined[-1] += " " + line
+        else:
+            joined.append(line)
+            known = seen
+        seen = seen and not heredoc(line)
+    # A `<(`, quote or `$(` never closed is not a script bash runs: refuse it.
+    if joined and open_psub(joined[-1], known):
+        return True
+    funcs = sub_functions(" ; ".join(joined))
+
+    def subst(text: str) -> bool:
+        # A call to a function whose body holds a substitution is one.
+        return has_subst(text) or calls(text, funcs)
+    # Each open compound command: the stages that pipe into it, and
+    # whether its body holds a substitution.
+    frames: list[list] = []
+    for line in joined:
+        for part in lists(line):
+            if subst(part) and re.search(r"\||<<<|<\s*<\(", part) and refs(part, held):
+                return True
+            stages = split(part, pipe=True)
+            for n, stage in enumerate(stages):
+                for words in simple_commands(stage):
+                    words = spaced(words)
+                    k = 0
+                    while k < len(words) and words[k] in ARGV_LEAD | OPENS | ENDS:
+                        w = words[k]
+                        if w in OPENS:
+                            frames.append([" | ".join(stages[:n]), False])
+                        elif w in ENDS and frames:
+                            feed, sub = frames.pop()
+                            tail = " ".join(spaced(words[k + 1:]))
+                            # simple_commands moves a `< <(...)` out of words.
+                            if "<" in tail:
+                                tail += " " + " ".join(stage.split("<(")[1:])
+                            if sub and refs(feed + " " + tail, held):
+                                return True
+                            # With no stdin of its own it reads the outer one.
+                            if sub and frames and not feed and "<" not in tail:
+                                frames[-1][1] = True
+                        k += 1
+                if subst(stage) and frames:
+                    frames[-1][1] = True
+    return False
+
+
+READERS = {"read", "mapfile", "readarray"}
+# A compound command and the word that ends it. Its body shares its stdin.
+CLOSER = {"while": "done", "until": "done", "for": "done", "select": "done", "if": "fi", "case": "esac",
+          "{": "}"}
+
+
+def targets(words: list[str]) -> set[str]:
+    """The names a read, mapfile or for command sets."""
+    return {w for w in words[1:] if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", w) and w != "in"}
+
+
+def redirected(words: list[str], stage: str, held: set[str]) -> bool | None:
+    """None when words redirect no stdin; else whether that stdin (a
+    here-string or a process substitution) refers to a held name."""
+    if not any(w.startswith("<") for w in words):
+        return None
+    return refs(" ".join(words), held) or any(feeds(sub, held) for sub in stage.split("<(")[1:])
+
+
+SPLIT_BEFORE = re.compile(r"[A-Za-z0-9_./-]+|\}")
+
+
+def spaced(words: list[str]) -> list[str]:
+    """words with a redirection written onto a plain word split off it:
+    `done<<<"$S"` is `done`, `<<<"$S"`. Only after a literal word or a
+    lone `}`: in `${U:-x<<<$S}` the `<<<` is text of the expansion, and
+    the whole word is one argument."""
+    out: list[str] = []
+    for w in words:
+        at = w.find("<")
+        out += [w[:at], w[at:]] if at > 0 and SPLIT_BEFORE.fullmatch(w[:at]) else [w]
+    return out
+
+
+def feeds(stage: str, held: set[str]) -> bool:
+    """True when a pipeline stage refers to a held name, other than in
+    the env prefix of a command (`T="$S" cmd`) or as the destination of
+    ssh and its kin."""
+    for words in simple_commands(stage):
+        while words and words[0] in ARGV_LEAD:
+            words = words[1:]
+        n = next((n for n, w in enumerate(words) if not ASSIGN.match(w)), 0)
+        words = words[n:]
+        dest = destinations(words) if words and words[0] in SSH_LIKE else set()
+        if any(refs(w, held) for n, w in enumerate(words) if n not in dest):
+            return True
+    return False
+
+
+@functools.lru_cache(maxsize=None)
+def braced(lines: tuple[str, ...]) -> list[str]:
+    """lines with each ( ) subshell written as a { } group, over line
+    ends too, so stdin_copies has one kind of group to follow, and with
+    no comment. $( ), <( ), (( )), a=( ), f() and a case pattern's `)`
+    stay as they are."""
+    out: list[str] = []
+    open_: list[str] = []
+    # Whether the last `)` closed a subshell, a (( )) or a case pattern.
+    group = False
+    for line in lines:
+        cur, quote, i = "", "", 0
+        while i < len(line):
+            c = line[i]
+            word = not (cur[-1:].isalnum() or cur[-1:] == "_")
+            if quote:
+                cur += c
+                if c == "\\" and quote == '"' and i + 1 < len(line):
+                    cur += line[i + 1]
+                    i += 1
+                elif c == quote:
+                    quote = ""
+            elif c == "\\" and i + 1 < len(line):
+                cur += line[i:i + 2]
+                i += 1
+            elif c in "'\"":
+                cur += c
+                quote = c
+            elif c == "#" and comment_at(line, i, group):
+                break
+            elif word and CASE.match(line, i) and CMD_AT.search(cur):
+                cur += c
+                open_.append("case")
+            elif word and ESAC.match(line, i) and "case" in open_:
+                cur += c
+                while open_.pop() != "case":
+                    pass
+            elif c == "(":
+                sub = CMD_AT.search(cur) and line[i + 1:i + 2] not in ("(", ")") and line[i - 1:i] != "("
+                open_.append("sub" if sub else "group" if group_paren(line, i) else "other")
+                cur += " { " if sub else c
+            elif c == ")" and open_ and open_[-1] != "case":
+                kind = open_.pop()
+                group = kind != "other"
+                cur += " ; } " if kind == "sub" else c
+            elif c == ")":
+                cur += c
+                group = True
+            else:
+                cur += c
+            i += 1
+        out.append(cur)
+    return out
+
+
+def stdin_copies(lines: list[str], held: set[str]) -> set[str]:
+    """Each name a read, mapfile or readarray sets from a stdin that holds
+    a held name: its own here-string or process substitution, the pipe it
+    is on (`printf %s "$S" | while read -r l`), or the pipe or redirection
+    of the loop, if, case, { } group or ( ) subshell around it (`done <<<
+    "$S"`), also when that ends on a later line."""
+    out: set[str] = set()
+    # Each open compound command: its closing word, its piped stdin (None
+    # without a pipe, else whether the pipe holds a held name), the names
+    # read inside it from a stdin not known yet, and the stage it opens in.
+    frames: list[list] = []
+
+    def close(word: str, rest: list[str], stage: str) -> None:
+        nonlocal out
+        at = next((n for n in range(len(frames) - 1, -1, -1) if frames[n][0] == word), None)
+        if at is None:
+            return
+        _, piped, names, _ = frames[at]
+        del frames[at:]
+        own = redirected(rest, stage, held)
+        if own is None:
+            own = piped
+        if own:
+            out |= names
+        elif own is None and frames:
+            frames[-1][2] |= names
+
+    # The pipe a line ends on (`printf %s "$S" |`), for the next line:
+    # None without one, else whether it holds a held name.
+    carry: bool | None = None
+    for at, line in enumerate(braced(tuple(lines))):
+        # Split at each ; also on a heredoc's line: the here-string that
+        # code_lines put at its end stays with the last command.
+        for m, part in enumerate(split(line)):
+            fed = bool(carry) and m == 0
+            for n, stage in enumerate(split(part, pipe=True)):
+                piped = fed if n or (m == 0 and carry is not None) else None
+                here = (at, m, n)
+                for words in simple_commands(stage):
+                    words = spaced(words)
+                    k = 0
+                    while k < len(words) and words[k] in ARGV_LEAD:
+                        if words[k] in CLOSER:
+                            frames.append([CLOSER[words[k]], piped, set(), here])
+                        elif words[k] == "}":
+                            close("}", words[k + 1:], stage)
+                        k += 1
+                    words = words[k:]
+                    while words and ASSIGN.match(words[0]):
+                        words = words[1:]
+                    lead = words[0] if words else ""
+                    if lead in CLOSER:
+                        frames.append([CLOSER[lead], piped, set(), here])
+                    elif lead in ("done", "fi", "esac"):
+                        close(lead, words[1:], stage)
+                    elif lead in READERS:
+                        own = redirected(words[1:], stage, held)
+                        # A compound command that opens in this stage is
+                        # on the same pipe, and its end can redirect it
+                        # (`cat f | while read -r l; do :; done <<< "$S"`).
+                        if own is None and not (frames and frames[-1][3] == here):
+                            own = piped
+                        if own:
+                            out |= targets(words)
+                        elif own is None and frames:
+                            frames[-1][2] |= targets(words)
+                fed = fed or feeds(stage, held)
+        if line.strip():
+            carry = fed if re.search(r"(?<!\|)\|&?\s*$", line) else None
+    return out
 
 
 def argv_secrets(run: str, secrets: set[str]) -> list[str]:
@@ -609,25 +1068,29 @@ def argv_secrets(run: str, secrets: set[str]) -> list[str]:
     # Until no new copy turns up: a copy can hold a substitution of a copy.
     held: set[str] = set()
     while True:
-        lines = code + [s for s in (substituted(line, held | secrets) for line in code) if s not in code]
-        more = tainted(lines, secrets | {SUBST})
+        subs = [substituted(line, held | secrets) for line in code]
+        lines = code + [s for s in subs if s not in code]
+        more = tainted([code] if subs == code else [code, subs], secrets | {SUBST})
         if more == held:
             break
         held = more
     secrets = secrets | {SUBST}
+    # A substitution on a pipeline that sends a secret down a pipe or a
+    # here-string can read it back (`printf %s "$S" | cmd "$(cat)"`).
+    if stdin_subst([substituted(line, held) for line in code], held):
+        found.append("a secret on stdin next to a command substitution")
     for line in lines:
         cmds = simple_commands(line)
         # A substitution left on a line that sends a secret down a pipe or
         # a here-string can read it back (`printf %s "$S" | cmd "$(cat)"`).
-        rest = substituted(line, held)
-        if any(re.search(r"\$\(|`", r) and re.search(r"\||<<<", r) and refs(r, held) for r in lists(rest)):
-            found += [h for h in ["a secret on stdin next to a command substitution"] if h not in found]
         if refs(line, held) and any(w and w[0].rsplit("/", 1)[-1] in SHELLS and all(
                 a.startswith(("-", "<")) or a == "/dev/stdin" for a in w[1:]) for w in cmds):
             found += [h for h in ["a secret run through a shell"] if h not in found]
         if any(w and w[0] == "xargs" for w in cmds) and refs(line, held):
             found += [h for h in ["a secret through xargs"] if h not in found]
         for words in cmds:
+            # `done<<<"$S"` and `tool<<<"$S"` are stdin, as with a space.
+            words = spaced(words)
             while words and words[0] in ARGV_LEAD:
                 words = words[1:]
             while words and ASSIGN.match(words[0]):

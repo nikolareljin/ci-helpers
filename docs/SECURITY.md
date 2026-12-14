@@ -240,8 +240,17 @@ workflow or action that:
   an env prefix (`T="$S" cmd`), stdin and a data heredoc are fine, and so
   is a value that is only `${{ secrets.x != '' }}`. A copy of a secret
   (`U="Bearer $S"`, `read -r U <<< "$S"`, `printf -v U`) counts as the
-  secret, and so does a secret fed to `xargs`; a here-string
-  (`cmd <<< "$S"`) is stdin. For `ssh`, `scp`, `sftp` and `rsync` a copy
+  secret, also behind an assignment prefix (`IFS=: read -r a b <<< "$S"`),
+  and so does a secret fed to `xargs`; a here-string
+  (`cmd <<< "$S"`) is stdin. What `read`, `mapfile` or `readarray` takes
+  from a stdin that holds a secret is a copy too: its own here-string or
+  process substitution (`mapfile -t a < <(printf %s "$S")`), the pipe it
+  is on (`printf %s "$S" | while read -r l`), or the pipe or redirection
+  of the loop, `if`, `case`, `{ }` group or `( )` subshell around it
+  (`done <<< "$S"`), on the same line or a later one. A `read` with its
+  own redirection, or on a pipe that holds no secret, is not counted, and
+  the output of a command is not counted for a secret in its env prefix
+  (`T="$S" cmd | while read -r l`). For `ssh`, `scp`, `sftp` and `rsync` a copy
   is fine only as a `user@host[:path]` destination, so `ssh "$REMOTE" true` with
   `REMOTE="$USER@$HOST"` passes; the secret itself anywhere, or a copy in
   an option (`-e "ssh -i $K"`, `--rsh "$CMD"`) or the ssh remote command,
@@ -249,19 +258,30 @@ workflow or action that:
   literal `@` or `:`. The output of a command substitution that refers to a secret
   (`"$(echo "$S")"`) counts as a copy, and so does `declare -n R=S`. A
   secret piped or fed in a heredoc to a shell, a heredoc fed to `xargs`,
-  and a secret on stdin of a line that still has a command substitution
+  and a secret on stdin of a pipeline that still has a command substitution
   (`printf %s "$S" | cmd "$(cat)"`) are refused, the last even when the
-  substitution reads something else. An input named like a password is not
+  substitution reads something else. That stdin reaches the body of a loop,
+  `if`, `case`, `{ }` or `( )` and the line after a pipe that ends a line
+  (`while true; do cmd "$(cat)"; done <<< "$S"`), and so does a process
+  substitution (`cmd "$(cat)" < <(printf %s "$S")`, also over several
+  lines, past a quote or `$( )` that spans lines; a `<(` never closed is
+  refused, and so is a quote, `$( )` or backtick left open at the end,
+  except on a heredoc's opening line (`"$(cat <<EOF`) and, after a heredoc,
+  on a line with no `<(`) or a call to a function whose body holds a
+  substitution or calls such a function (`f <<< "$S"`, also `X=1 f`); a
+  here-string feeds only its own command (`tool <<< "$S"; cmd "$(date)"`
+  passes), and `$(( ))` is arithmetic unless it is a subshell in `$( )`, as
+  in `$((cat) )`. A `#` starts a comment where bash reads one: not after
+  the `)` of `$( )` or `<( )` (`$(date)#<(` opens a `<(`). A quoted or
+  commented `<<EOF` opens no heredoc. An input named like a password is not
   counted: inputs are in the run log already. The check follows variables
   through one run, not data: a secret written to a file and read back
   (`cmd "$(cat f)"`), one read through an indirect name (`${!N}`, `eval`),
   or one carried between steps in `$GITHUB_ENV` or `$GITHUB_OUTPUT` is not seen,
-  and neither is a copy that `read` or `mapfile` takes from a pipe, a process
-  substitution or a loop's redirection (`printf %s "$S" | while read -r l`,
-  `done <<< "$S"`) or that a `read` with an assignment prefix makes
-  (`IFS=: read -r a b <<< "$S"`). The rule is a heuristic, not a shell parser:
-  it catches the common slips, and a determined author can get past it
-  (https://github.com/nikolareljin/ci-helpers/issues/486);
+  and neither is a `read` in a function that is called with the secret on
+  stdin, or after `exec <` puts it there. The rule is a heuristic, not a
+  shell parser: it catches the common slips, and a determined author can
+  get past it;
 - runs git on a library checkout later than the step right after it, or on
   the copy;
 - mounts the copy or a checkout into a container (`-v`, `--volume`,
