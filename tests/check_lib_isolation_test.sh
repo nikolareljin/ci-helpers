@@ -218,6 +218,157 @@ expect "plain step: secret copied by read, then an argument" 1 "$(wf_raw '      
 expect "plain step: secret handed to xargs" 1 "$(wf_raw '      - env:
           T: ${{ secrets.t }}
         run: printf %s "$T" | xargs ./deploy')"
+# Copies a read or mapfile takes from stdin
+# (https://github.com/nikolareljin/ci-helpers/issues/486).
+# expect_argv <name> <yaml>: refused, and by the argument rule.
+expect_argv() {
+  expect "$1" 1 "$2"
+  grep -q 'to a command as an argument' "$work/out" || { echo "FAIL $1: refused, but not for an argument"; cat "$work/out"; fail=1; }
+}
+expect_argv "plain step: secret read in a loop from a here-string on done" "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: while read -r l; do ./deploy "$l"; done <<< "$T"')"
+expect_argv "plain step: secret read in a loop that ends on a later line" "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          while IFS= read -r l; do
+            ./deploy "$l"
+          done <<< "$T"')"
+expect_argv "plain step: secret read in a loop from a heredoc on done" "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          while read -r l; do
+            ./deploy "$l"
+          done <<EOF
+          $T
+          EOF')"
+expect_argv "plain step: secret read from a pipe into a loop" "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: printf %s "$T" | while read -r l; do ./deploy "$l"; done')"
+expect_argv "plain step: secret read from a pipe into a loop over lines, past a filter" "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          printf %s "$T" | base64 -d | while read -r l
+          do
+            ./deploy "$l"
+          done')"
+expect_argv "plain step: secret read from a pipe into a group" "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          printf %s "$T" | {
+            read -r a
+            ./deploy "$a"
+          }')"
+expect_argv "plain step: secret read in a subshell from a here-string" "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: ( read -r a; ./deploy "$a" ) <<< "$T"')"
+expect_argv "plain step: secret read from a pipe into a subshell over lines" "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          printf %s "$T" | (
+            read -r a
+            ./deploy "$a"
+          )')"
+expect_argv "plain step: secret read in an if from a here-string on fi" "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: if read -r a; then ./deploy "$a"; fi <<< "$T"')"
+expect_argv "plain step: secret read in a case from a here-string on esac" "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: case x in x) read -r a; ./deploy "$a";; esac <<< "$T"')"
+expect_argv "plain step: secret read in a loop from a substitution of it" "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: while read -r l; do ./deploy "$l"; done <<< "$(printf %s "$T" | base64 -d)"')"
+expect_argv "plain step: secret in a heredoc piped into a loop" "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          cat <<EOF | while read -r l; do ./deploy "$l"; done
+          $T
+          EOF')"
+expect_argv "plain step: secret on done wins over the loop's pipe" "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: git ls-files | while read -r f; do ./deploy "$f"; done <<< "$T"')"
+expect_argv "plain step: secret read in an inner loop from the outer loop's stdin" "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          while read -r h; do
+            while read -r f; do ./deploy "$f"; done
+          done <<< "$T"')"
+expect_argv "plain step: secret read in a case arm from the loop's stdin" "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: while true; do case x in a|b) read -r l; ./deploy "$l";; esac; done <<< "$T"')"
+expect_argv "plain step: secret copied by mapfile through a process substitution" "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: mapfile -t a < <(printf %s "$T"); ./deploy "${a[0]}"')"
+expect_argv "plain step: secret read in a loop from a process substitution" "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: while read -r l; do ./deploy "$l"; done < <(printf %s "$T")')"
+expect_argv "plain step: secret copied by read behind an assignment prefix" "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          IFS=: read -r a b <<< "$T"; ./deploy "$b"')"
+expect_argv "plain step: secret copied by printf -v behind an assignment prefix" "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: LC_ALL=C printf -v U %s "$T"; ./deploy "$U"')"
+expect_argv "plain step: secret on stdin of a group, substitution past a case pattern" "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: printf %s "$T" | { case x in a) :;; esac; ./deploy "$(cat)"; }')"
+expect_argv "plain step: secret on stdin of a subshell, substitution past a case pattern" "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: printf %s "$T" | ( case x in a) :;; esac; ./deploy "$(cat)" )')"
+expect_argv "plain step: secret on stdin of a case, substitution in a later arm" "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: printf %s "$T" | case x in a) :;; b) ./deploy "$(cat)";; esac')"
+expect "plain step: loops and reads on a stdin that holds no secret" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          printf %s "$T" | tool login --password-stdin
+          tool login <<< "$T"
+          GH_TOKEN="$T" gh api user
+          while read -r f; do ./lint "$f"; done < files.txt
+          git ls-files | while IFS= read -r f; do ./lint "$f"; done
+          tool login <<< "$T"; git ls-files | while read -r f; do ./lint "$f"; done
+          GH_TOKEN="$T" gh api user | while read -r n; do ./lint "$n"; done
+          while read -r f; do ./lint "$f"; done < <(git ls-files)
+          mapfile -t a < <(git ls-files); ./lint "${a[@]}"
+          IFS=: read -r a b < file; ./lint "$b"
+          IFS=: read -r c d <<< "$PATH"; ./lint "$d"
+          {
+            read -r e
+            ./lint "$e"
+          } < file
+          if read -r g; then ./lint "$g"; fi < file
+          (
+            cd d
+            read -r i
+            ./lint "$i"
+          ) < file
+          a=(1 2); n=$((1 + 2)); [[ "$n" =~ ^(1|3)$ ]] && read -r j < file; ./lint "$j"')"
+expect "plain step: a read shielded from a loop's secret stdin by its own" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          while read -r h; do
+            git ls-files | while read -r f; do ./lint "$f"; done
+            while read -r k; do ./lint "$k"; done < files.txt
+            read -r m < file; ./lint "$m"
+          done <<< "$T"')"
+expect "plain step: a secret read in a loop and used by builtins only" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          while read -r l; do printf "%s\n" "$l"; done <<< "$T" | tool login --password-stdin
+          printf %s "$T" | while read -r l; do [[ -n "$l" ]] || exit 1; done')"
+expect "plain step: case arms with a pipe in one and a substitution in another" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          case "$M" in a) printf %s "$T" | tool login --password-stdin ;; b) ./deploy "$(date)" ;; esac
+          case "$M" in
+            a|b) printf %s "$T" | tool login --password-stdin ;;
+            c) ./deploy "$(date)" ;;
+          esac')"
+expect "plain step: a copied ssh destination piped into a loop" 0 "$(wf_raw '      - env:
+          H: ${{ secrets.host }}
+        run: |
+          R="deploy@$H"
+          ssh "$R" ls | while read -r f; do ./lint "$f"; done')"
 expect "plain step: secret itself as an ssh argument" 1 "$(wf_raw '      - env:
           K: ${{ secrets.ssh_key }}
         run: ssh -i "$K" host true')"

@@ -96,6 +96,7 @@ Exit 0 with nothing found, 1 with a finding, 2 on a usage or parse error.
 from __future__ import annotations
 
 import argparse
+import functools
 import re
 import sys
 from pathlib import Path
@@ -327,6 +328,7 @@ def arith_end(line: str, i: int) -> int:
     return j
 
 
+@functools.lru_cache(maxsize=None)
 def simple_commands(line: str) -> list[list[str]]:
     """The words of each simple command on a logical line, split at unquoted
     ; | & ( ) and at each $( or backtick, quoted or not, since a command
@@ -487,14 +489,17 @@ def refs(text: str, names: set[str]) -> bool:
     return bool({r.group(1) for r in VAR_REF.finditer(text)} & names)
 
 
-def tainted(lines: list[str], secrets: set[str]) -> set[str]:
+def tainted(runs: list[list[str]], secrets: set[str]) -> set[str]:
     """secrets plus each variable a run copies one into: `U=$S`, `export
-    U="$S"`, `a=("$S")`, `read -r U <<< "$S"`, `for U in $S`. In any order,
-    so a copy made later in the run counts too."""
+    U="$S"`, `a=("$S")`, `read -r U <<< "$S"`, `for U in $S`, and what
+    stdin_copies finds. In any order, so a copy made later in the run
+    counts too. Each of runs is the lines of one run, in order."""
     held = set(secrets)
     while True:
         more = set()
-        for line in lines:
+        for run in runs:
+            more |= stdin_copies(run, held)
+        for line in (ln for run in runs for ln in run):
             for words in simple_commands(line):
                 while words and words[0] in ARGV_LEAD:
                     words = words[1:]
@@ -503,20 +508,26 @@ def tainted(lines: list[str], secrets: set[str]) -> set[str]:
                 if lead in DECLARE:
                     nameref = any(re.fullmatch(r"-[a-zA-Z]*n[a-zA-Z]*", w) for w in words[1:])
                     words = [w for w in words[1:] if not w.startswith("-")]
+                prefix = 0
                 for w in words:
                     m = ASSIGN.match(w)
                     if not m:
                         break
+                    prefix += 1
                     # declare -n R=S makes $R the secret by name, with no $.
                     if refs(w[m.end():], held) or (nameref and w[m.end():].strip("'\"") in held):
                         more.add(re.match(r"[A-Za-z_][A-Za-z0-9_]*", w).group(0))
+                # The command after an assignment prefix: `IFS=: read -r a b`.
+                if lead not in DECLARE:
+                    words = words[prefix:]
+                    lead = words[0] if words else ""
                 if lead == "printf" and refs(" ".join(words), held):
                     for n, w in enumerate(words):
                         v = re.fullmatch(r"-v(.*)", w)
                         if v:
                             more.add((v.group(1) or (words[n + 1] if n + 1 < len(words) else "")).strip("'\""))
-                if lead in ("read", "for", "mapfile", "readarray") and refs(" ".join(words), held):
-                    more.update(w for w in words[1:] if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", w) and w != "in")
+                if lead in READERS | {"for"} and refs(" ".join(words), held):
+                    more |= targets(words)
         if more <= held:
             return held
         held |= more
@@ -557,16 +568,27 @@ def substituted(line: str, held: set[str]) -> str:
 ALT = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*:?\+([^}$`]*)\}")
 
 
-def lists(line: str) -> list[str]:
+# Where a command starts: what comes before a `case` or a ( ) subshell.
+CMD_AT = re.compile(r"(?:^|[;&|({!]|(?:^|\s)(?:then|do|else|elif|if|while|until|time))\s*$")
+CASE = re.compile(r"case\s")
+ESAC = re.compile(r"esac(?![A-Za-z0-9_])")
+# What is left of a case pattern after a `|` in it: `b)` of `a|b)`.
+PATTERN_END = re.compile(r"\s*[^\s;&|()<>]+\s*\)")
+
+
+@functools.lru_cache(maxsize=None)
+def split(line: str, pipe: bool = False) -> list[str]:
     """line split at each unquoted ; && || or lone &, so each part is one
-    pipeline. Not split inside ( ) or { }, which share the pipe's stdin,
-    nor when the line opens a heredoc, whose stdin the check appends at
-    the end of the line."""
-    if re.search(r"<<(?!<)", line):
-        return [line]
-    parts, cur, quote, i, depth = [], "", "", 0, 0
+    pipeline; with pipe, at each | or |& instead, so each part is one
+    stage. Not split inside ( ) or { }, nor inside a case that a pipe
+    feeds; any other case is split like the rest of the line. A `)` in a
+    case that closes no `(` of that case ends a pattern and closes
+    nothing, and the `|` of a pattern (`a|b)`) is no pipe."""
+    parts, cur, quote, i = [], "", "", 0
+    open_: list[str] = []
     while i < len(line):
         c = line[i]
+        word = not (cur[-1:].isalnum() or cur[-1:] == "_")
         if quote:
             cur += c
             if c == "\\" and quote == '"' and i + 1 < len(line):
@@ -580,14 +602,30 @@ def lists(line: str) -> list[str]:
         elif c in "'\"":
             cur += c
             quote = c
+        elif word and CASE.match(line, i) and CMD_AT.search(cur):
+            cur += c
+            open_.append("piped case" if cur[:-1].rstrip().endswith(("|", "|&")) else "case")
+        elif word and ESAC.match(line, i) and any(o.endswith("case") for o in open_):
+            cur += c
+            while not open_.pop().endswith("case"):
+                pass
         elif c in "({":
             cur += c
-            depth += 1
+            open_.append(c)
         elif c in ")}":
             cur += c
-            depth = max(depth - 1, 0)
-        elif depth == 0 and (c == ";" or line.startswith(("&&", "||"), i)
-                             or (c == "&" and line[i + 1:i + 2] != ">" and line[i - 1:i] not in "<>|")):
+            if open_ and open_[-1] == "({"[")}".index(c)]:
+                open_.pop()
+        elif any(o != "case" for o in open_):
+            cur += c
+        elif (pipe and c == "|" and line[i + 1:i + 2] != "|" and line[i - 1:i] not in (">", "|")
+              and not PATTERN_END.match(line, i + 1)):
+            parts.append(cur)
+            cur = ""
+            i += 2 if line[i + 1:i + 2] == "&" else 1
+            continue
+        elif not pipe and (c == ";" or line.startswith(("&&", "||"), i)
+                           or (c == "&" and line[i + 1:i + 2] != ">" and line[i - 1:i] not in "<>|")):
             parts.append(cur)
             cur = ""
             i += 1 if c == ";" or line[i + 1:i + 2] not in "&|" else 2
@@ -596,6 +634,160 @@ def lists(line: str) -> list[str]:
             cur += c
         i += 1
     return parts + [cur]
+
+
+def lists(line: str) -> list[str]:
+    """The pipelines of a line. A line that opens a heredoc is one part:
+    the check appends the heredoc's stdin at the end of the line."""
+    return [line] if re.search(r"<<(?!<)", line) else split(line)
+
+
+READERS = {"read", "mapfile", "readarray"}
+# A compound command and the word that ends it. Its body shares its stdin.
+CLOSER = {"while": "done", "until": "done", "for": "done", "select": "done", "if": "fi", "case": "esac",
+          "{": "}"}
+
+
+def targets(words: list[str]) -> set[str]:
+    """The names a read, mapfile or for command sets."""
+    return {w for w in words[1:] if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", w) and w != "in"}
+
+
+def redirected(words: list[str], stage: str, held: set[str]) -> bool | None:
+    """None when words redirect no stdin; else whether that stdin (a
+    here-string or a process substitution) refers to a held name."""
+    if not any(w.startswith("<") for w in words):
+        return None
+    return refs(" ".join(words), held) or ("<(" in stage and refs(stage, held))
+
+
+def feeds(stage: str, held: set[str]) -> bool:
+    """True when a pipeline stage refers to a held name, other than in
+    the env prefix of a command (`T="$S" cmd`) or as the destination of
+    ssh and its kin."""
+    for words in simple_commands(stage):
+        while words and words[0] in ARGV_LEAD:
+            words = words[1:]
+        n = next((n for n, w in enumerate(words) if not ASSIGN.match(w)), 0)
+        words = words[n:]
+        dest = destinations(words) if words and words[0] in SSH_LIKE else set()
+        if any(refs(w, held) for n, w in enumerate(words) if n not in dest):
+            return True
+    return False
+
+
+@functools.lru_cache(maxsize=None)
+def braced(lines: tuple[str, ...]) -> list[str]:
+    """lines with each ( ) subshell written as a { } group, over line
+    ends too, so stdin_copies has one kind of group to follow. $( ), <( ),
+    (( )), a=( ), f() and a case pattern's `)` stay as they are."""
+    out: list[str] = []
+    open_: list[str] = []
+    for line in lines:
+        cur, quote, i = "", "", 0
+        while i < len(line):
+            c = line[i]
+            word = not (cur[-1:].isalnum() or cur[-1:] == "_")
+            if quote:
+                cur += c
+                if c == "\\" and quote == '"' and i + 1 < len(line):
+                    cur += line[i + 1]
+                    i += 1
+                elif c == quote:
+                    quote = ""
+            elif c == "\\" and i + 1 < len(line):
+                cur += line[i:i + 2]
+                i += 1
+            elif c in "'\"":
+                cur += c
+                quote = c
+            elif c == "#" and not cur[-1:].strip():
+                cur += line[i:]
+                break
+            elif word and CASE.match(line, i) and CMD_AT.search(cur):
+                cur += c
+                open_.append("case")
+            elif word and ESAC.match(line, i) and "case" in open_:
+                cur += c
+                while open_.pop() != "case":
+                    pass
+            elif c == "(":
+                sub = CMD_AT.search(cur) and line[i + 1:i + 2] not in ("(", ")") and line[i - 1:i] != "("
+                open_.append("sub" if sub else "other")
+                cur += " { " if sub else c
+            elif c == ")" and open_ and open_[-1] != "case":
+                cur += " ; } " if open_.pop() == "sub" else c
+            else:
+                cur += c
+            i += 1
+        out.append(cur)
+    return out
+
+
+def stdin_copies(lines: list[str], held: set[str]) -> set[str]:
+    """Each name a read, mapfile or readarray sets from a stdin that holds
+    a held name: its own here-string or process substitution, the pipe it
+    is on (`printf %s "$S" | while read -r l`), or the pipe or redirection
+    of the loop, if, case, { } group or ( ) subshell around it (`done <<<
+    "$S"`), also when that ends on a later line."""
+    out: set[str] = set()
+    # Each open compound command: its closing word, its piped stdin (None
+    # without a pipe, else whether the pipe holds a held name), the names
+    # read inside it from a stdin not known yet, and the stage it opens in.
+    frames: list[list] = []
+
+    def close(word: str, rest: list[str], stage: str) -> None:
+        nonlocal out
+        at = next((n for n in range(len(frames) - 1, -1, -1) if frames[n][0] == word), None)
+        if at is None:
+            return
+        _, piped, names, _ = frames[at]
+        del frames[at:]
+        own = redirected(rest, stage, held)
+        if own is None:
+            own = piped
+        if own:
+            out |= names
+        elif own is None and frames:
+            frames[-1][2] |= names
+
+    for at, line in enumerate(braced(tuple(lines))):
+        # Split at each ; also on a heredoc's line: the here-string that
+        # code_lines put at its end stays with the last command.
+        for m, part in enumerate(split(line)):
+            fed = False
+            for n, stage in enumerate(split(part, pipe=True)):
+                piped = fed if n else None
+                here = (at, m, n)
+                for words in simple_commands(stage):
+                    k = 0
+                    while k < len(words) and words[k] in ARGV_LEAD:
+                        if words[k] in CLOSER:
+                            frames.append([CLOSER[words[k]], piped, set(), here])
+                        elif words[k] == "}":
+                            close("}", words[k + 1:], stage)
+                        k += 1
+                    words = words[k:]
+                    while words and ASSIGN.match(words[0]):
+                        words = words[1:]
+                    lead = words[0] if words else ""
+                    if lead in CLOSER:
+                        frames.append([CLOSER[lead], piped, set(), here])
+                    elif lead in ("done", "fi", "esac"):
+                        close(lead, words[1:], stage)
+                    elif lead in READERS:
+                        own = redirected(words[1:], stage, held)
+                        # A compound command that opens in this stage is
+                        # on the same pipe, and its end can redirect it
+                        # (`cat f | while read -r l; do :; done <<< "$S"`).
+                        if own is None and not (frames and frames[-1][3] == here):
+                            own = piped
+                        if own:
+                            out |= targets(words)
+                        elif own is None and frames:
+                            frames[-1][2] |= targets(words)
+                fed = fed or feeds(stage, held)
+    return out
 
 
 def argv_secrets(run: str, secrets: set[str]) -> list[str]:
@@ -609,8 +801,9 @@ def argv_secrets(run: str, secrets: set[str]) -> list[str]:
     # Until no new copy turns up: a copy can hold a substitution of a copy.
     held: set[str] = set()
     while True:
-        lines = code + [s for s in (substituted(line, held | secrets) for line in code) if s not in code]
-        more = tainted(lines, secrets | {SUBST})
+        subs = [substituted(line, held | secrets) for line in code]
+        lines = code + [s for s in subs if s not in code]
+        more = tainted([code] if subs == code else [code, subs], secrets | {SUBST})
         if more == held:
             break
         held = more

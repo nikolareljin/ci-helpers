@@ -240,8 +240,17 @@ workflow or action that:
   an env prefix (`T="$S" cmd`), stdin and a data heredoc are fine, and so
   is a value that is only `${{ secrets.x != '' }}`. A copy of a secret
   (`U="Bearer $S"`, `read -r U <<< "$S"`, `printf -v U`) counts as the
-  secret, and so does a secret fed to `xargs`; a here-string
-  (`cmd <<< "$S"`) is stdin. For `ssh`, `scp`, `sftp` and `rsync` a copy
+  secret, also behind an assignment prefix (`IFS=: read -r a b <<< "$S"`),
+  and so does a secret fed to `xargs`; a here-string
+  (`cmd <<< "$S"`) is stdin. What `read`, `mapfile` or `readarray` takes
+  from a stdin that holds a secret is a copy too: its own here-string or
+  process substitution (`mapfile -t a < <(printf %s "$S")`), the pipe it
+  is on (`printf %s "$S" | while read -r l`), or the pipe or redirection
+  of the loop, `if`, `case`, `{ }` group or `( )` subshell around it
+  (`done <<< "$S"`), on the same line or a later one. A `read` with its
+  own redirection, or on a pipe that holds no secret, is not counted, and
+  the output of a command is not counted for a secret in its env prefix
+  (`T="$S" cmd | while read -r l`). For `ssh`, `scp`, `sftp` and `rsync` a copy
   is fine only as a `user@host[:path]` destination, so `ssh "$REMOTE" true` with
   `REMOTE="$USER@$HOST"` passes; the secret itself anywhere, or a copy in
   an option (`-e "ssh -i $K"`, `--rsh "$CMD"`) or the ssh remote command,
@@ -256,12 +265,9 @@ workflow or action that:
   through one run, not data: a secret written to a file and read back
   (`cmd "$(cat f)"`), one read through an indirect name (`${!N}`, `eval`),
   or one carried between steps in `$GITHUB_ENV` or `$GITHUB_OUTPUT` is not seen,
-  and neither is a copy that `read` or `mapfile` takes from a pipe, a process
-  substitution or a loop's redirection (`printf %s "$S" | while read -r l`,
-  `done <<< "$S"`) or that a `read` with an assignment prefix makes
-  (`IFS=: read -r a b <<< "$S"`). The rule is a heuristic, not a shell parser:
-  it catches the common slips, and a determined author can get past it
-  (https://github.com/nikolareljin/ci-helpers/issues/486);
+  and neither is a `read` in a function that is called with the secret on
+  stdin. The rule is a heuristic, not a shell parser: it catches the common
+  slips, and a determined author can get past it;
 - runs git on a library checkout later than the step right after it, or on
   the copy;
 - mounts the copy or a checkout into a container (`-v`, `--volume`,
