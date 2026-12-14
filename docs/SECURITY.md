@@ -264,11 +264,16 @@ workflow or action that:
   `if`, `case`, `{ }` or `( )` and the line after a pipe that ends a line
   (`while true; do cmd "$(cat)"; done <<< "$S"`), and so does a process
   substitution (`cmd "$(cat)" < <(printf %s "$S")`, also over several
-  lines, past a quote or `$( )` that spans lines; one never closed, or a
-  quote or `$( )` left open, is refused) or a call to a function whose body holds a substitution or calls
-  such a function (`f <<< "$S"`, also `X=1 f`); a here-string feeds only
-  its own command (`tool <<< "$S"; cmd "$(date)"` passes), and `$(( ))` is
-  arithmetic unless it is a subshell in `$( )`, as in `$((cat) )`. An input named like a password is not
+  lines, past a quote or `$( )` that spans lines; a `<(` never closed is
+  refused, and so is a quote, `$( )` or backtick left open at the end,
+  except on a heredoc's opening line (`"$(cat <<EOF`) and, after a heredoc,
+  on a line with no `<(`) or a call to a function whose body holds a
+  substitution or calls such a function (`f <<< "$S"`, also `X=1 f`); a
+  here-string feeds only its own command (`tool <<< "$S"; cmd "$(date)"`
+  passes), and `$(( ))` is arithmetic unless it is a subshell in `$( )`, as
+  in `$((cat) )`. A `#` starts a comment where bash reads one: not after
+  the `)` of `$( )` or `<( )` (`$(date)#<(` opens a `<(`). A quoted or
+  commented `<<EOF` opens no heredoc. An input named like a password is not
   counted: inputs are in the run log already. The check follows variables
   through one run, not data: a secret written to a file and read back
   (`cmd "$(cat f)"`), one read through an indirect name (`${!N}`, `eval`),

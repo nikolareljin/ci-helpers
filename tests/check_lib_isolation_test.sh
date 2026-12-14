@@ -665,7 +665,42 @@ expect "plain step: a # after | starts a comment" 0 "$(wf_raw '      - env:
           T: ${{ secrets.t }}
         run: |
           ./x "$(date)" |# see <(
+            cat
           ./tool <<< "$T"')"
+expect "plain step: a pipe before a # comment feeds the next line" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          printf %s "$T" |# feed
+            while read -r l; do ./x "$l"; done')"
+expect "plain step: a # after the ) of \$( ) is text, and a <( after it opens" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          while true; do ./deploy "$(cat)"; done < x$(true)#<(
+            printf %s "$T"
+          )')"
+expect "plain step: a # after the ) of a subshell or (( )) starts a comment" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          (./x "$(date)")#<(
+          ((1))#<(
+          ./tool <<< "$T"')"
+expect "plain step: a quoted <<EOF opens no heredoc" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          echo "<<EOF" '"'"'<<EOF'"'"'
+          ./x "$T"')"
+expect "plain step: a <<EOF in a comment opens no heredoc" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          echo a # <<EOF
+          ./x "$T"')"
+expect "plain step: a <<EOF in a quote over two lines opens no heredoc" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          echo "<<EOF
+          "; while true; do ./deploy "$(cat)"; done < <(
+            printf %s "$T"
+          )')"
 expect "plain step: a quote left open at the end of the script is refused" 1 "$(wf_raw '      - env:
           T: ${{ secrets.t }}
         run: |

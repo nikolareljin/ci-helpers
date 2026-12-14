@@ -96,6 +96,7 @@ Exit 0 with nothing found, 1 with a finding, 2 on a usage or parse error.
 from __future__ import annotations
 
 import argparse
+import copy
 import functools
 import re
 import sys
@@ -466,6 +467,9 @@ def code_lines(run: str) -> list[str]:
     and a `$(cat)` on that line see them."""
     out: list[str] = []
     until, expand = None, False
+    # The quote and $( ) state the lines above leave open, so a `<<EOF`
+    # in a string over several lines is text.
+    ctx: list | None = None
     for line in logical_lines(run):
         if until is not None:
             if line.strip() == until:
@@ -475,7 +479,8 @@ def code_lines(run: str) -> list[str]:
                 if names:
                     out[-1] += f' <<< "{names}"'
             continue
-        doc = HEREDOC.search(line)
+        doc = heredoc(line, ctx)
+        ctx = scan(line, ctx)[0]
         lead = line.split()[0] if line.split() else ""
         # A heredoc a shell reads is its script, and code; quoted, the
         # body is not expanded and holds no secret.
@@ -705,22 +710,44 @@ def calls(text: str, funcs: set[str]) -> bool:
 ASSIGN_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
 
 
-def open_psub(line: str, known: bool = True) -> bool:
-    """True when line leaves a `<(` process substitution, a quote, a `$( )`
-    or a backtick open, so the next line belongs to it. Each `$( )` and
+def group_paren(line: str, i: int) -> bool:
+    """True when the `(` at line[i] opens a ( ) subshell or a (( ))
+    command, whose `)` ends a word; not a `$(`, `$((`, `<(`, `>(` or `a=(`."""
+    j = i
+    while j and line[j - 1] == "(":
+        j -= 1
+    return not j or line[j - 1] in " \t;&|"
+
+
+def comment_at(line: str, i: int, group: bool) -> bool:
+    """True when the `#` at line[i] starts a comment, as bash reads it: at
+    the line start, after a blank or one of `;&|(<>`, or after a `)` that
+    closes a subshell, a (( )) or a case pattern (group). After the `)` of
+    `$( )`, `<( )` or `$(( ))` it is text: `echo $(date)#<(` opens a `<(`."""
+    prev = line[i - 1:i]
+    return not prev or prev in " \t;&|(<>" or (prev == ")" and group)
+
+
+def scan(line: str, ctx: list | None = None) -> tuple[list, list[bool]]:
+    """Read line as bash does, from ctx (the state a line above left, or
+    none). Returns the state at its end and, for each character, whether
+    it is code: not quoted, escaped or in a comment. Each `$( )` and
     backtick has its own quote state, also inside double quotes; `$'...'`
-    escapes `\\'`. A `#` at a word start is a comment: `echo "<(" #<(`
-    joins nothing. Not known: the line may start inside a heredoc or a
-    context opened above, so an open quote or `$( )` counts only when the
-    line holds a `<(`."""
-    # One frame per nesting level: [closer, quote, open parens (True for `<(`)].
-    ctx: list[list] = [["", "", []]]
+    escapes `\\'`. A `#` starts a comment where comment_at says so."""
+    # One frame per nesting level: [closer, quote, open parens as
+    # (is a `<(`, is a group) pairs].
+    ctx = copy.deepcopy(ctx) if ctx else [["", "", []]]
+    code = [False] * len(line)
+    # Whether the last `)` closed a subshell, a (( )) or a case pattern.
+    group = False
     i = 0
     while i < len(line):
         c, top = line[i], ctx[-1]
+        code[i] = not top[1]
         if top[1] == "'":
             top[1] = "" if c == "'" else "'"
         elif c == "\\":
+            code[i] = False
             i += 1
         elif top[1] == "$'":
             top[1] = "" if c == "'" else "$'"
@@ -744,21 +771,47 @@ def open_psub(line: str, known: bool = True) -> bool:
             i += 1
         elif c in "'\"":
             top[1] = c
-        elif c == "#" and (not i or line[i - 1] in " \t;&|()<>"):
+        elif c == "#" and comment_at(line, i, group):
+            code[i] = False
             break
         elif c == "(":
-            top[2].append(line[i - 1:i] == "<")
+            top[2].append((line[i - 1:i] == "<", group_paren(line, i)))
         elif c == ")":
             if top[2]:
-                top[2].pop()
+                group = top[2].pop()[1]
             elif top[0] == ")":
                 ctx.pop()
+                group = False
+            else:
+                group = True
         i += 1
-    psub = any(p for frame in ctx for p in frame[2])
+    return ctx, code
+
+
+def heredoc(line: str, ctx: list | None = None) -> re.Match | None:
+    """The first heredoc opener on line that is code, from ctx: not one
+    quoted or in a comment (`echo "<<EOF"`), nor a here-string."""
+    code = scan(line, ctx)[1]
+    for i in range(len(line) - 1):
+        if code[i] and code[i + 1] and line.startswith("<<", i) and line[i - 1:i] != "<" and line[i + 2:i + 3] != "<":
+            m = HEREDOC.match(line, i)
+            if m:
+                return m
+    return None
+
+
+def open_psub(line: str, known: bool = True) -> bool:
+    """True when line leaves a `<(` process substitution, a quote, a `$( )`
+    or a backtick open, so the next line belongs to it. A `#` at a word
+    start is a comment: `echo "<(" #<(` joins nothing. Not known: the line
+    may start inside a heredoc or a context opened above, so an open quote
+    or `$( )` counts only when the line holds a `<(`."""
+    ctx = scan(line)[0]
+    psub = any(p for frame in ctx for p, _ in frame[2])
     rest = len(ctx) > 1 or bool(ctx[0][1])
     # A heredoc opener leaves its `$(` and quote open until the lines below
     # its body: `"$(cat <<EOF`. Only a `<(` it leaves open joins.
-    if HEREDOC.search(line):
+    if heredoc(line):
         return psub
     return psub or (rest and (known or "<(" in line))
 
@@ -786,7 +839,7 @@ def stdin_subst(lines: list[str], held: set[str]) -> bool:
         else:
             joined.append(line)
             known = seen
-        seen = seen and not HEREDOC.search(line)
+        seen = seen and not heredoc(line)
     # A `<(`, quote or `$(` never closed is not a script bash runs: refuse it.
     if joined and open_psub(joined[-1], known):
         return True
@@ -885,6 +938,8 @@ def braced(lines: tuple[str, ...]) -> list[str]:
     stay as they are."""
     out: list[str] = []
     open_: list[str] = []
+    # Whether the last `)` closed a subshell, a (( )) or a case pattern.
+    group = False
     for line in lines:
         cur, quote, i = "", "", 0
         while i < len(line):
@@ -903,7 +958,7 @@ def braced(lines: tuple[str, ...]) -> list[str]:
             elif c in "'\"":
                 cur += c
                 quote = c
-            elif c == "#" and not cur[-1:].strip():
+            elif c == "#" and comment_at(line, i, group):
                 break
             elif word and CASE.match(line, i) and CMD_AT.search(cur):
                 cur += c
@@ -914,10 +969,15 @@ def braced(lines: tuple[str, ...]) -> list[str]:
                     pass
             elif c == "(":
                 sub = CMD_AT.search(cur) and line[i + 1:i + 2] not in ("(", ")") and line[i - 1:i] != "("
-                open_.append("sub" if sub else "other")
+                open_.append("sub" if sub else "group" if group_paren(line, i) else "other")
                 cur += " { " if sub else c
             elif c == ")" and open_ and open_[-1] != "case":
-                cur += " ; } " if open_.pop() == "sub" else c
+                kind = open_.pop()
+                group = kind != "other"
+                cur += " ; } " if kind == "sub" else c
+            elif c == ")":
+                cur += c
+                group = True
             else:
                 cur += c
             i += 1
