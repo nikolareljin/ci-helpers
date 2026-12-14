@@ -8,7 +8,7 @@
 
 ### Fixed
 
-- **`publication-check` action**: locks glob 14.0.6 (was 14.0.3) and minimatch 11.0.13 (was 11.0.5), past the advisories fixed in glob 14.0.6 and minimatch 11.0.8. `scripts/check_toolchain_lockfiles.py` refuses a glob below 14.0.6 or a minimatch from 7.4.0 below 11.0.8 in that lockfile, prereleases and npm aliases included; an entry with no version (a linked package) exits 2. `tests/toolchain_lockfiles_test.sh`.
+- **`publication-check` action**: locks glob 14.0.6 (was 14.0.3) and minimatch 11.0.13 (was 11.0.5), past the advisories fixed in glob 14.0.6 and minimatch 11.0.8. `scripts/check_toolchain_lockfiles.py` refuses a glob below 14.0.6 or a minimatch from 7.4.0 below 11.0.8 in that lockfile, prereleases and npm aliases included; an entry with no version (a linked package) exits 2, as does a malformed lockfile (`packages` or an entry not an object, a non-string name or version, nesting too deep to parse). `tests/toolchain_lockfiles_test.sh`.
 
 ## 2026-12-10 — v1.3.0
 

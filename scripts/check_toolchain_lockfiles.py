@@ -22,14 +22,16 @@ Checked:
             glob below 14.0.6 and no minimatch from 7.4.0 below 11.0.8
             (GHSA advisories fixed in those releases), by real package name
             so an npm alias counts; a prerelease sorts below its release. An
-            entry with no version (a linked package) exits 2. The action runs
+            entry with no version (a linked package) exits 2, as does a
+            malformed lockfile: "packages" or an entry not an object, a
+            non-string name or version, nesting too deep to parse. The action runs
             `npm ci` on this lockfile in every caller job.
 
 EXIT_CODES:
   0  everything matches
   1  at least one mismatch
-  2  a file is missing or cannot be read, or a checked entry has no
-     readable version
+  2  a file is missing, cannot be read or is malformed, or a checked
+     entry has no readable version
 """
 from __future__ import annotations
 
@@ -131,7 +133,9 @@ def check_publication_check(root: Path) -> list[str]:
         if name not in PUBLICATION_CHECK_ADVISORIES:
             continue
         version = entry.get("version")
-        if not isinstance(version, str) or not version:
+        if version is not None and not isinstance(version, str):
+            raise ValueError(f"{rel}: {key} has a non-string version {version!r}")
+        if not version:
             raise ValueError(f"{rel}: {key} has no version (a link or local path?);"
                              f" lock {name} from the registry")
         affected, fixed = PUBLICATION_CHECK_ADVISORIES[name]

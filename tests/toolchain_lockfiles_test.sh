@@ -118,7 +118,7 @@ expect "list name" 2 "node_modules/x has a non-string name"
 mangle 'd["packages"]["node_modules/x"] = "minimatch"'
 expect "entry not an object" 2 "node_modules/x is not an object"
 mangle 'd["packages"]["node_modules/minimatch"] = {"version": 9}'
-expect "numeric version" 2 "node_modules/minimatch has no version"
+expect "numeric version" 2 "node_modules/minimatch has a non-string version 9"
 mangle 'd["packages"] = ["x"]'
 expect "packages not an object" 2 'no "packages" object'
 fresh; python3 -c 'print("[" * 100000 + "]" * 100000)' > "$work/t/$pc"
