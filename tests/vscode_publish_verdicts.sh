@@ -135,7 +135,7 @@ echo "ok   vscode-publish.yml: the gate sees booleans, each token in one step th
 gate() {
   local c="$1"; rc=0
   : > "$work/$c.out"
-  env -i PATH=/usr/bin:/bin LANG=C.UTF-8 GITHUB_OUTPUT="$work/$c.out" WANT_MARKETPLACE="$2" WANT_OPENVSX="$3" \
+  env -i PATH=/usr/bin:/bin LC_ALL=en_US.UTF-8 GITHUB_OUTPUT="$work/$c.out" WANT_MARKETPLACE="$2" WANT_OPENVSX="$3" \
     HAVE_MARKETPLACE="$4" HAVE_OPENVSX="$5" DRY_RUN="$6" TAG_PREFIX="${7:-}" /bin/bash -e "$work/gate.sh" > "$work/$c.log" 2>&1 || rc=$?
 }
 expect_gate() {  # expect_gate <case> <label> <rc> <marketplace> <openvsx>

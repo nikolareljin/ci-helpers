@@ -172,7 +172,7 @@ open(sys.argv[2], "w").write(st["run"])
 PY
 resolve() {  # resolve <release_tag> <tag_prefix>: writes $work/resolve.out and .log
   rc=0; : > "$work/resolve.out"
-  env -i PATH=/usr/bin:/bin LANG=C.UTF-8 GITHUB_OUTPUT="$work/resolve.out" INPUT_TAG="$1" INPUT_PREFIX="$2" \
+  env -i PATH=/usr/bin:/bin LC_ALL=en_US.UTF-8 GITHUB_OUTPUT="$work/resolve.out" INPUT_TAG="$1" INPUT_PREFIX="$2" \
     /bin/bash -e "$work/resolve_tag.sh" > "$work/resolve.log" 2>&1 || rc=$?
 }
 resolved() {  # resolved <label> <tag> <version> <prerelease>

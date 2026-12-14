@@ -118,7 +118,7 @@ gate() {  # gate <case> NAME=value ...
   local c="$1"; shift; rc=0
   : > "$work/$c.out"
   env -i PATH=/usr/bin:/bin GITHUB_OUTPUT="$work/$c.out" HAVE_FB_UPLOAD_TOKEN=false HAVE_FB_APP_SECRET=false \
-    PUSH=false DRY_RUN=false RELEASE=false RELEASE_TAG= TAG_PREFIX= LANG=C.UTF-8 APP_ID=1001 GRAPH_VERSION=v24.0 "$@" \
+    PUSH=false DRY_RUN=false RELEASE=false RELEASE_TAG= TAG_PREFIX= LC_ALL=en_US.UTF-8 APP_ID=1001 GRAPH_VERSION=v24.0 "$@" \
     /bin/bash -e "$work/gate.sh" > "$work/$c.log" 2>&1 || rc=$?
 }
 expect_gate() {  # expect_gate <case> <label> <rc> [message]

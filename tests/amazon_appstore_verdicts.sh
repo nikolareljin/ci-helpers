@@ -141,7 +141,7 @@ echo "ok   distribute-amazon-appstore.yml: the gate sees booleans, the secrets i
 gate() {
   local c="$1"; rc=0
   : > "$work/$c.out"
-  env -i PATH=/usr/bin:/bin LANG=C.UTF-8 GITHUB_OUTPUT="$work/$c.out" HAVE_AMAZON_CLIENT_ID="$2" \
+  env -i PATH=/usr/bin:/bin LC_ALL=en_US.UTF-8 GITHUB_OUTPUT="$work/$c.out" HAVE_AMAZON_CLIENT_ID="$2" \
     HAVE_AMAZON_CLIENT_SECRET="$3" DRY_RUN="$4" TAG_PREFIX="${5:-}" /bin/bash -e "$work/gate.sh" > "$work/$c.log" 2>&1 || rc=$?
 }
 expect_gate() {  # expect_gate <case> <label> <rc> <publish> [log text]

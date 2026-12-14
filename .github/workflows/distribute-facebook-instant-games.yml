@@ -166,6 +166,7 @@ jobs:
           GRAPH_VERSION: ${{ inputs.graph_version }}
         run: |
           set -euo pipefail
+          LC_ALL=C  # ASCII ranges in the regexes below, whatever the runner's locale
           broken=false
           if [[ ! "$APP_ID" =~ ^[1-9][0-9]{0,19}$ ]]; then
             echo "::error::app_id is empty or not a numeric app id."; broken=true
@@ -176,7 +177,6 @@ jobs:
           if [[ "$RELEASE" == true && -z "$RELEASE_TAG" ]]; then
             echo "::error::create_release needs release_tag."; broken=true
           fi
-          LC_ALL=C  # ASCII ranges in the regex below, whatever the runner's locale
           if [[ ! "$TAG_PREFIX" =~ ^([A-Za-z0-9][A-Za-z0-9._-]{0,19})?$ || "$TAG_PREFIX" == *..* ]]; then
             echo "::error::tag_prefix must be empty or up to 20 of A-Z a-z 0-9 . _ -, starting with a letter or digit, with no '..'."; broken=true
           elif [[ "$RELEASE" == true && "${RELEASE_TAG:0:${#TAG_PREFIX}}" != "$TAG_PREFIX" ]]; then
