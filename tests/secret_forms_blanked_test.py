@@ -18,8 +18,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 # The value a stand-in server echoes: "+", "/", "=" and "~" all encode.
 PLANTED = 'S3cr+t/Va=l~x"q\\z'
 CLIENTS = ("alicloud_oss", "amazon_appstore", "artifactory_api", "aws_s3", "azure_blob",
-           "browser_extension_publish", "facebook_instant_games", "gcp_run", "netlify_api", "railway_api", "render_api",
-           "vscode_publish")
+           "browser_extension_publish", "facebook_instant_games", "gcp_run", "netlify_api", "notify_webhook", "railway_api",
+           "render_api", "vscode_publish")
 USER = "ci-user"
 
 
@@ -107,6 +107,11 @@ class SecretFormsBlanked(unittest.TestCase):
         mod.secrets.append(p)
         mod.secrets.append(PLANTED)
         self.check(mod, [p])
+
+    def test_notify_webhook_url(self):
+        mod = load("notify_webhook")
+        mod.secrets.extend(mod.scrub_parts("https://hooks.example.com/services/T0/B0/" + PLANTED))
+        self.check(mod)
 
     def test_vscode_token_and_basic_pair(self):
         mod = load("vscode_publish")

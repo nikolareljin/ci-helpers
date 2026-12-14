@@ -1,4 +1,4 @@
-![ci-helpers - shared GitHub Actions workflows for CI/CD. 108 reusable workflows, 28 stack presets, 14 actions.](docs/assets/hero.svg)
+![ci-helpers - shared GitHub Actions workflows for CI/CD. 109 reusable workflows, 28 stack presets, 14 actions.](docs/assets/hero.svg)
 
 [![Latest Release](https://img.shields.io/github/v/release/nikolareljin/ci-helpers?style=flat-square&logo=github&color=2ea44f&label=release)](https://github.com/nikolareljin/ci-helpers/releases/latest)
 [![License](https://img.shields.io/github/license/nikolareljin/ci-helpers?style=flat-square)](LICENSE)
@@ -97,6 +97,7 @@ jobs:
 - `.github/workflows/alicloud-deploy.yml`: build with no credentials, then send `publish_dir` to an Alibaba Cloud OSS bucket with a RAM role assumed through GitHub OIDC and no AccessKey secret, with no aliyun CLI or ossutil (`dry_run`, `sync_delete`, `max_deletes`)
 - `.github/workflows/railway-deploy.yml`: point a Railway service at a container image named by digest and deploy it through Railway's GraphQL API, with no Railway CLI and no upload of the repository (`dry_run`, `token_kind`, `wait_seconds`)
 - `.github/workflows/render-deploy.yml`: deploy a Render service through the Render API, an image named by digest or a given commit, and watch it until it is live, with no CLI and no deploy hook (`dry_run`, `clear_cache`, `wait_seconds`)
+- `.github/workflows/notify.yml`: post a run's status to a Slack incoming webhook or a generic JSON webhook, with the URL as a secret; skipped with a notice when no webhook is passed (`status`, `format`, `channel`)
 - `.github/workflows/php-scan.yml`: reusable PHP scan workflow (unit, framework lint, WP-CLI scan)
 - `.github/workflows/python-scan.yml`: reusable Python scan workflow (lint + unit + Django)
 - `.github/workflows/go-scan.yml`: reusable Go scan workflow (lint + tests + gosec)

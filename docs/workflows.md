@@ -2207,6 +2207,87 @@ replicas, its domains and its start command stay as they are. An image in a
 private registry is pulled with the credentials the service already holds;
 this workflow does not set them.
 
+## notify.yml
+
+Workflow: `.github/workflows/notify.yml`
+
+Purpose: post the status of a run to a Slack incoming webhook or to any
+https endpoint that takes JSON. The notification names the repository, the
+ref, the commit, the workflow, the run URL and the status, plus `message`.
+
+Two jobs:
+
+| Job | Holds | Does |
+|---|---|---|
+| `gate` | nothing | Checks `status` and `format`, and reads the webhook only as `secrets.webhook_url != ''`. With no webhook it writes a notice and the run passes |
+| `notify` | `contents: read`; one step is handed `webhook_url` | Runs only with a webhook. Checks out nothing of the caller's and runs none of its code. Runs `scripts/notify_webhook.py` |
+
+Inputs:
+
+- `status` (string, required) - `success`, `failure` or `cancelled`. Anything else fails the `gate` job
+- `message` (string, default `""`) - text under the status line, at most 2000 characters
+- `channel` (string, default `""`) - `#name` or `@name`, sent as `channel`. Slack's current incoming webhooks post to the channel they were made for and ignore it
+- `format` (string, default `slack`) - `slack`: a Slack incoming webhook on `hooks.slack.com`, mrkdwn text. `generic`: any https host, a flat JSON object with `status`, `repository`, `ref`, `sha`, `workflow`, `run_url`, `message` and, when set, `channel`
+
+Secret, optional. Pass it by name, never with `secrets: inherit`:
+
+- `webhook_url` - the webhook URL. It is a secret, not an input: the URL is the webhook's only credential, and an input is written to the run log. Unset or empty: nothing is sent and the run passes
+
+Output: `sent` (`true` when the webhook answered 2xx, else `false`).
+
+### What is sent, and how
+
+The body is built with `json.dumps`, so a branch name, a workflow name or
+`message` cannot add a field or break the JSON. For Slack, `&`, `<` and `>`
+in each value are escaped, so none of them can add a link or a
+`<!channel>` mention. Control characters other than a newline or a tab
+become `?`.
+
+`format: slack` takes `https://hooks.slack.com/services/...` only.
+`format: generic` takes an https URL with an ASCII host name or IPv4
+address and an optional port; a user part, a fragment or a `..` segment is
+refused. TLS is verified, a redirect is not followed, the body is capped at
+16 KiB and the answer at 64 KiB. Only a 429 is tried again, after its
+`Retry-After`, up to three times; a 5xx, no answer or another 4xx fails the
+`notify` job. The URL, its path and its query are blanked in every message
+the script prints.
+
+A notification leaves the run for another host. Never put scan output in
+`message`: `scripts/check_scan_egress.py` refuses a scan workflow that calls
+`notify.yml`.
+
+Example (tell Slack when the build fails):
+
+```yaml
+name: CI
+on:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make test
+
+  notify:
+    needs: build
+    if: ${{ failure() || cancelled() }}
+    uses: nikolareljin/ci-helpers/.github/workflows/notify.yml@production
+    with:
+      status: ${{ needs.build.result }}
+      message: "main is red"
+    secrets:
+      webhook_url: ${{ secrets.SLACK_WEBHOOK_URL }}
+```
+
+`needs.<job>.result` is `success`, `failure`, `cancelled` or `skipped`;
+pass it only from a job that ran, as the `if:` above does. For a generic
+endpoint, add `format: generic`.
+
 ## Release Build Overview
 
 Workflow: `.github/workflows/release-build.yml`

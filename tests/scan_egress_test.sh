@@ -4,7 +4,7 @@
 #              way a scan workflow could send code, a token or findings out
 #              (third-party action, tag-only docker run, checkout keeping its
 #              token, secrets: inherit, write permissions, security-events
-#              without an upload), stays quiet on what is allowed, holds every
+#              without an upload, a call to notify.yml), stays quiet on what is allowed, holds every
 #              other workflow and action to ALLOWED_ACTIONS (file-scoped
 #              entries in their file and job only) and nothing else, and
 #              leaves the scan-only rules off them.
@@ -336,6 +336,33 @@ jobs:
       contents: read
     uses: ./.github/workflows/other.yml
     secrets: inherit
+YAML
+
+expect "a scan workflow calls notify.yml" 1 "notify: a scan workflow calls notify.yml" <<'YAML'
+on: push
+jobs:
+  tell:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/notify.yml
+YAML
+
+expect "a scan workflow calls the library's notify.yml" 1 "notify: a scan workflow calls notify.yml" <<'YAML'
+on: push
+jobs:
+  tell:
+    permissions:
+      contents: read
+    uses: nikolareljin/ci-helpers/.github/workflows/notify.yml@production
+YAML
+
+expect "another workflow calls notify.yml" 0 "" .github/workflows/build.yml <<'YAML'
+on: push
+permissions:
+  contents: read
+jobs:
+  tell:
+    uses: nikolareljin/ci-helpers/.github/workflows/notify.yml@production
 YAML
 
 expect "no permissions block" 1 "permissions: no \`permissions:\` block" <<'YAML'
