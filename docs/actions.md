@@ -38,6 +38,104 @@ Example:
   run: echo "result=$RESULT"
 ```
 
+## changed-paths
+
+Path: `.github/actions/changed-paths`
+
+Purpose: Report whether a push or pull request changed files matching globs,
+so a monorepo job can skip when its directory is untouched. It runs
+`git diff --name-only -z` with Python's standard library
+(`scripts/changed_paths.py`); no third-party action. Linux and macOS runners.
+
+Inputs:
+
+- `paths` (optional): globs, one per line. Empty matches every file.
+- `base` (optional): commit or ref to compare with. Empty reads the event: a
+  pull request's base sha, a merge group's base sha, a push's `before`, and
+  for any other event the repository's default branch.
+- `fetch_depth` (optional, default `"50"`): commits to fetch from `origin`
+  when the base commit is missing, and to deepen a shallow clone by, up to 5
+  times, until a merge-base is found. `"0"` never fetches. A full clone is not
+  needed.
+- `working_directory` (optional, default `"."`): the git work tree.
+
+Outputs:
+
+- `changed`: `true` or `false`
+- `changed_files`: matching files, one per line. A name holding a newline,
+  a carriage return or a byte that is not UTF-8, or starting with `"`, is
+  written as a JSON string (`"a\nb"`, `"a\udcff"`).
+- `changed_files_json`: the same files as a JSON array, exact for any name
+- `all_changed`: `true` when every file counts as changed (see below)
+- `base`: the merge-base the diff started from
+- `truncated`: `true` when the file lists were cut to fit the runner's 1 MB
+  output limit (400000 bytes each). `changed` is computed from the full list
+  and is never cut.
+
+Glob rules. A pattern is matched against the whole repository-relative path,
+byte for byte and case-sensitive (`LC_ALL=C`):
+
+| Pattern | Matches |
+| --- | --- |
+| `*` | any characters except `/`, so `*.md` is root-level only |
+| `?` | one character except `/` |
+| `[abc]`, `[a-z]`, `[!abc]` | one character of the set, never `/` |
+| `**` | as a whole segment, zero or more directories: `**/*.md`, `a/**/b`, `apps/web/**` |
+| `dir/` | everything under `dir` |
+| `!pattern` | excludes; the last line that matches a file decides |
+| `\*` | a literal `*` |
+
+Blank lines and lines starting with `#` are ignored; leading and trailing
+spaces are trimmed. `**` inside a segment (`a**b`) and a list of only `!`
+lines are refused.
+
+The diff is `git diff --no-renames <merge-base> HEAD`, so a rename counts as
+both its old and its new path, and a deleted file is listed. When no
+merge-base is found, every tracked file counts as changed: `all_changed` and
+`changed` are `true` and `changed_files` lists every matching file. This
+happens on the first push of a branch (`before` is all zeros), when the base
+cannot be fetched, and when a force push leaves no common history. A force
+push that still shares history diffs from the merge-base. The action fails
+toward running CI, never toward skipping it.
+
+The diff ends at HEAD, so HEAD must be the commit under review. Under
+`pull_request_target` the default checkout is the base branch; unless HEAD
+contains the pull request's head sha, every file counts as changed. Check out
+the pull request's head to get a real diff. A `schedule` or
+`workflow_dispatch` run whose HEAD is the default branch tip also counts every
+file as changed. A submodule pointer change is always reported, whatever
+`ignore` setting `.gitmodules` or git config holds.
+
+git runs with no system or global config, an empty `HOME`, no caller `GIT_*`
+variables and no replace refs; the repository's own `.git/config`, where
+`actions/checkout` stores its auth header, still applies.
+
+Fetching uses the checkout's `origin`. With `persist-credentials: false` in a
+private repository the fetch fails and every file counts as changed; use
+`fetch-depth: 0` on the checkout there.
+
+Example:
+
+```yaml
+- uses: actions/checkout@v4
+  with:
+    persist-credentials: false
+- name: Detect web changes
+  id: changed
+  uses: nikolareljin/ci-helpers/.github/actions/changed-paths@production
+  with:
+    paths: |
+      apps/web/**
+      packages/ui/**
+      !**/*.md
+
+- name: Test web
+  if: steps.changed.outputs.changed == 'true'
+  env:
+    FILES: ${{ steps.changed.outputs.changed_files }}
+  run: printf '%s\n' "$FILES"
+```
+
 ## check-release-tag
 
 Path: `.github/actions/check-release-tag`
