@@ -3166,6 +3166,49 @@ jobs:
         shell: bash
         run: bash tests/render_deploy_verdicts.sh
 
+  # notify with no webhook: the gate writes a notice, the send job is
+  # skipped and the run passes.
+  notify-without-webhook-sends-nothing:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/notify.yml
+    with:
+      status: failure
+      message: "self-test <b>&"
+
+  # What the leg above reported. A run that skipped by failing would not
+  # reach this job.
+  notify-reports-nothing-sent:
+    needs: notify-without-webhook-sends-nothing
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Nothing was sent
+        shell: bash
+        env:
+          SENT: ${{ needs.notify-without-webhook-sends-nothing.outputs.sent }}
+        run: |
+          set -euo pipefail
+          if [[ "$SENT" != "false" ]]; then
+            echo "::error::sent is '${SENT}'; expected false with no webhook"
+            exit 1
+          fi
+          echo "no webhook, nothing sent"
+
+  # The step with the webhook, which a self-test cannot run against Slack:
+  # the workflow's own steps and scripts/notify_webhook.py against a
+  # stand-in webhook on 127.0.0.1.
+  notify-verdicts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: The wiring, the URL rules, the body and a send to a stand-in webhook
+        shell: bash
+        run: bash tests/notify_webhook_verdicts.sh
+
   # docker-multiarch's build path, without a registry: the binfmt image
   # pinned in toolchain-pins.env, a docker-container builder on the pinned
   # BuildKit, and docker_build.sh for linux/amd64 and linux/arm64 with the

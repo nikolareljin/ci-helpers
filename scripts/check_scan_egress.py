@@ -42,6 +42,8 @@ no more actions than the other workflows, and also fail on:
               `security-events` and `issues`; `security-events: write` in a
               job with no step that uploads SARIF (github/codeql-action/*,
               this library's trivy-scan or codeql-scan.yml).
+  notify      a job that calls notify.yml. A notification leaves the run
+              for a third-party host; scan output never goes with it.
 
 EXIT_CODES:
   0  nothing found
@@ -108,6 +110,7 @@ TOOLCHAIN_EXCEPTIONS: set[str] = set()
 
 SARIF_UPLOADERS = re.compile(r"(github/codeql-action/|/actions/trivy-scan$|/codeql-scan\.yml$|/dependency-audit-sarif\.yml$)")
 WRITE_OK = {"security-events", "issues"}
+NOTIFY_CALL = re.compile(r"(^|/)\.github/workflows/notify\.ya?ml(@|$)", re.IGNORECASE)
 
 
 def steps_of(job: dict):
@@ -253,6 +256,8 @@ def check_workflow(doc: dict, rel: str) -> list[str]:
         uploads = False
         if isinstance(job.get("uses"), str):
             check_uses(job["uses"], where, out)
+            if NOTIFY_CALL.search(job["uses"]):
+                out.append(f"{where}: notify: a scan workflow calls notify.yml; scan output never leaves the run")
             uploads = bool(SARIF_UPLOADERS.search(uses_name(job["uses"])))
         uploads = check_steps(list(steps_of(job)), where, out) or uploads
         perms = job.get("permissions", wf_perms)

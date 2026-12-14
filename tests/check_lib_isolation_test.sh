@@ -190,6 +190,174 @@ expect "plain step: secret as an argument of the command env starts" 1 "$(wf_raw
 expect "plain step: secret read from the environment" 0 "$(wf_raw '      - env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish')"
+# A secret as an argument of any command, not only env: the process list
+# shows it, and tools echo their command line into logs.
+expect "plain step: secret as a script argument" 1 "$(wf_raw '      - env:
+          WEBHOOK_URL: ${{ secrets.webhook_url }}
+        run: python3 x.py "$WEBHOOK_URL"')"
+expect "plain step: secret as a braced argument after a test" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          if [[ -n "$T" && -d . ]]; then curl -H "Authorization: ${T}" https://example.com; fi')"
+expect "plain step: secret as an argument inside a command substitution" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: out="$(curl -u "x:$T" https://example.com)"')"
+expect "plain step: secret from the job env as an argument" 1 "$(printf 'jobs:\n  j:\n    runs-on: ubuntu-latest\n    env:\n      API_KEY: ${{ secrets.K }}\n    steps:\n      - run: ./deploy --key "$API_KEY"\n')"
+expect "plain step: secrets expression as an argument" 1 "$(wf_raw '      - run: ./deploy ${{ secrets.K }}')"
+expect "plain step: secret copied into another variable, then an argument" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          auth="Bearer $T"
+          curl -H "$auth" https://example.com')"
+expect "plain step: secret copied by export, then an argument" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: export U="${T}"; ./deploy $U')"
+expect "plain step: secret copied by read, then an argument" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: read -r U <<< "$T"; ./deploy "$U"')"
+expect "plain step: secret handed to xargs" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: printf %s "$T" | xargs ./deploy')"
+expect "plain step: secret itself as an ssh argument" 1 "$(wf_raw '      - env:
+          K: ${{ secrets.ssh_key }}
+        run: ssh -i "$K" host true')"
+expect "plain step: secret copied, then in the ssh remote command" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: U="$T"; ssh host "deploy --token $U"')"
+expect "plain step: secret copied, then in the rsync -e option" 1 "$(wf_raw '      - env:
+          K: ${{ secrets.k }}
+        run: |
+          U="$K"
+          rsync -e "ssh -i $U" a host:b')"
+expect "plain step: secret copied, then in the value of rsync --rsh" 1 "$(wf_raw '      - env:
+          K: ${{ secrets.k }}
+        run: U="$K"; rsync --rsh "ssh -i $U" a host:b')"
+expect "plain step: secret copied, then the value of a cluster ending in ssh -i" 1 "$(wf_raw '      - env:
+          K: ${{ secrets.k }}
+        run: U="$K"; ssh -vi "$U" host true')"
+expect "plain step: secret copied, then the value of -p after an attached -iKEY" 1 "$(wf_raw '      - env:
+          K: ${{ secrets.k }}
+        run: U="$K"; ssh -ikey -p "$U" host true')"
+expect "plain step: secret copied into the ssh remote command after -i with an attached value" 1 "$(wf_raw '      - env:
+          H: ${{ secrets.h }}
+        run: R="u@$H"; ssh -ikey_e host "echo $R"')"
+expect "plain step: secret copied into an ssh destination that is not user@host" 1 "$(wf_raw '      - env:
+          H: ${{ secrets.h }}
+        run: R="u@$H"; ssh "$R/$R" true')"
+expect "plain step: ssh destination built from secrets after attached option values" 0 "$(wf_raw '      - env:
+          H: ${{ secrets.h }}
+        run: R="u@$H"; ssh -vikey -oBatchMode=yes "$R" true')"
+expect "plain step: secret copied by printf -v, then an argument" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: printf -v U %s "$T"; ./deploy "$U"')"
+expect "plain step: ssh and rsync destinations built from secrets after an options array" 0 "$(wf_raw '      - env:
+          H: ${{ secrets.ssh_host }}
+        run: |
+          R="deploy@${H}"
+          ssh "${O[@]}" -p 22 "$R" true
+          rsync -az -e "$CMD" -- f "${R}:/srv/"')"
+expect "plain step: secret on a here-string, an ssh destination built from secrets" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+          H: ${{ secrets.ssh_host }}
+        run: |
+          tool login <<< "$T"
+          dest="deploy@${H}"
+          ssh "$dest" true')"
+expect "plain step: secret on stdin, in a test, an assignment and an env prefix" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          [[ -n "$T" ]] || exit 1
+          if [ -z "${T}" ]; then exit 1; fi
+          printf %s "$T" | tool login --password-stdin
+          auth="$(printf %s "$T" | base64)"
+          GH_TOKEN="$T" gh api user
+          cat > f <<EOF
+          $T
+          EOF')"
+expect "plain step: only whether a secret is set, as an argument" 0 "$(wf_raw '      - env:
+          HAVE: ${{ secrets.t != '"''"' }}
+        run: ./x "$HAVE"')"
+expect "plain step: an input named like a secret, as an argument" 0 "$(wf_raw '      - env:
+          DB_PASSWORD: ${{ inputs.db_password }}
+        run: ./setup --db-password "$DB_PASSWORD"')"
+expect "plain step: secret through a command substitution as an argument" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: U="u@$T"; ./deploy "$(echo "$U")"')"
+expect "plain step: secret copied out of a command substitution, then an argument" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: U="$(printf %s "$T" | base64)"; ./deploy "$U"')"
+expect "plain step: secret hashed in a command substitution and kept" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: h="$(printf %s "$T" | sha256sum)"; echo "${h%% *}"')"
+expect "plain step: arithmetic next to a copy in export" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: a="$(printf %s "$T" | base64)"; export N="$((1 + 1))" "V=basic ${a}"')"
+expect "plain step: secret copied by declare -n, then an argument" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: declare -n R=T; ./deploy "$R"')"
+expect "plain step: secret copied by printf -v with an attached name, then an argument" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: printf -vU %s "$T"; ./deploy "$U"')"
+expect "plain step: secret copied by printf -v with a quoted name, then an argument" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: printf -v '\''U'\'' %s "$T"; ./deploy "$U"')"
+expect "plain step: secret in a script piped into a shell" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: printf "./deploy %s" "$T" | bash')"
+expect "plain step: secret read back by a command substitution from a pipe" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: printf %s "$T" | ./deploy "$(cat)"')"
+expect "plain step: secret read back by a command substitution from a here-string" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: ./deploy "$(cat)" <<< "$T"')"
+expect "plain step: pipe into a substitution, then a secret in a separate command" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: echo hi | ./deploy "$(date)"; printf %s "$T" > "$RUNNER_TEMP/t"')"
+expect "plain step: secret read back by a substitution, then another command" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: printf %s "$T" | ./deploy "$(cat)"; echo done')"
+expect "plain step: secret piped into a group that reads it back" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: printf %s "$T" | { read -r _; ./deploy "$(cat)"; }')"
+expect "plain step: secret copy next to a parameter alternate in one word" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: U="$T"; ./deploy "x${T:+a}$U"')"
+expect "plain step: secret on a |& pipe read back by a substitution" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: printf %s "$T" |& ./deploy "$(cat)"')"
+expect "plain step: a flag chosen by whether a secret is set" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: ./deploy ${T:+--token-from-env}')"
+expect "plain step: a secret inside the alternate value of a parameter" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: ./deploy ${T:+"$T"}')"
+expect "plain step: secret copy as the value of rsync --rsh" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: U="ssh -i $T"; rsync --rsh "$U" a host:b')"
+expect "plain step: ssh destination quoted before an unquoted path" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: R="u@$T"; scp f "$R":/srv')"
+expect "plain step: builtin printf of a secret" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: builtin printf %s "$T" | tool --password-stdin')"
+expect "plain step: secret in a heredoc a shell runs" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          bash <<EOF
+          ./deploy $T
+          EOF')"
+expect "plain step: secret in a heredoc fed to xargs" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          xargs ./deploy <<EOF
+          $T
+          EOF')"
+expect "plain step: secret in a data heredoc" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          tool login <<EOF
+          $T
+          EOF')"
 
 expect "script run from the checkout after a build" 1 "$(wf "$checkout" "$isolate" "$build" '      - run: bash .ci-helpers-scripts/scripts/setup_rust.sh')"
 expect "script run from a checkout moved under RUNNER_TEMP" 1 "$(wf "$checkout" "$isolate" '      - run: bash "$RUNNER_TEMP/ci-helpers-scripts/scripts/setup_php.sh"')"
@@ -363,6 +531,14 @@ expect_action "composite step running a script by github.action_path without bla
       run: bash "${{ github.action_path }}/data-safety-scan.sh"'
 
 python3 "$gate" --root "$root" > "$work/out" 2>&1 || { echo "FAIL the repository's workflows:"; cat "$work/out"; fail=1; }
+# notify.yml hands the webhook to its script in the environment; the same
+# workflow with the URL as an argument is refused.
+rm -rf "$work/n"; mkdir -p "$work/n/.github/workflows"
+sed 's|notify_webhook.py" send >>|notify_webhook.py" send "$WEBHOOK_URL" >>|' "$root/.github/workflows/notify.yml" > "$work/n/.github/workflows/notify.yml"
+cmp -s "$root/.github/workflows/notify.yml" "$work/n/.github/workflows/notify.yml" && { echo "FAIL premise: the notify.yml edit did not apply"; fail=1; }
+if python3 "$gate" --root "$work/n" > "$work/out" 2>&1 || ! grep -q 'passes WEBHOOK_URL to a command as an argument' "$work/out"; then
+  echo "FAIL notify.yml with the webhook as an argument passed:"; cat "$work/out"; fail=1
+fi
 
 # lib_isolate.sh against a real git checkout. lib_hash is the listing and
 # content hash every workflow step computes inline.
