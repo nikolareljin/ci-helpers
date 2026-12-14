@@ -35,7 +35,7 @@ outputs:
     description: true when a matching file changed, or when every file counts as changed.
     value: ${{ steps.detect.outputs.changed }}
   changed_files:
-    description: Matching changed files, one per line.
+    description: Matching changed files, one per line (see truncated).
     value: ${{ steps.detect.outputs.changed_files }}
   changed_files_json:
     description: Matching changed files as a JSON array, exact for any file name.
@@ -46,6 +46,9 @@ outputs:
   base:
     description: The merge-base commit the diff started from; empty with all_changed.
     value: ${{ steps.detect.outputs.base }}
+  truncated:
+    description: true when changed_files and changed_files_json were cut to 400000 bytes each; changed is never cut.
+    value: ${{ steps.detect.outputs.truncated }}
 runs:
   using: composite
   steps:

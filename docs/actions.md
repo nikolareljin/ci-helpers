@@ -68,6 +68,9 @@ Outputs:
 - `changed_files_json`: the same files as a JSON array, exact for any name
 - `all_changed`: `true` when every file counts as changed (see below)
 - `base`: the merge-base the diff started from
+- `truncated`: `true` when the file lists were cut to fit the runner's 1 MB
+  output limit (400000 bytes each). `changed` is computed from the full list
+  and is never cut.
 
 Glob rules. A pattern is matched against the whole repository-relative path,
 byte for byte and case-sensitive (`LC_ALL=C`):

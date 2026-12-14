@@ -18,7 +18,9 @@ action fails toward running CI, never toward skipping it.
 
 Outputs: changed, changed_files (newline list; a name holding a newline or
 a carriage return, or starting with `"`, is written as a JSON string), changed_files_json,
-all_changed, base.
+all_changed, base, truncated. Each file list is cut to OUTPUT_LIMIT bytes, under
+the runner's 1 MB output cap; `truncated` is then true. `changed` is computed
+from the full list and never cut.
 """
 
 from __future__ import annotations
@@ -27,12 +29,9 @@ import json
 import os
 import pathlib
 import re
-import atexit
 import secrets
-import shutil
 import subprocess
 import sys
-import tempfile
 
 ZERO_SHA = re.compile(r"^0{40}$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -41,6 +40,8 @@ REF = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._/-]*$")
 # git at a fixed path, never looked up on a PATH the caller can extend.
 GIT = "/usr/bin/git"
 DEEPEN_ROUNDS = 5
+# Bytes per file-list output; both lists together stay under 1 MB.
+OUTPUT_LIMIT = 400_000
 # The only caller variables git sees: temp dir and proxies for the fetch.
 ENV_KEEP = ("TMPDIR", "http_proxy", "https_proxy", "no_proxy",
             "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY")
@@ -161,11 +162,12 @@ class Git:
         # XDG_CONFIG_HOME, and global or system config can set aliases,
         # url.insteadOf or diff drivers. Only the repository's own config
         # (where actions/checkout keeps its auth header) and -c below apply.
-        home = tempfile.mkdtemp(prefix="changed-paths-")
-        atexit.register(shutil.rmtree, home, True)
+        # HOME=/dev/null: git skips config under a non-directory, and no
+        # temp dir is left behind when the job is cancelled. A fixed PATH
+        # keeps a GITHUB_PATH entry from supplying the `ssh` a fetch runs.
         self.env = {k: v for k, v in os.environ.items() if k in ENV_KEEP}
-        self.env.update(PATH=os.environ.get("PATH") or "/usr/bin:/bin", LC_ALL="C",
-                        HOME=home, XDG_CONFIG_HOME=home, GIT_CONFIG_NOSYSTEM="1",
+        self.env.update(PATH="/usr/bin:/bin", LC_ALL="C",
+                        HOME="/dev/null", XDG_CONFIG_HOME="/dev/null", GIT_CONFIG_NOSYSTEM="1",
                         GIT_CONFIG_GLOBAL="/dev/null", GIT_NO_REPLACE_OBJECTS="1",
                         GIT_TERMINAL_PROMPT="0")
         # safe.directory is honoured from the command line; container jobs
@@ -268,6 +270,23 @@ def quote(name: str) -> str:
     return json.dumps(name, ensure_ascii=False)
 
 
+def file_lists(hits: list[str]) -> tuple[str, str, bool]:
+    """(newline list, JSON list, truncated): the longest prefix of hits whose
+    two encodings each fit in OUTPUT_LIMIT bytes."""
+    def size(s: str) -> int:
+        return len(s.encode("utf-8", "surrogateescape"))
+    text_len, json_len, n = 0, 2, 0
+    for name in hits:
+        t = size(quote(name)) + (1 if n else 0)
+        j = size(json.dumps(name, ensure_ascii=False)) + (2 if n else 0)
+        if text_len + t > OUTPUT_LIMIT or json_len + j > OUTPUT_LIMIT:
+            break
+        text_len, json_len, n = text_len + t, json_len + j, n + 1
+    kept = hits[:n]
+    return ("\n".join(quote(f) for f in kept), json.dumps(kept, ensure_ascii=False),
+            n < len(hits))
+
+
 def write_outputs(values: dict[str, str]) -> None:
     dest = os.environ.get("GITHUB_OUTPUT", "")
     chunks = []
@@ -329,12 +348,17 @@ def main() -> int:
 
     hits = sorted(set(f for f in files if selected(f, rules)))
     changed = all_changed or bool(hits)
+    text, js, truncated = file_lists(hits)
+    if truncated:
+        print(f"::warning::changed-paths: file lists cut to {OUTPUT_LIMIT} bytes; "
+              "changed is still exact")
     write_outputs({
         "changed": "true" if changed else "false",
-        "changed_files": "\n".join(quote(f) for f in hits),
-        "changed_files_json": json.dumps(hits, ensure_ascii=False),
+        "changed_files": text,
+        "changed_files_json": js,
         "all_changed": "true" if all_changed else "false",
         "base": mb or "",
+        "truncated": "true" if truncated else "false",
     })
     print(f"changed-paths: changed={'true' if changed else 'false'}, {len(hits)} file(s) match")
     return 0

@@ -189,6 +189,17 @@ class GlobTest(unittest.TestCase):
         self.assertTrue(text.startswith("changed_files<<ghadelimiter_bb\n"), text)
         self.assertEqual(parse_output(text), {"changed_files": "x\nghadelimiter_aa\ny"})
 
+    def test_huge_list_truncated_changed_kept(self):
+        names = [f"d/{i:06d}-" + "x" * 200 for i in range(5000)]
+        text, js, truncated = self.cp.file_lists(names)
+        self.assertTrue(truncated)
+        self.assertLessEqual(len(text.encode()), self.cp.OUTPUT_LIMIT)
+        self.assertLessEqual(len(js.encode()), self.cp.OUTPUT_LIMIT)
+        kept = json.loads(js)
+        self.assertEqual(kept, names[:len(kept)])
+        self.assertEqual(text.split("\n"), kept)
+        self.assertEqual(self.cp.file_lists(["a", "b"]), ("a\nb", '["a", "b"]', False))
+
     def test_empty_is_everything(self):
         self.assertTrue(self.sel("", "a/b/c"))
 
@@ -419,6 +430,59 @@ class DiffTest(unittest.TestCase):
         self.assertEqual(out.get("changed_files"), "apps/web/a.ts")
         self.assertFalse(marker.exists())
         del pr
+
+    def test_merge_group_uses_base_sha(self):
+        self.r.git("checkout", "-q", "-b", "gh-readonly-queue/main/pr-1")
+        self.r.commit({"apps/web/a.ts": "2"})
+        clone = self.r.clone("gh-readonly-queue/main/pr-1")
+        payload = {"merge_group": {"base_sha": self.c0}}
+        rc, out, log = self.r.run(clone, "apps/web/**", event="merge_group", payload=payload)
+        self.assertEqual((rc, out.get("changed"), out.get("base")), (0, "true", self.c0), log)
+        rc, out, log = self.r.run(clone, "apps/api/**", event="merge_group", payload=payload)
+        self.assertEqual((rc, out.get("changed"), out.get("all_changed")), (0, "false", "false"), log)
+        rc, out, log = self.r.run(clone, "apps/api/**", event="merge_group", payload={})
+        self.assertEqual((rc, out.get("changed"), out.get("all_changed")), (0, "true", "true"), log)
+
+    def test_caller_path_not_searched(self):
+        clone = self.r.clone("main")
+        self.r.git("remote", "set-url", "origin", "ssh://git@example.invalid/x.git", cwd=clone)
+        fake = self.tmp / "fakebin"
+        fake.mkdir()
+        marker = self.tmp / "ran"
+        (fake / "ssh").write_text(f"#!/bin/sh\ntouch {marker}\nexit 1\n")
+        (fake / "ssh").chmod(0o755)
+        self.r.env["PATH"] = f"{fake}:/usr/bin:/bin"
+        try:
+            rc, out, log = self.r.run(clone, "", base="1" * 40)
+        finally:
+            self.r.env["PATH"] = "/usr/bin:/bin"
+        self.assertEqual((rc, out.get("all_changed")), (0, "true"), log)
+        self.assertFalse(marker.exists())
+
+    def test_no_temp_dir_left_on_sigterm(self):
+        import signal
+        import socket
+        import time
+        clone = self.r.clone("main")
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        self.addCleanup(srv.close)
+        self.r.git("remote", "set-url", "origin", f"http://127.0.0.1:{srv.getsockname()[1]}/x",
+                   cwd=clone)
+        tmpdir = self.tmp / "tmpdir"
+        tmpdir.mkdir()
+        env = dict(self.r.env, CP_BASE="1" * 40, CP_WORKDIR=str(clone), TMPDIR=str(tmpdir),
+                   GITHUB_OUTPUT=str(self.tmp / "out"))
+        p = subprocess.Popen(["/usr/bin/python3", "-I", str(SCRIPT)], env=env,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        srv.settimeout(20)
+        conn, _ = srv.accept()  # git is now blocked in the fetch
+        self.addCleanup(conn.close)
+        time.sleep(0.2)
+        p.send_signal(signal.SIGTERM)
+        p.wait(20)
+        self.assertEqual([x.name for x in tmpdir.iterdir()], [])
 
     def test_replace_refs_ignored(self):
         decoy = self.r.commit({"README.md": "2"})
