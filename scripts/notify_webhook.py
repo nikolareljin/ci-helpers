@@ -52,6 +52,7 @@ import socket
 import ssl
 import sys
 import time
+import unicodedata
 import urllib.parse
 
 AGENT = "ci-helpers-notify"
@@ -141,10 +142,11 @@ def target(url, fmt):
 
 def text_of(value, limit):
     """value with control characters other than newline and tab as '?', cut to
-    limit. Bidi overrides, zero-width and line-separator characters count too:
-    U+202E can make a message read backwards in Slack."""
-    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]",
-                  "?", value)[:limit]
+    limit. Every format character (Cf: bidi overrides, zero-width, tag
+    characters) and line separator counts too: U+202E can make a message read
+    backwards in Slack."""
+    return "".join(c if c in "\n\t" or unicodedata.category(c) not in ("Cc", "Cf", "Zl", "Zp") else "?"
+                   for c in value)[:limit]
 
 
 def mrkdwn(value):

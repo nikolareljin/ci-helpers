@@ -387,6 +387,31 @@ def simple_commands(line: str) -> list[list[str]]:
 
 
 SSH_LIKE = {"ssh", "scp", "sftp", "rsync"}
+# The short options of each that take a value in the next word.
+SSH_OPTARG = {"ssh": "BbcDEeFIiJLlmOopQRSWw", "scp": "cDFiJloPS", "sftp": "BbcDFiJloPRSs", "rsync": "eTBM"}
+
+
+def destinations(words: list[str]) -> set[int]:
+    """Indexes of the words of an ssh, scp, sftp or rsync command that name
+    a host or a path: for ssh only the first operand, since the rest is the
+    remote command; for the others each operand. Never an option or its
+    value (`-i "$K"`, `-e "ssh -i $K"`, `--rsh=...`)."""
+    tool, out, i, opts = words[0], set(), 1, True
+    while i < len(words):
+        w = words[i].strip("'\"")
+        if opts and w == "--":
+            opts = False
+        elif opts and re.fullmatch(r"\$\{[A-Za-z_][A-Za-z0-9_]*\[[@*]\]\}", w):
+            pass  # "${SSH_OPTS[@]}": a list of options, not the host
+        elif opts and w.startswith("-") and len(w) > 1:
+            if not w.startswith("--") and w[-1] in SSH_OPTARG[tool]:
+                i += 1
+        else:
+            out.add(i)
+            if tool == "ssh":
+                return out
+        i += 1
+    return out
 DECLARE = {"export", "declare", "local", "readonly", "typeset"}
 
 
@@ -432,6 +457,8 @@ def tainted(lines: list[str], secrets: set[str]) -> set[str]:
                         break
                     if refs(w[m.end():], held):
                         more.add(re.match(r"[A-Za-z_][A-Za-z0-9_]*", w).group(0))
+                if lead == "printf" and refs(" ".join(words), held):
+                    more.update(words[n + 1] for n, w in enumerate(words[:-1]) if w == "-v")
                 if lead in ("read", "for", "mapfile", "readarray") and refs(" ".join(words), held):
                     more.update(w for w in words[1:] if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", w) and w != "in")
         if more <= held:
@@ -467,9 +494,14 @@ def argv_secrets(run: str, secrets: set[str]) -> list[str]:
                     kept.append(w)
             args = " ".join(kept)
             # ssh and its kin take the destination only as an argument, so a
-            # user@host built from secrets is let through; a secret itself is not.
-            names = secrets if words[0] in SSH_LIKE else held
-            hit = sorted({r.group(1) for r in VAR_REF.finditer(args)} & names)
+            # user@host copied from secrets is let through there; a secret
+            # itself, or a copy in an option or the remote command, is not.
+            names = {r.group(1) for r in VAR_REF.finditer(args)} & secrets
+            dest = destinations(words) if words[0] in SSH_LIKE else set()
+            for n, w in enumerate(words):
+                if n not in dest and w in kept:
+                    names |= {r.group(1) for r in VAR_REF.finditer(w)} & held
+            hit = sorted(names)
             if SECRET_EXPR.search(args):
                 hit.append("a secrets. or github.token expression")
             found += [h for h in hit if h not in found]

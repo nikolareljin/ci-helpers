@@ -153,6 +153,11 @@ nb b5 NOTIFY_MESSAGE="$(printf 'a\342\200\256b\342\200\213c\342\200\250d')"
 if [[ "$rc" != 0 ]] || ! grep -q 'a?b?c?d' "$work/b5.out"; then bad "a bidi override or zero-width character in the message"; show b5; cat "$work/b5.out"
 else echo "ok   a bidi override, zero-width space and line separator (U+202E, U+200B, U+2028) are replaced"; fi
 
+# Tag characters (U+E0041) are invisible and can carry hidden text.
+nb b6 NOTIFY_MESSAGE="$(printf 'a\363\240\201\201b\341\240\216c\357\277\271d')"
+if [[ "$rc" != 0 ]] || ! grep -q 'a?b?c?d' "$work/b6.out"; then bad "a tag, Mongolian vowel separator or annotation character in the message"; show b6; cat "$work/b6.out"
+else echo "ok   a tag character, U+180E and U+FFF9 are replaced"; fi
+
 # 2000 characters of the widest kind (\ud83d\ude00, 12 bytes each in the
 # body) and 255 in the ref and the workflow name stay under the body cap.
 wide="$(python3 -c 'import sys; sys.stdout.write("\U0001F600" * 2000)')"

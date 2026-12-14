@@ -221,6 +221,23 @@ expect "plain step: secret handed to xargs" 1 "$(wf_raw '      - env:
 expect "plain step: secret itself as an ssh argument" 1 "$(wf_raw '      - env:
           K: ${{ secrets.ssh_key }}
         run: ssh -i "$K" host true')"
+expect "plain step: secret copied, then in the ssh remote command" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: U="$T"; ssh host "deploy --token $U"')"
+expect "plain step: secret copied, then in the rsync -e option" 1 "$(wf_raw '      - env:
+          K: ${{ secrets.k }}
+        run: |
+          U="$K"
+          rsync -e "ssh -i $U" a host:b')"
+expect "plain step: secret copied by printf -v, then an argument" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: printf -v U %s "$T"; ./deploy "$U"')"
+expect "plain step: ssh and rsync destinations built from secrets after an options array" 0 "$(wf_raw '      - env:
+          H: ${{ secrets.ssh_host }}
+        run: |
+          R="deploy@${H}"
+          ssh "${O[@]}" -p 22 "$R" true
+          rsync -az -e "$CMD" -- f "${R}:/srv/"')"
 expect "plain step: secret on a here-string, an ssh destination built from secrets" 0 "$(wf_raw '      - env:
           T: ${{ secrets.t }}
           H: ${{ secrets.ssh_host }}

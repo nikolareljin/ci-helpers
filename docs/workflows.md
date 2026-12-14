@@ -2241,7 +2241,8 @@ The body is built with `json.dumps`, so a branch name, a workflow name or
 `message` cannot add a field or break the JSON. For Slack, `&`, `<` and `>`
 in each value are escaped, so none of them can add a link or a
 `<!channel>` mention. Control characters other than a newline or a tab,
-C1 controls included, become `?`.
+C1 controls included, line separators and format characters (bidi
+overrides, zero-width and tag characters) become `?`.
 
 `format: slack` takes `https://hooks.slack.com/services/...` only.
 `format: generic` takes an https URL with an ASCII host name or IPv4
