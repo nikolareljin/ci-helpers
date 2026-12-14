@@ -7,12 +7,22 @@ on:
         description: "Version tag to release (e.g. 0.12.1)"
         type: string
         required: true
+      tag_prefix:
+        description: "Text before the version in release_tag (e.g. v for v0.12.1). Empty: release_tag is the bare version."
+        type: string
+        required: false
+        default: ""
   workflow_call:
     inputs:
       release_tag:
         description: "Version tag to release (e.g. 0.12.1)"
         type: string
         required: true
+      tag_prefix:
+        description: "Text before the version in release_tag (e.g. v for v0.12.1). Empty: release_tag is the bare version."
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -93,29 +103,42 @@ jobs:
         shell: bash
         env:
           INPUT_TAG: ${{ inputs.release_tag }}
+          INPUT_PREFIX: ${{ inputs.tag_prefix }}
         run: |
           set -euo pipefail
+          LC_ALL=C  # ASCII ranges in the regex below, whatever the runner's locale
           tag="${INPUT_TAG}"
           tag="${tag//$'\n'/}"
           tag="${tag//$'\r'/}"
-          if ! printf '%s' "$tag" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-rc\.?[0-9]+)?$'; then
-            echo "::error::release_tag is not a valid semver (expected X.Y.Z, X.Y.Z-rcN, or X.Y.Z-rc.N)"
+          prefix="${INPUT_PREFIX}"
+          if [[ ! "$prefix" =~ ^([A-Za-z0-9][A-Za-z0-9._-]{0,19})?$ || "$prefix" == *..* ]]; then
+            echo "::error::tag_prefix must be empty or up to 20 of A-Z a-z 0-9 . _ -, starting with a letter or digit, with no '..'."
+            exit 1
+          fi
+          if [[ "${tag:0:${#prefix}}" != "$prefix" ]]; then
+            echo "::error::release_tag does not start with tag_prefix."
+            exit 1
+          fi
+          version="${tag:${#prefix}}"
+          if ! printf '%s' "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-rc\.?[0-9]+)?$'; then
+            echo "::error::release_tag is not tag_prefix followed by a valid semver (expected X.Y.Z, X.Y.Z-rcN, or X.Y.Z-rc.N)"
             exit 1
           fi
           printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
 
-          # The accepted tags are X.Y.Z and X.Y.Z-rcN / X.Y.Z-rc.N, so a hyphen
-          # is exactly the pre-release marker. A candidate is cut to be tried
-          # out, not to be what people land on: left unmarked it would be
-          # published as a normal release AND become the repository's "Latest",
-          # which is the same mistake as letting a candidate advance a floating
-          # production ref. Both flags are emitted here as plain strings rather
-          # than an Actions expression -- `x && 'a' || 'b'` is a trap when
-          # either branch can be falsy. A stable tag gets make_latest=auto:
-          # github_release.sh marks it Latest only when no published release
-          # has a higher X.Y.Z, so backfilling 1.0.0 after 1.0.2 leaves 1.0.2
-          # as Latest.
-          if [ "${tag#*-}" != "$tag" ]; then
+          # The accepted versions are X.Y.Z and X.Y.Z-rcN / X.Y.Z-rc.N, so a
+          # hyphen in the version (not the prefix) is the pre-release marker.
+          # A candidate is cut to be tried out, not to be what people land on:
+          # left unmarked it would be published as a normal release AND become
+          # the repository's "Latest", which is the same mistake as letting a
+          # candidate advance a floating production ref. Both flags are
+          # emitted here as plain strings rather than an Actions expression --
+          # `x && 'a' || 'b'` is a trap when either branch can be falsy. A
+          # stable tag gets make_latest=auto: github_release.sh marks it
+          # Latest only when no published release has a higher X.Y.Z, so
+          # backfilling 1.0.0 after 1.0.2 leaves 1.0.2 as Latest.
+          if [ "${version#*-}" != "$version" ]; then
             printf 'is_prerelease=true\n'  >> "$GITHUB_OUTPUT"
             printf 'make_latest=false\n'   >> "$GITHUB_OUTPUT"
             echo "::notice::${tag} is a release candidate; publishing it as a pre-release and not marking it Latest."
@@ -136,6 +159,7 @@ jobs:
         shell: bash
         env:
           RELEASE_TAG: ${{ steps.resolve_tag.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.resolve_tag.outputs.version }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -143,7 +167,7 @@ jobs:
           if [[ -f CHANGELOG.md ]]; then
             # Bracket dots so "0.12.1" matches literally, not "0X12Y1". Not "\.":
             # awk -v reads escapes, so gawk warns and drops the backslash.
-            escaped=$(printf '%s' "$RELEASE_TAG" | sed 's/[.]/[.]/g')
+            escaped=$(printf '%s' "$RELEASE_VERSION" | sed 's/[.]/[.]/g')
             body=$(awk -v ver="$escaped" '
               /^## / {
                 if (found) exit

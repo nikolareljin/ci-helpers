@@ -84,6 +84,10 @@ for jn in ("pack", "publish"):
         err(f"{jn} is not contents: read")
 if "secrets" in jobs["release"] or "create-github-release.yml" not in jobs["release"].get("uses", ""):
     err("release does not delegate to create-github-release.yml, or passes it secrets")
+if jobs["release"].get("with") != {"release_tag": "${{ inputs.release_tag }}", "tag_prefix": "${{ inputs.tag_prefix }}"}:
+    err(f"release is not called with release_tag and tag_prefix: {jobs['release'].get('with')}")
+if doc[True]["workflow_call"]["inputs"].get("tag_prefix") != {"type": "string", "default": ""}:
+    err("tag_prefix is not a string input that defaults to empty")
 pj = jobs["publish"]
 for st in pj["steps"]:
     if str(st.get("uses", "")).startswith("actions/checkout") and "job.workflow_repository" not in str(st.get("with", {}).get("repository", "")):
@@ -110,11 +114,18 @@ PY
 echo "ok   distribute-facebook-instant-games.yml: the gate sees booleans, each secret in one step that dry_run skips, no caller code or Node where a secret is"
 
 # ------------------------------------------------------------------ the gate
+# The gate runs under en_US.UTF-8, where [A-Za-z] matches an e-acute, so a
+# gate without LC_ALL=C fails the cases below. Without that locale they pass
+# either way, so stop instead.
+if ! env -i PATH=/usr/bin:/bin LC_ALL=en_US.UTF-8 /bin/bash -c '[[ "$1" =~ ^[A-Za-z]$ ]]' _ $'\xc3\xa9' 2>/dev/null; then
+  echo "FAIL locale en_US.UTF-8 is missing or does not widen [A-Za-z]; the LC_ALL=C cases would prove nothing (sudo locale-gen en_US.UTF-8)"
+  exit 1
+fi
 gate() {  # gate <case> NAME=value ...
   local c="$1"; shift; rc=0
   : > "$work/$c.out"
   env -i PATH=/usr/bin:/bin GITHUB_OUTPUT="$work/$c.out" HAVE_FB_UPLOAD_TOKEN=false HAVE_FB_APP_SECRET=false \
-    PUSH=false DRY_RUN=false RELEASE=false RELEASE_TAG= APP_ID=1001 GRAPH_VERSION=v24.0 "$@" \
+    PUSH=false DRY_RUN=false RELEASE=false RELEASE_TAG= TAG_PREFIX= LC_ALL=en_US.UTF-8 APP_ID=1001 GRAPH_VERSION=v24.0 "$@" \
     /bin/bash -e "$work/gate.sh" > "$work/$c.log" 2>&1 || rc=$?
 }
 expect_gate() {  # expect_gate <case> <label> <rc> [message]
@@ -134,6 +145,20 @@ gate g7 HAVE_FB_UPLOAD_TOKEN=true GRAPH_VERSION=24.0; expect_gate g7 "a graph ve
 gate g8 HAVE_FB_UPLOAD_TOKEN=true GRAPH_VERSION='v24.0/../me'; expect_gate g8 "a graph version that is a path" 1 "graph_version must look like"
 gate g9 HAVE_FB_UPLOAD_TOKEN=true RELEASE=true; expect_gate g9 "create_release with no tag" 1 "create_release needs release_tag"
 gate g10 HAVE_FB_UPLOAD_TOKEN=true APP_ID=$'1\xd9\xa1'; expect_gate g10 "an app id with an Arabic-Indic digit" 1 "app_id is empty or not"
+gate g11 HAVE_FB_UPLOAD_TOKEN=true RELEASE=true RELEASE_TAG=v1.2.3 TAG_PREFIX=v; expect_gate g11 "a release tag with its prefix" 0
+gate g12 HAVE_FB_UPLOAD_TOKEN=true RELEASE=true RELEASE_TAG=1.2.3 TAG_PREFIX=v; expect_gate g12 "a release tag without its prefix" 1 "release_tag does not start with tag_prefix"
+# The version after the prefix is checked here, before the upload, not only by the release job.
+gate g13 HAVE_FB_UPLOAD_TOKEN=true RELEASE=true RELEASE_TAG=v1.2.3-rc.1 TAG_PREFIX=v; expect_gate g13 "a prefixed candidate" 0
+n=13
+for t in v1.2 v1.2.3-beta.1 vv1.2.3 v $'v1.2.3\nx' $'v1.\xd9\xa1.3' v1.2.3x; do
+  n=$((n + 1)); gate "g$n" HAVE_FB_UPLOAD_TOKEN=true RELEASE=true RELEASE_TAG="$t" TAG_PREFIX=v
+  expect_gate "g$n" "release_tag $(printf '%q' "$t") is not prefix + semver" 1 "not tag_prefix followed by a valid semver"
+done
+n=0
+for p in -v .v 'a..b' 'v/' 'v x' 'v$(id)' $'v\nx' $'\xc3\xa9' aaaaaaaaaaaaaaaaaaaaa; do
+  n=$((n + 1)); gate "gp$n" HAVE_FB_UPLOAD_TOKEN=true RELEASE=true RELEASE_TAG="${p}1.2.3" TAG_PREFIX="$p"
+  expect_gate "gp$n" "tag_prefix $(printf '%q' "$p") is refused" 1 "tag_prefix must be empty"
+done
 
 # --------------------------------------------------------------------- stage
 # game <name> [link|dirlink|git|lib|noindex|noconfig|badconfig|badnav|nested]: the tree $work/<name>, and $work/<name>.z empty

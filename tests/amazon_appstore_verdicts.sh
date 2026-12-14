@@ -124,20 +124,45 @@ if jobs["release"].get("uses") != "./.github/workflows/create-github-release.yml
 rif = str(jobs["release"].get("if"))
 if "!inputs.dry_run" not in rif or "needs.publish.outputs.published == 'true'" not in rif:
     err("release runs in a dry run or without a commit")
+if jobs["release"].get("with") != {"release_tag": "${{ inputs.tag_prefix }}${{ needs.pack.outputs.version_name }}",
+                                   "tag_prefix": "${{ inputs.tag_prefix }}"}:
+    err(f"release is not called with <tag_prefix><versionName> and tag_prefix: {jobs['release'].get('with')}")
+if doc[True]["workflow_call"]["inputs"].get("tag_prefix") != {"type": "string", "default": ""}:
+    err("tag_prefix is not a string input that defaults to empty")
 gate = [s for s in jobs["gate"]["steps"] if s.get("id") == "gate"][0]
 open(f"{work}/gate.sh", "w").write(gate["run"])
+# The release version is checked in pack, after stage and before the upload,
+# so a version create-github-release.yml refuses fails before any publish.
+ids = [s.get("id") for s in jobs["pack"]["steps"]]
+rv = [s for s in jobs["pack"]["steps"] if s.get("id") == "release_version"]
+if not rv or "stage" not in ids or not ids.index("stage") < ids.index("release_version") \
+        or rv[0].get("if") != "${{ inputs.create_release }}" \
+        or rv[0].get("env") != {"VERSION": "${{ steps.stage.outputs.version_name }}"}:
+    err("pack has no release_version step after stage, on create_release, reading the staged version")
+elif rv[0].get("continue-on-error") or not ids.index("release_version") < \
+        [s.get("name") for s in jobs["pack"]["steps"]].index("Upload the payload"):
+    err("release_version does not stop pack before the payload upload")
+else:
+    open(f"{work}/release_version.sh", "w").write(rv[0]["run"])
 if errs:
     print("\n".join("FAIL " + e for e in errs)); sys.exit(1)
 PY
 echo "ok   distribute-amazon-appstore.yml: the gate sees booleans, the secrets in one step that dry_run skips, no caller code or build tool where they are"
 
 # ------------------------------------------------------------------ the gate
-# gate <case> <have-id> <have-secret> <dry>
+# The gate runs under en_US.UTF-8, where [A-Za-z] matches an e-acute, so a
+# gate without LC_ALL=C fails the cases below. Without that locale they pass
+# either way, so stop instead.
+if ! env -i PATH=/usr/bin:/bin LC_ALL=en_US.UTF-8 /bin/bash -c '[[ "$1" =~ ^[A-Za-z]$ ]]' _ $'\xc3\xa9' 2>/dev/null; then
+  echo "FAIL locale en_US.UTF-8 is missing or does not widen [A-Za-z]; the LC_ALL=C cases would prove nothing (sudo locale-gen en_US.UTF-8)"
+  exit 1
+fi
+# gate <case> <have-id> <have-secret> <dry> [tag_prefix]
 gate() {
   local c="$1"; rc=0
   : > "$work/$c.out"
-  env -i PATH=/usr/bin:/bin GITHUB_OUTPUT="$work/$c.out" HAVE_AMAZON_CLIENT_ID="$2" \
-    HAVE_AMAZON_CLIENT_SECRET="$3" DRY_RUN="$4" /bin/bash -e "$work/gate.sh" > "$work/$c.log" 2>&1 || rc=$?
+  env -i PATH=/usr/bin:/bin LC_ALL=en_US.UTF-8 GITHUB_OUTPUT="$work/$c.out" HAVE_AMAZON_CLIENT_ID="$2" \
+    HAVE_AMAZON_CLIENT_SECRET="$3" DRY_RUN="$4" TAG_PREFIX="${5:-}" /bin/bash -e "$work/gate.sh" > "$work/$c.log" 2>&1 || rc=$?
 }
 expect_gate() {  # expect_gate <case> <label> <rc> <publish> [log text]
   if [[ "$rc" != "$3" || "$(out "$1" publish)" != "$4" ]] || { [[ $# -gt 4 ]] && ! grep -q -F -- "$5" "$work/$1.log"; }; then
@@ -153,6 +178,40 @@ grep -q "::notice::" "$work/g3.log" || bad "gate: neither secret gave no notice"
 gate g4 true false false; expect_gate g4 "only amazon_client_id fails" 1 "" "missing: amazon_client_secret"
 gate g5 false true true; expect_gate g5 "only amazon_client_secret fails, dry run too" 1 "" "missing: amazon_client_id"
 gate g6 true true true; expect_gate g6 "both secrets, dry run" 0 true
+# tag_prefix is checked before anything is submitted.
+n=0
+for p in v release- ext.v_2 aaaaaaaaaaaaaaaaaaaa; do
+  n=$((n + 1)); gate "gp$n" true true false "$p"; expect_gate "gp$n" "tag_prefix '$p' is accepted" 0 true
+done
+for p in -v .v 'a..b' 'v/' 'v x' 'v$(id)' $'v\nx' $'\xc3\xa9' aaaaaaaaaaaaaaaaaaaaa; do
+  n=$((n + 1)); gate "gp$n" true true false "$p"
+  if [[ "$rc" != 1 ]] || ! grep -q 'tag_prefix must be empty' "$work/gp$n.log" || [[ -s "$work/gp$n.out" ]]; then
+    bad "gate: tag_prefix $(printf '%q' "$p") is not refused before any output"; show "gp$n"
+  else
+    echo "ok   gate: tag_prefix $(printf '%q' "$p") is refused"
+  fi
+done
+
+# The release version: what create-github-release.yml accepts after tag_prefix.
+relver() {  # relver <version> <rc>
+  rc=0
+  env -i PATH=/usr/bin:/bin LC_ALL=en_US.UTF-8 VERSION="$1" /bin/bash -e "$work/release_version.sh" > "$work/rv.log" 2>&1 || rc=$?
+  if [[ "$rc" != "$2" ]] || { [[ "$2" == 1 ]] && ! grep -q 'create_release needs a' "$work/rv.log"; }; then
+    bad "release version $(printf '%q' "$1"): exit $rc, want $2"; cat "$work/rv.log"
+  else
+    echo "ok   release version $(printf '%q' "$1"): exit $rc"
+  fi
+}
+for v in 1.2.3 10.0.0-rc1 1.2.3-rc.4; do relver "$v" 0; done
+for v in '' 1.2 1.2.3-beta.1 v1.2.3 1.2.3+build $'1.2.3\nx' $'1.\xd9\xa1.3'; do relver "$v" 1; done
+# The refused value is echoed with only A-Z a-z 0-9 . _ + - kept, so it
+# cannot start a workflow command or split the error line.
+relver $'1.2\n::warning::x%0Ay' 1
+if grep -q '::warning::' "$work/rv.log" || grep -q '%0A' "$work/rv.log" || [[ "$(wc -l < "$work/rv.log")" != 1 ]]; then
+  bad "release version: the refused value reaches the log unmasked"; cat "$work/rv.log"
+else
+  echo "ok   release version: the refused value is masked in the error"
+fi
 
 # --------------------------------------------------------------------- stage
 apk() { python3 "$mkapk" "$@"; }

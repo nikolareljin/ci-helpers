@@ -23,13 +23,13 @@ if ! grep -q "CHANGELOG.md)" "$work/snippet.sh" || ! grep -q '^ *escaped=' "$wor
   echo "FAIL could not find the extractor in $wf"; exit 1
 fi
 
-# extract <awk> <tag> ; runs on $changelog, prints the body, stderr to $work/err
+# extract <awk> <tag> [version]; runs on $changelog, prints the body, stderr to $work/err
 extract() {
   local dir="$work/run"
   rm -rf "$dir"; mkdir -p "$dir/bin"
   ln -s "$(command -v "$1")" "$dir/bin/awk"
   cp "$changelog" "$dir/CHANGELOG.md"
-  (cd "$dir" && PATH="$dir/bin:$PATH" RELEASE_TAG="$2" bash -c \
+  (cd "$dir" && PATH="$dir/bin:$PATH" RELEASE_TAG="$2" RELEASE_VERSION="${3:-$2}" bash -c \
     'set -euo pipefail; '"$(cat "$work/snippet.sh")"'
      printf "%s\n" "$body"') 2> "$work/err"
 }
@@ -61,6 +61,12 @@ for a in "${awks[@]}"; do
   changelog="$fx/CHANGELOG-dots.md" extract "$a" v1.2.1 > "$work/out"
   if [ -s "$work/err" ] || [ "$(cat "$work/out")" != "- this one" ]; then
     echo "FAIL $a v1.2.1 did not skip the v1a2b1 heading:"; cat "$work/err" "$work/out"; fail=1
+  fi
+
+  # With a tag_prefix the section is found by the version after it.
+  changelog="$fx/CHANGELOG.md" extract "$a" ext-1.2.0 1.2.0 > "$work/out"
+  if [ -s "$work/err" ] || ! cmp -s "$work/out" "$fx/1.2.0.txt"; then
+    echo "FAIL $a ext-1.2.0 (version 1.2.0) did not find the 1.2.0 section:"; cat "$work/err" "$work/out"; fail=1
   fi
 
   # Every release heading in this repo's CHANGELOG.md yields a body, quietly.
