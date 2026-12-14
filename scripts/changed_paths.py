@@ -155,6 +155,7 @@ class Git:
         if not os.access(GIT, os.X_OK):
             raise UsageError(f"no git at {GIT}")
         self.workdir = workdir
+        # GIT is checked above; the literal below is the same path.
         self.env = {k: v for k, v in os.environ.items() if k not in GIT_ENV_DROP}
         self.env["LC_ALL"] = "C"
         self.env["GIT_TERMINAL_PROMPT"] = "0"
@@ -283,24 +284,23 @@ def main() -> int:
         else:
             base, why = event_base(git, depth)
         mb = merge_base(git, base, head, depth) if base else None
+        if mb is None:
+            if base is not None:
+                why += ": no merge-base with HEAD in the fetched history"
+            elif "zeros" not in why and "no base" not in why:
+                why += ": commit not found"
+            print(f"::notice::changed-paths: every file counts as changed ({why})")
+            files = git.names("ls-tree", "-r", "-z", "--name-only", "--full-tree", head)
+            all_changed = True
+        else:
+            # --no-renames: a rename is its old and its new path, so moving a
+            # file out of a directory counts as a change to that directory.
+            files = git.names("diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", mb, head)
+            all_changed = False
+            print(f"changed-paths: {len(files)} file(s) changed since {mb} ({why})")
     except UsageError as e:
         print(f"::error::changed-paths: {e}")
         return 1
-
-    if mb is None:
-        if base is not None:
-            why += ": no merge-base with HEAD in the fetched history"
-        elif "zeros" not in why and "no base" not in why:
-            why += ": commit not found"
-        print(f"::notice::changed-paths: every file counts as changed ({why})")
-        files = git.names("ls-tree", "-r", "-z", "--name-only", "--full-tree", head)
-        all_changed = True
-    else:
-        # --no-renames: a rename is its old and its new path, so moving a
-        # file out of a directory counts as a change to that directory.
-        files = git.names("diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", mb, head)
-        all_changed = False
-        print(f"changed-paths: {len(files)} file(s) changed since {mb} ({why})")
 
     hits = sorted(set(f for f in files if selected(f, rules)))
     changed = all_changed or bool(hits)

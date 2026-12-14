@@ -95,6 +95,10 @@ cannot be fetched, and when a force push leaves no common history. A force
 push that still shares history diffs from the merge-base. The action fails
 toward running CI, never toward skipping it.
 
+The diff ends at HEAD, so HEAD must be the commit under review. Under
+`pull_request_target`, check out the pull request's head; the default
+checkout there is the base branch, which has no changes to report.
+
 Fetching uses the checkout's `origin`. With `persist-credentials: false` in a
 private repository the fetch fails and every file counts as changed; use
 `fetch-depth: 0` on the checkout there.
