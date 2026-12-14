@@ -609,6 +609,28 @@ expect "plain step: process substitution over several lines, no secret" 0 "$(wf_
             git ls-files
           )
           ./tool <<< "$T"')"
+expect "plain step: a quoted <( leaves the next lines apart" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          echo "use <(" '"'"'<('"'"' "$(date)"
+          ./tool <<< "$T"')"
+expect "plain step: a <( in a comment leaves the next lines apart" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          ./x "$(date)" # see <(
+          ./tool <<< "$T"')"
+expect "plain step: a quoted ) inside a multi-line <( does not close it" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          while true; do ./deploy "$(cat)"; done < <(
+            echo ")"
+            printf %s "$T"
+          )')"
+expect "plain step: a <( left open at the end of the script is refused" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          ./tool < <(printf %s x
+          ./other <<< "$T"')"
 expect "plain step: function with a substitution, secret on another command" 0 "$(wf_raw '      - env:
           T: ${{ secrets.t }}
         run: |

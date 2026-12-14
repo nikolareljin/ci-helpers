@@ -264,7 +264,7 @@ workflow or action that:
   `if`, `case`, `{ }` or `( )` and the line after a pipe that ends a line
   (`while true; do cmd "$(cat)"; done <<< "$S"`), and so does a process
   substitution (`cmd "$(cat)" < <(printf %s "$S")`, also over several
-  lines) or a call to a function whose body holds a substitution or calls
+  lines; one never closed is refused) or a call to a function whose body holds a substitution or calls
   such a function (`f <<< "$S"`, also `X=1 f`); a here-string feeds only
   its own command (`tool <<< "$S"; cmd "$(date)"` passes), and `$(( ))` is
   arithmetic unless it is a subshell in `$( )`, as in `$((cat) )`. An input named like a password is not

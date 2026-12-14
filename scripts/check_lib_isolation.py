@@ -706,14 +706,27 @@ ASSIGN_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
 
 
 def open_psub(line: str) -> bool:
-    """True when line leaves a `<(` process substitution open."""
-    stack: list[int] = []
-    for i, c in enumerate(line):
-        if c == "(":
-            stack.append(i)
+    """True when line leaves a `<(` process substitution open. A quoted or
+    commented `<(` or `)` is text: `echo "<("` joins nothing."""
+    stack: list[bool] = []
+    quote, i = "", 0
+    while i < len(line):
+        c = line[i]
+        if c == "\\" and quote != "'":
+            i += 2
+            continue
+        if quote:
+            quote = "" if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        elif c == "#" and not line[i - 1:i].strip():
+            break
+        elif c == "(":
+            stack.append(line[i - 1:i] == "<")
         elif c == ")" and stack:
             stack.pop()
-    return any(line[i - 1:i] == "<" for i in stack)
+        i += 1
+    return any(stack)
 
 
 OPENS = {"while", "until", "for", "select", "if", "case", "{"}
@@ -734,6 +747,9 @@ def stdin_subst(lines: list[str], held: set[str]) -> bool:
             joined[-1] += " " + line
         else:
             joined.append(line)
+    # A `<(` never closed is not a script bash runs: refuse it.
+    if joined and open_psub(joined[-1]):
+        return True
     funcs = sub_functions(" ; ".join(joined))
 
     def subst(text: str) -> bool:
