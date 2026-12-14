@@ -147,6 +147,57 @@ jobs:
       e2e_command: "npx start-server-and-test 'yarn dev' http://localhost:3000 'npx cypress run'"
 ```
 
+## matrix-ci.yml
+
+Runs one language preset (`node.yml`, `python.yml`, `go.yml` or `java.yml`)
+once per version, as parallel matrix legs. Each leg is a full run of the preset
+with that version.
+
+```yaml
+jobs:
+  matrix:
+    uses: nikolareljin/ci-helpers/.github/workflows/matrix-ci.yml@production
+    with:
+      language: python
+      versions: '["3.12", "3.13", "3.14"]'
+```
+
+Leave `versions` empty to test every release line that is not end-of-life
+upstream. The lists live in `toolchain-pins.env` (`MATRIX_NODE_VERSIONS`,
+`MATRIX_PYTHON_VERSIONS`, `MATRIX_GO_VERSIONS`, `MATRIX_JAVA_VERSIONS`), with
+their sources, and the workflow carries a copy that a test keeps equal:
+
+| Language | Default versions | Source |
+|---|---|---|
+| Node.js | 22, 24, 26 | https://endoflife.date/nodejs |
+| Python | 3.11, 3.12, 3.13, 3.14, 3.15 | https://endoflife.date/python |
+| Go | 1.26, 1.27 | https://endoflife.date/go |
+| Java (Temurin) | 17, 21, 25 | https://endoflife.date/eclipse-temurin |
+
+Java defaults to the LTS lines from 17 up. Java 8 and 11 are still supported
+upstream but fail current Maven and Gradle plugin defaults, and 27 is a
+six-month feature release; list them in `versions` to test them.
+
+Inputs:
+
+- `language` (string, required): `node`, `python`, `go` or `java`. Anything else fails the `resolve` job.
+- `versions` (string, default `""`): a JSON array of version strings. Each entry is 1 to 3 dot-separated numbers of up to 4 ASCII digits (`22`, `3.13`, `1.27.5`), at most 16 entries, no duplicates. Anything else, including `go.mod` and `lts/*`, fails the `resolve` job before a leg starts.
+- `fail_fast` (boolean, default `false`): cancel the other legs when one fails.
+- `runner` (string, default `ubuntu-latest`)
+- `working_directory` (string, default `.`)
+- `concurrency_key` (string, default `""`): each leg gets `<key>-<language><version>`, so legs never share a group and never cancel each other. Empty: the preset's default group, which already carries the version.
+- `install_command`, `lint_command`, `test_command`, `build_command`, `extra_command` (string, default `""`): empty runs the preset's own default for that stage. Pass `":"` to skip a stage.
+- `timeout_minutes` (number, default `20`): per leg.
+- `fetch_depth` (number, default `0`), `submodules` (string, default `false`), `cache` (boolean, default `true`): forwarded to every leg, as in `ci.yml`.
+
+Outputs:
+
+- `versions`: the JSON array the matrix ran, compact (`["1.26","1.27"]`).
+
+The called presets upload no artifacts, so legs cannot collide on an artifact
+name. `run_audit` and Go's `modules` are not forwarded; call the preset
+directly for those.
+
 ## pr-gate.yml
 
 Workflow: `.github/workflows/pr-gate.yml`

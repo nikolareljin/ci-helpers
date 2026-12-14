@@ -1,4 +1,4 @@
-![ci-helpers - shared GitHub Actions workflows for CI/CD. 108 reusable workflows, 28 stack presets, 15 actions.](docs/assets/hero.svg)
+![ci-helpers - shared GitHub Actions workflows for CI/CD. 109 reusable workflows, 28 stack presets, 15 actions.](docs/assets/hero.svg)
 
 [![Latest Release](https://img.shields.io/github/v/release/nikolareljin/ci-helpers?style=flat-square&logo=github&color=2ea44f&label=release)](https://github.com/nikolareljin/ci-helpers/releases/latest)
 [![License](https://img.shields.io/github/license/nikolareljin/ci-helpers?style=flat-square)](LICENSE)
@@ -130,6 +130,7 @@ jobs:
 - `.github/workflows/wp-smoke.yml`: WordPress plugin smoke test in a Docker stack on the floor and the latest WordPress (activation, pages without PHP errors, REST namespaces, uninstall leftovers, multisite)
 - `.github/workflows/laravel.yml`, `.github/workflows/django.yml`: Laravel and Django presets with a database in Docker
 - `.github/workflows/pimcore.yml`, `.github/workflows/pimcore-bundle-check.yml`: Pimcore bundle checks in your compose stack
+- `.github/workflows/matrix-ci.yml`: the Node, Python, Go or Java preset once per version, in parallel; defaults to the non-EOL versions
 - `.github/workflows/codeql-scan.yml`: reusable CodeQL scan
 - `.github/workflows/pnpm-scan.yml`: reusable pnpm scan workflow (lint/test/build/audit)
 - `.github/workflows/go-pr-gate.yml`: `pr-gate.yml` with the Go preset's defaults

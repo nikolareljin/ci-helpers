@@ -112,6 +112,32 @@ jobs:
           done
           echo "guard accepts real paths and refuses the rest"
 
+  # matrix-ci.yml on a real two-version matrix. concurrency_key is set, so the
+  # legs only survive if each gets its own group; one cancelled leg fails this
+  # run. The check job then asserts both versions ran.
+  matrix-ci-runs-each-version:
+    uses: ./.github/workflows/matrix-ci.yml
+    with:
+      language: go
+      versions: '["1.26", "1.27"]'
+      working_directory: tests/fixtures/go-new
+      concurrency_key: matrix-ci-runs-each-version
+      extra_command: >-
+        go env GOVERSION | grep -E '^go1[.]2[67]([.]|$)'
+
+  matrix-ci-ran-both-versions:
+    needs: matrix-ci-runs-each-version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          VERSIONS: ${{ needs.matrix-ci-runs-each-version.outputs.versions }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$VERSIONS" = '["1.26","1.27"]' || { echo "::error::matrix ran ${VERSIONS}"; exit 1; }
+          echo "matrix-ci ran 1.26 and 1.27"
+
   # The anti-drift gate, driven against a tree built to be broken. A gate whose
   # failing direction is never exercised is the same shape as the C# preset that
   # looked correct because nothing had ever called it -- so this asserts the

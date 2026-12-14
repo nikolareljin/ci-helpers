@@ -385,3 +385,16 @@ jobs:
     with:
       working_directory: "."
 ```
+
+## One preset across several versions
+
+```yaml
+jobs:
+  go-matrix:
+    uses: nikolareljin/ci-helpers/.github/workflows/matrix-ci.yml@production
+    with:
+      language: go
+      # Omit to test every Go release that is not end-of-life.
+      versions: '["1.26", "1.27"]'
+      concurrency_key: go-matrix
+```

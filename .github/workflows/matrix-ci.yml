@@ -1,0 +1,289 @@
+name: matrix-ci
+
+# Runs one language preset (node.yml, python.yml, go.yml or java.yml) once per
+# version, as parallel matrix legs.
+#
+#   uses: nikolareljin/ci-helpers/.github/workflows/matrix-ci.yml@production
+#   with:
+#     language: node
+#     versions: '["22", "24"]'
+#
+# Leave `versions` empty to test every upstream-supported, non-EOL line of the
+# language. Those lists live in toolchain-pins.env (MATRIX_<LANGUAGE>_VERSIONS)
+# with their sources, copied into the resolve step below.
+#
+# A reusable workflow cannot take `uses:` from an expression, so there is one
+# job per language, each gated on `language`; three are skipped on every run.
+
+on:
+  workflow_call:
+    inputs:
+      # node, python, go or java.
+      language:
+        type: string
+        required: true
+      # A JSON array of version strings, e.g. '["3.12", "3.13"]'. Each entry is
+      # 1 to 3 dot-separated numbers. Empty: the defaults in toolchain-pins.env.
+      versions:
+        type: string
+        default: ""
+      # Off, so one failing version does not cancel the others and hide
+      # which versions pass.
+      fail_fast:
+        type: boolean
+        default: false
+      runner:
+        type: string
+        default: ubuntu-latest
+      working_directory:
+        type: string
+        default: "."
+      # Suffixed with the version per leg, so legs never share a group.
+      concurrency_key:
+        type: string
+        default: ""
+      fetch_depth:
+        type: number
+        default: 0
+      # false / true / recursive, forwarded to the engine's checkout.
+      submodules:
+        type: string
+        default: "false"
+      cache:
+        type: boolean
+        default: true
+      # Empty: the preset's own default. To skip a stage, pass ":".
+      install_command:
+        type: string
+        default: ""
+      lint_command:
+        type: string
+        default: ""
+      test_command:
+        type: string
+        default: ""
+      build_command:
+        type: string
+        default: ""
+      extra_command:
+        type: string
+        default: ""
+      timeout_minutes:
+        type: number
+        default: 20
+    outputs:
+      versions:
+        description: The JSON array of versions the matrix ran.
+        value: ${{ jobs.resolve.outputs.versions }}
+
+jobs:
+  resolve:
+    permissions:
+      contents: read
+    runs-on: ${{ inputs.runner }}
+    # Without this a hung job bills until GitHub's six-hour default (#132).
+    timeout-minutes: 5
+    outputs:
+      versions: ${{ steps.resolve.outputs.versions }}
+    steps:
+      - id: resolve
+        env:
+          LANGUAGE: ${{ inputs.language }}
+          VERSIONS: ${{ inputs.versions }}
+          # The defaults. A `with:` or `env:` value cannot read a file, so
+          # these are copies of MATRIX_*_VERSIONS in toolchain-pins.env, where
+          # the sources are; tests/matrix_ci_test.py fails when one differs.
+          DEFAULT_NODE: "22,24,26"
+          DEFAULT_PYTHON: "3.11,3.12,3.13,3.14,3.15"
+          DEFAULT_GO: "1.26,1.27"
+          DEFAULT_JAVA: "17,21,25"
+          LC_ALL: C
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+
+          case "$LANGUAGE" in
+            node|python|go|java) ;;
+            *) echo "::error::language must be node, python, go or java" >&2; exit 1 ;;
+          esac
+
+          if [ -n "$VERSIONS" ]; then
+            if ! list="$(printf '%s' "$VERSIONS" | jq -r '
+                  if type == "array" and length > 0 and all(.[]; type == "string" and test("^[ -~]*$"))
+                  then .[] else error("bad") end' 2>/dev/null)"; then
+              echo "::error::versions must be a non-empty JSON array of strings, e.g. '[\"22\", \"24\"]'" >&2
+              exit 1
+            fi
+          else
+            case "$LANGUAGE" in
+              node) line="$DEFAULT_NODE" ;;
+              python) line="$DEFAULT_PYTHON" ;;
+              go) line="$DEFAULT_GO" ;;
+              java) line="$DEFAULT_JAVA" ;;
+            esac
+            list="$(printf '%s\n' "$line" | tr ',' '\n')"
+          fi
+
+          # 1 to 3 dot-separated numbers of up to 4 ASCII digits each. LC_ALL=C,
+          # so [0-9] matches no non-ASCII digit. This refuses "go.mod", "lts/*",
+          # blanks and anything a shell or expression could read as more.
+          re='^[0-9]{1,4}(\.[0-9]{1,4}){0,2}$'
+          count=0
+          seen=" "
+          while IFS= read -r v; do
+            if ! [[ "$v" =~ $re ]]; then
+              echo "::error::version '${v}' is not 1 to 3 dot-separated numbers" >&2
+              exit 1
+            fi
+            case "$seen" in *" $v "*) echo "::error::version ${v} is listed twice" >&2; exit 1 ;; esac
+            seen="${seen}${v} "
+            count=$((count + 1))
+          done <<EOF_LIST
+          $list
+          EOF_LIST
+          if [ "$count" -gt 16 ]; then
+            echo "::error::versions lists ${count} entries; the limit is 16" >&2
+            exit 1
+          fi
+
+          # Compact, one line: fromJSON reads a multi-line output back truncated.
+          versions="$(printf '%s' "$seen" | jq -Rc 'split(" ") | map(select(. != ""))')"
+          echo "Testing ${LANGUAGE}: $(printf '%s' "$versions" | jq -r 'join(", ")')"
+          echo "versions=${versions}" >> "$GITHUB_OUTPUT"
+
+  # Each leg's concurrency_key carries the version: ci.yml cancels in progress
+  # on its group, and legs sharing one key cancel each other (0 seconds, no
+  # steps, "cancelled"). Without a key, ci.yml's default group already carries
+  # the version.
+  #
+  # The presets upload no artifacts, so legs cannot collide on an artifact
+  # name; tests/matrix_ci_test.py fails if one starts to.
+  #
+  # The `||` fallbacks are the presets' own defaults; tests/matrix_ci_test.py
+  # fails when one differs from the preset it calls.
+  node:
+    if: ${{ inputs.language == 'node' }}
+    needs: resolve
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: ${{ inputs.fail_fast }}
+      matrix:
+        version: ${{ fromJSON(needs.resolve.outputs.versions) }}
+    uses: ./.github/workflows/node.yml
+    with:
+      runner: ${{ inputs.runner }}
+      working_directory: ${{ inputs.working_directory }}
+      concurrency_key: ${{ inputs.concurrency_key != '' && format('{0}-node{1}', inputs.concurrency_key, matrix.version) || '' }}
+      node_version: ${{ matrix.version }}
+      install_command: ${{ inputs.install_command }}
+      lint_command: ${{ inputs.lint_command || 'npm ci && npm run --if-present lint' }}
+      test_command: ${{ inputs.test_command || 'npm ci && npm test' }}
+      build_command: ${{ inputs.build_command || 'npm run build' }}
+      extra_command: ${{ inputs.extra_command }}
+      timeout_minutes: ${{ inputs.timeout_minutes }}
+      fetch_depth: ${{ inputs.fetch_depth }}
+      submodules: ${{ inputs.submodules }}
+      cache: ${{ inputs.cache }}
+
+  python:
+    if: ${{ inputs.language == 'python' }}
+    needs: resolve
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: ${{ inputs.fail_fast }}
+      matrix:
+        version: ${{ fromJSON(needs.resolve.outputs.versions) }}
+    uses: ./.github/workflows/python.yml
+    with:
+      runner: ${{ inputs.runner }}
+      working_directory: ${{ inputs.working_directory }}
+      concurrency_key: ${{ inputs.concurrency_key != '' && format('{0}-py{1}', inputs.concurrency_key, matrix.version) || '' }}
+      python_version: ${{ matrix.version }}
+      install_command: ${{ inputs.install_command || 'if [ -f requirements.txt ]; then python -m pip install -r requirements.txt; elif [ -f pyproject.toml ]; then python -m pip install .; fi' }}
+      lint_command: ${{ inputs.lint_command || 'python -m pip install ruff && ruff check .' }}
+      test_command: ${{ inputs.test_command || 'python -m pip install pytest && python -m pytest' }}
+      build_command: ${{ inputs.build_command }}
+      extra_command: ${{ inputs.extra_command }}
+      timeout_minutes: ${{ inputs.timeout_minutes }}
+      fetch_depth: ${{ inputs.fetch_depth }}
+      submodules: ${{ inputs.submodules }}
+      cache: ${{ inputs.cache }}
+
+  # go.yml's test_command default is a multi-line script, so the go leg passes
+  # a test_command only when the caller set one: go-custom-test below.
+  go:
+    if: ${{ inputs.language == 'go' && inputs.test_command == '' }}
+    needs: resolve
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: ${{ inputs.fail_fast }}
+      matrix:
+        version: ${{ fromJSON(needs.resolve.outputs.versions) }}
+    uses: ./.github/workflows/go.yml
+    with:
+      runner: ${{ inputs.runner }}
+      working_directory: ${{ inputs.working_directory }}
+      concurrency_key: ${{ inputs.concurrency_key != '' && format('{0}-go{1}', inputs.concurrency_key, matrix.version) || '' }}
+      go_version: ${{ matrix.version }}
+      install_command: ${{ inputs.install_command }}
+      lint_command: ${{ inputs.lint_command || 'test -z "$(gofmt -l .)" && go vet ./...' }}
+      build_command: ${{ inputs.build_command || 'go build ./...' }}
+      extra_command: ${{ inputs.extra_command }}
+      timeout_minutes: ${{ inputs.timeout_minutes }}
+      fetch_depth: ${{ inputs.fetch_depth }}
+      submodules: ${{ inputs.submodules }}
+      cache: ${{ inputs.cache }}
+
+  go-custom-test:
+    if: ${{ inputs.language == 'go' && inputs.test_command != '' }}
+    needs: resolve
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: ${{ inputs.fail_fast }}
+      matrix:
+        version: ${{ fromJSON(needs.resolve.outputs.versions) }}
+    uses: ./.github/workflows/go.yml
+    with:
+      runner: ${{ inputs.runner }}
+      working_directory: ${{ inputs.working_directory }}
+      concurrency_key: ${{ inputs.concurrency_key != '' && format('{0}-go{1}', inputs.concurrency_key, matrix.version) || '' }}
+      go_version: ${{ matrix.version }}
+      install_command: ${{ inputs.install_command }}
+      lint_command: ${{ inputs.lint_command || 'test -z "$(gofmt -l .)" && go vet ./...' }}
+      test_command: ${{ inputs.test_command }}
+      build_command: ${{ inputs.build_command || 'go build ./...' }}
+      extra_command: ${{ inputs.extra_command }}
+      timeout_minutes: ${{ inputs.timeout_minutes }}
+      fetch_depth: ${{ inputs.fetch_depth }}
+      submodules: ${{ inputs.submodules }}
+      cache: ${{ inputs.cache }}
+
+  java:
+    if: ${{ inputs.language == 'java' }}
+    needs: resolve
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: ${{ inputs.fail_fast }}
+      matrix:
+        version: ${{ fromJSON(needs.resolve.outputs.versions) }}
+    uses: ./.github/workflows/java.yml
+    with:
+      runner: ${{ inputs.runner }}
+      working_directory: ${{ inputs.working_directory }}
+      concurrency_key: ${{ inputs.concurrency_key != '' && format('{0}-java{1}', inputs.concurrency_key, matrix.version) || '' }}
+      java_version: ${{ matrix.version }}
+      install_command: ${{ inputs.install_command }}
+      lint_command: ${{ inputs.lint_command }}
+      test_command: ${{ inputs.test_command || 'mvn -B test' }}
+      build_command: ${{ inputs.build_command || 'mvn -B package' }}
+      extra_command: ${{ inputs.extra_command }}
+      timeout_minutes: ${{ inputs.timeout_minutes }}
+      fetch_depth: ${{ inputs.fetch_depth }}
+      submodules: ${{ inputs.submodules }}
+      cache: ${{ inputs.cache }}

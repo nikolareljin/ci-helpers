@@ -75,6 +75,12 @@ EXEMPT: dict[tuple[str, str, str], str] = {
         "fan-out: suffixed with the module, because ci.yml cancels in "
         "progress and legs sharing one key destroy each other"),
 }
+# matrix-ci.yml: one leg per version, so the key is suffixed with it in each
+# language job, for the same reason as go.yml's fan-out.
+for _job in ("node", "python", "go", "go-custom-test", "java"):
+    EXEMPT[("matrix-ci.yml", _job, "concurrency_key")] = (
+        "fan-out: suffixed with the version, because ci.yml cancels in "
+        "progress and legs sharing one key destroy each other")
 
 CALL_PREFIX = "./.github/workflows/"
 
