@@ -165,7 +165,8 @@ that holds a token, password or licence (`github_release.sh`,
 `aws_deploy.sh`, `gcp_deploy.sh`, `azure_deploy.sh`,
 `alicloud_deploy.sh`, `render_deploy.sh`, `railway_deploy.sh`,
 `npm_publish.sh`, `artifactory_publish.sh`, `vscode_publish.sh`,
-`browser_extension_publish.sh`, `amazon_appstore.sh`) sources
+`browser_extension_publish.sh`, `amazon_appstore.sh`,
+`notify_webhook.py`) sources
 `lib_path.sh secret` instead:
 its `PATH` is the links, `/usr/bin` and `/bin` only, and the step's `PATH`
 is dropped.
@@ -233,6 +234,34 @@ workflow or action that:
   key holding a `secrets.*` or `github.token` expression or named like a
   token, password, secret, licence or serial, or a `secrets.*` expression
   itself), in any step;
+- passes a `secrets.*` or `github.token` value to any other command as an
+  argument, such as `python3 x.py "$WEBHOOK_URL"`, in the run line or a
+  library heredoc. A builtin (`printf`, `echo`, `[[ ]]`), an assignment,
+  an env prefix (`T="$S" cmd`), stdin and a data heredoc are fine, and so
+  is a value that is only `${{ secrets.x != '' }}`. A copy of a secret
+  (`U="Bearer $S"`, `read -r U <<< "$S"`, `printf -v U`) counts as the
+  secret, and so does a secret fed to `xargs`; a here-string
+  (`cmd <<< "$S"`) is stdin. For `ssh`, `scp`, `sftp` and `rsync` a copy
+  is fine only as a `user@host[:path]` destination, so `ssh "$REMOTE" true` with
+  `REMOTE="$USER@$HOST"` passes; the secret itself anywhere, or a copy in
+  an option (`-e "ssh -i $K"`, `--rsh "$CMD"`) or the ssh remote command,
+  does not; the word after a long option is its value unless it holds a
+  literal `@` or `:`. The output of a command substitution that refers to a secret
+  (`"$(echo "$S")"`) counts as a copy, and so does `declare -n R=S`. A
+  secret piped or fed in a heredoc to a shell, a heredoc fed to `xargs`,
+  and a secret on stdin of a line that still has a command substitution
+  (`printf %s "$S" | cmd "$(cat)"`) are refused, the last even when the
+  substitution reads something else. An input named like a password is not
+  counted: inputs are in the run log already. The check follows variables
+  through one run, not data: a secret written to a file and read back
+  (`cmd "$(cat f)"`), one read through an indirect name (`${!N}`, `eval`),
+  or one carried between steps in `$GITHUB_ENV` or `$GITHUB_OUTPUT` is not seen,
+  and neither is a copy that `read` or `mapfile` takes from a pipe, a process
+  substitution or a loop's redirection (`printf %s "$S" | while read -r l`,
+  `done <<< "$S"`) or that a `read` with an assignment prefix makes
+  (`IFS=: read -r a b <<< "$S"`). The rule is a heuristic, not a shell parser:
+  it catches the common slips, and a determined author can get past it
+  (https://github.com/nikolareljin/ci-helpers/issues/486);
 - runs git on a library checkout later than the step right after it, or on
   the copy;
 - mounts the copy or a checkout into a container (`-v`, `--volume`,
@@ -327,6 +356,8 @@ AccessKey secret and no CLI),
 the caller's; one step holds the token, no CLI),
 `render-deploy.yml` (one `deploy` job that checks out and runs nothing of
 the caller's, with the Render API key in one step and no CLI),
+`notify.yml` (`gate` with no permissions, then `notify`, which checks out
+and runs nothing of the caller's, with the webhook URL in one step),
 `npm-publish.yml` (`pack`, then `publish` with `id-token: write` and the
 optional npm token in one step, which publishes the packed tarball with
 `--ignore-scripts` after a sha256 check),

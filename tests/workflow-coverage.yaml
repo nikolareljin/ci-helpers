@@ -458,6 +458,17 @@ notes:
     through, a private registry credential, TLS to api.render.com from the
     system Python of a macOS runner, the `environment` input with a real
     GitHub Environment, and a `runner` that is macOS or arm64.
+  notify.yml: >-
+    Driven with no webhook: the gate writes a notice, the notify job is
+    skipped and `sent` is false. `tests/notify_webhook_verdicts.sh` runs the
+    gate and send steps as written, and `scripts/notify_webhook.py`, against
+    `tests/notify_webhook_stub.py` on 127.0.0.1: the body built with
+    json.dumps and Slack's `&`, `<` and `>` escaped, a Slack URL off
+    hooks.slack.com and a generic URL that is not https with an ASCII host
+    refused before any request, a 429 tried again, a 5xx and a redirect not,
+    and the URL blanked in a message that echoes it. What no test here
+    reaches is a real Slack workspace or webhook endpoint, TLS to
+    hooks.slack.com, and whether a Slack webhook honours `channel`.
   release-rc-pr.yml: >-
     Needs `GH_PAT` because the default token cannot open a pull request that
     triggers further workflows. A 403 used to log a warning while the job

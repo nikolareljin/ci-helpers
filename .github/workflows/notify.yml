@@ -1,0 +1,234 @@
+name: notify
+# Post the status of a run to a Slack incoming webhook or to any https
+# endpoint that takes JSON.
+#
+# Two jobs:
+#   gate    no permissions. Checks `status` and `format`, and reads the
+#           webhook only as `secrets.webhook_url != ''`, since a job-level
+#           `if:` cannot read a secret. With no webhook it writes a notice
+#           and the run passes: nothing is sent.
+#   notify  `contents: read`, only with a webhook. It checks out nothing of
+#           the caller's and runs none of its code. One step, the only one
+#           that is handed `webhook_url`, runs scripts/notify_webhook.py
+#           (Python standard library) from the isolated library copy.
+#
+# The body is built with json.dumps, so a branch name, a workflow name or
+# the message cannot change its shape; for Slack, `&`, `<` and `>` are
+# escaped so none of them adds a link or a mention. TLS is verified, no
+# redirect is followed, body and answer are capped, and only a 429 is tried
+# again. The URL is blanked in every message the script prints.
+#
+# The URL is a secret, not an input: an incoming webhook URL is its own
+# credential, and an input would be written to the run log. Pass it by
+# name, never with `secrets: inherit`.
+#
+# The notification carries the repository, ref, commit, workflow name, run
+# URL and `message`, and nothing else of the run. Never put scan output in
+# `message`: findings stay in the run.
+on:
+  workflow_call:
+    inputs:
+      # success, failure or cancelled. A caller usually passes the result
+      # of the job it reports on.
+      status:
+        type: string
+        required: true
+      # Text added under the status line, at most 2000 characters.
+      message:
+        type: string
+        default: ""
+      # #name or @name. Slack's newer incoming webhooks post to their own
+      # channel and ignore it. Empty: none is sent.
+      channel:
+        type: string
+        default: ""
+      # slack: a Slack incoming webhook (hooks.slack.com only), mrkdwn text.
+      # generic: any https host with a public address, a flat JSON object.
+      format:
+        type: string
+        default: slack
+    secrets:
+      webhook_url:
+        description: >
+          The webhook URL. Not marked required: when it is unset or empty
+          the run writes a notice and passes without sending anything.
+        required: false
+    outputs:
+      sent:
+        description: "`true` when the webhook took the notification, else `false`."
+        value: ${{ jobs.notify.outputs.sent || 'false' }}
+
+# Node 24 for JavaScript actions: Node 20 is deprecated.
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  # The webhook is never in this job: HAVE_WEBHOOK is `true` or `false`.
+  gate:
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      configured: ${{ steps.gate.outputs.configured }}
+    steps:
+      - name: Check the settings and whether a webhook was passed
+        id: gate
+        shell: bash
+        env:
+          STATUS: ${{ inputs.status }}
+          FORMAT: ${{ inputs.format }}
+          HAVE_WEBHOOK: ${{ secrets.webhook_url != '' }}
+        run: |
+          set -euo pipefail
+          case "$STATUS" in success|failure|cancelled) ;; *) echo "::error::status must be success, failure or cancelled."; exit 1 ;; esac
+          case "$FORMAT" in slack|generic) ;; *) echo "::error::format must be slack or generic."; exit 1 ;; esac
+          if [[ "$HAVE_WEBHOOK" == true ]]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::no webhook_url was passed; nothing is sent."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # No checkout of the caller's repository and no code of the caller's.
+  notify:
+    needs: gate
+    if: ${{ needs.gate.outputs.configured == 'true' }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sent: ${{ steps.send.outputs.sent }}
+    steps:
+      # The library's scripts, at this workflow's commit.
+      - name: Check out ci-helpers scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-helpers-scripts
+          sparse-checkout: |
+            scripts
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Isolate ci-helpers scripts
+        id: ci_lib
+        shell: /bin/sh -e {0}
+        env:
+          WF_SHA: ${{ job.workflow_sha }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 WF_SHA="$WF_SHA" RUNNER_TEMP="$RUNNER_TEMP" GITHUB_OUTPUT="$GITHUB_OUTPUT" /bin/bash --noprofile --norc .ci-helpers-scripts/scripts/lib_isolate.sh
+
+      # The one step that is handed webhook_url. It goes to one process,
+      # scripts/notify_webhook.py, through the environment: never an
+      # argument, never printed.
+      - name: Send the notification
+        id: send
+        shell: /bin/sh -e {0}
+        env:
+          LIB: ${{ steps.ci_lib.outputs.lib }}
+          LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
+          WEBHOOK_URL: ${{ secrets.webhook_url }}
+          NOTIFY_STATUS: ${{ inputs.status }}
+          NOTIFY_FORMAT: ${{ inputs.format }}
+          NOTIFY_CHANNEL: ${{ inputs.channel }}
+          NOTIFY_MESSAGE: ${{ inputs.message }}
+          NOTIFY_REPO: ${{ github.repository }}
+          NOTIFY_REF: ${{ github.ref_name }}
+          NOTIFY_SHA: ${{ github.sha }}
+          NOTIFY_WORKFLOW: ${{ github.workflow }}
+          NOTIFY_RUN_URL: ${{ format('{0}/{1}/actions/runs/{2}/attempts/{3}', github.server_url, github.repository, github.run_id, github.run_attempt) }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 -u LD_PRELOAD -u LD_LIBRARY_PATH -u LD_AUDIT -u DYLD_INSERT_LIBRARIES -u DYLD_LIBRARY_PATH /bin/bash --noprofile --norc -c 'set +xv -f +o posix; export STEP_PATH="$PATH"; keep=($1); shift; u=(); ok=0; seen=0; bad=0; m="CI_HELPERS_ENV_END.$$.$RANDOM.$RANDOM.$RANDOM"; while IFS= read -r -d "" e; do if [[ "$ok" == 1 ]]; then bad=1; elif [[ "$e" == "$m" ]]; then ok=1; elif [[ "$e" != *=* || "$e" == =* ]]; then bad=1; else n="${e%%=*}"; [[ "$n" != PATH ]] || seen=1; k=0; for a in "${keep[@]}"; do [[ "$n" != "$a" ]] || k=1; done; [[ "$k" == 1 ]] || u+=(-u "$n"); fi; done < <(/usr/bin/env -0 && printf "%s\0" "$m"); [[ "$ok" == 1 && "$seen" == 1 && "$bad" == 0 ]] || { echo "::error::could not list the environment, or it holds an entry env -u cannot remove; nothing runs."; exit 1; }; exec /usr/bin/env "${u[@]}" PATH=/usr/bin:/bin LANG=C.UTF-8 "$@"' ci-helpers-env 'HOME STEP_PATH LIB LIB_HASH WEBHOOK_URL NOTIFY_STATUS NOTIFY_FORMAT NOTIFY_CHANNEL NOTIFY_MESSAGE NOTIFY_REPO NOTIFY_REF NOTIFY_SHA NOTIFY_WORKFLOW NOTIFY_RUN_URL GITHUB_OUTPUT RUNNER_TEMP' \
+            /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
+          [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
+          [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
+          run_lib="$(/usr/bin/mktemp -d "$LIB.run.XXXXXX")"
+          trap '/bin/chmod -R u+w "$run_lib"; /bin/rm -rf -- "$run_lib"' EXIT
+          /bin/cp -RP "$LIB/." "$run_lib/"
+          [[ -z "$(cd "$run_lib" && /usr/bin/find . ! -type f ! -type d -print)" ]] || { echo "::error::the library copy holds something other than files and directories."; exit 1; }
+          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
+          now="$(cd "$run_lib" && export LC_ALL=C && { /usr/bin/find . -type d -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 /usr/bin/printf 'd %s\n'; /usr/bin/find . -type f -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 "${h[@]}"; } | "${h[@]}" | /usr/bin/cut -d' ' -f1)"
+          [[ "$now" == "$LIB_HASH" ]] || { echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }
+          . "$run_lib/scripts/lib_path.sh" secret
+          /usr/bin/python3 -I "$run_lib/scripts/notify_webhook.py" send >> "$GITHUB_OUTPUT"
+          CI_HELPERS_RUN
+          )"
+
+
+      # The copies are read-only; a self-hosted runner clears its _temp
+      # between jobs and needs them writable again.
+      - name: Release ci-helpers library copy
+        if: ${{ always() }}
+        shell: /bin/sh -e {0}
+        env:
+          LIB_0: ${{ steps.ci_lib.outputs.lib }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          for d in "$LIB_0" "$LIB_1"; do
+            if [ -n "$d" ] && [ -d "$d" ]; then /bin/chmod -R u+w "$d"; /bin/rm -rf -- "$d"; fi
+          done
