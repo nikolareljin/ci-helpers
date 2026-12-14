@@ -266,8 +266,9 @@ workflow or action that:
   (`cmd "$(cat f)"`), one read through an indirect name (`${!N}`, `eval`),
   or one carried between steps in `$GITHUB_ENV` or `$GITHUB_OUTPUT` is not seen,
   and neither is a `read` in a function that is called with the secret on
-  stdin. The rule is a heuristic, not a shell parser: it catches the common
-  slips, and a determined author can get past it;
+  stdin, or after `exec <` puts it there. The rule is a heuristic, not a
+  shell parser: it catches the common slips, and a determined author can
+  get past it;
 - runs git on a library checkout later than the step right after it, or on
   the copy;
 - mounts the copy or a checkout into a container (`-v`, `--volume`,

@@ -287,6 +287,21 @@ expect_argv "plain step: secret in a heredoc piped into a loop" "$(wf_raw '     
 expect_argv "plain step: secret on done wins over the loop's pipe" "$(wf_raw '      - env:
           T: ${{ secrets.t }}
         run: git ls-files | while read -r f; do ./deploy "$f"; done <<< "$T"')"
+expect_argv "plain step: secret read in a loop, no space before the here-string" "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: while read -r l; do ./deploy "$l"; done<<<"$T"')"
+expect_argv "plain step: secret read from a pipe that ends the line before" "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          printf %s "$T" |
+            while read -r l; do ./deploy "$l"; done')"
+expect_argv "plain step: secret read in a loop under a comment that ends in a pipe" "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          while true; do
+            true # not a pipe |
+            read -r l; ./deploy "$l"
+          done <<< "$T"')"
 expect_argv "plain step: secret read in an inner loop from the outer loop's stdin" "$(wf_raw '      - env:
           T: ${{ secrets.t }}
         run: |
@@ -328,6 +343,10 @@ expect "plain step: loops and reads on a stdin that holds no secret" 0 "$(wf_raw
           git ls-files | while IFS= read -r f; do ./lint "$f"; done
           tool login <<< "$T"; git ls-files | while read -r f; do ./lint "$f"; done
           GH_TOKEN="$T" gh api user | while read -r n; do ./lint "$n"; done
+          while read -r n; do ./lint "$n"; done < <(GH_TOKEN="$T" gh api user)
+          printf %s "$T" |
+            tool login --password-stdin
+          while read -r f; do ./lint "$f"; done
           while read -r f; do ./lint "$f"; done < <(git ls-files)
           mapfile -t a < <(git ls-files); ./lint "${a[@]}"
           IFS=: read -r a b < file; ./lint "$b"
@@ -355,7 +374,9 @@ expect "plain step: a secret read in a loop and used by builtins only" 0 "$(wf_r
           T: ${{ secrets.t }}
         run: |
           while read -r l; do printf "%s\n" "$l"; done <<< "$T" | tool login --password-stdin
-          printf %s "$T" | while read -r l; do [[ -n "$l" ]] || exit 1; done')"
+          printf %s "$T" | while read -r l; do [[ -n "$l" ]] || exit 1; done
+          while read -r l; do :; done<<<"$T"
+          tool login<<<"$T"')"
 expect "plain step: case arms with a pipe in one and a substitution in another" 0 "$(wf_raw '      - env:
           T: ${{ secrets.t }}
         run: |

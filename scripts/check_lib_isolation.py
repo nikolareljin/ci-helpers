@@ -658,7 +658,17 @@ def redirected(words: list[str], stage: str, held: set[str]) -> bool | None:
     here-string or a process substitution) refers to a held name."""
     if not any(w.startswith("<") for w in words):
         return None
-    return refs(" ".join(words), held) or ("<(" in stage and refs(stage, held))
+    return refs(" ".join(words), held) or any(feeds(sub, held) for sub in stage.split("<(")[1:])
+
+
+def spaced(words: list[str]) -> list[str]:
+    """words with a redirection written onto an unquoted word split off
+    it: `done<<<"$S"` is `done`, `<<<"$S"`."""
+    out: list[str] = []
+    for w in words:
+        at = w.find("<")
+        out += [w[:at], w[at:]] if at > 0 and not re.search(r"['\"\\]", w[:at]) else [w]
+    return out
 
 
 def feeds(stage: str, held: set[str]) -> bool:
@@ -679,8 +689,9 @@ def feeds(stage: str, held: set[str]) -> bool:
 @functools.lru_cache(maxsize=None)
 def braced(lines: tuple[str, ...]) -> list[str]:
     """lines with each ( ) subshell written as a { } group, over line
-    ends too, so stdin_copies has one kind of group to follow. $( ), <( ),
-    (( )), a=( ), f() and a case pattern's `)` stay as they are."""
+    ends too, so stdin_copies has one kind of group to follow, and with
+    no comment. $( ), <( ), (( )), a=( ), f() and a case pattern's `)`
+    stay as they are."""
     out: list[str] = []
     open_: list[str] = []
     for line in lines:
@@ -702,7 +713,6 @@ def braced(lines: tuple[str, ...]) -> list[str]:
                 cur += c
                 quote = c
             elif c == "#" and not cur[-1:].strip():
-                cur += line[i:]
                 break
             elif word and CASE.match(line, i) and CMD_AT.search(cur):
                 cur += c
@@ -751,15 +761,19 @@ def stdin_copies(lines: list[str], held: set[str]) -> set[str]:
         elif own is None and frames:
             frames[-1][2] |= names
 
+    # The pipe a line ends on (`printf %s "$S" |`), for the next line:
+    # None without one, else whether it holds a held name.
+    carry: bool | None = None
     for at, line in enumerate(braced(tuple(lines))):
         # Split at each ; also on a heredoc's line: the here-string that
         # code_lines put at its end stays with the last command.
         for m, part in enumerate(split(line)):
-            fed = False
+            fed = bool(carry) and m == 0
             for n, stage in enumerate(split(part, pipe=True)):
-                piped = fed if n else None
+                piped = fed if n or (m == 0 and carry is not None) else None
                 here = (at, m, n)
                 for words in simple_commands(stage):
+                    words = spaced(words)
                     k = 0
                     while k < len(words) and words[k] in ARGV_LEAD:
                         if words[k] in CLOSER:
@@ -787,6 +801,8 @@ def stdin_copies(lines: list[str], held: set[str]) -> set[str]:
                         elif own is None and frames:
                             frames[-1][2] |= targets(words)
                 fed = fed or feeds(stage, held)
+        if line.strip():
+            carry = fed if re.search(r"(?<!\|)\|&?\s*$", line) else None
     return out
 
 
@@ -821,6 +837,8 @@ def argv_secrets(run: str, secrets: set[str]) -> list[str]:
         if any(w and w[0] == "xargs" for w in cmds) and refs(line, held):
             found += [h for h in ["a secret through xargs"] if h not in found]
         for words in cmds:
+            # `done<<<"$S"` and `tool<<<"$S"` are stdin, as with a space.
+            words = spaced(words)
             while words and words[0] in ARGV_LEAD:
                 words = words[1:]
             while words and ASSIGN.match(words[0]):
