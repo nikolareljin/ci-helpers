@@ -244,8 +244,18 @@ workflow or action that:
   (`cmd <<< "$S"`) is stdin. For `ssh`, `scp`, `sftp` and `rsync` a copy
   is fine only as a `user@host[:path]` destination, so `ssh "$REMOTE" true` with
   `REMOTE="$USER@$HOST"` passes; the secret itself anywhere, or a copy in
-  an option (`-e "ssh -i $K"`) or the ssh remote command, does not. An input named
-  like a password is not counted: inputs are in the run log already;
+  an option (`-e "ssh -i $K"`, `--rsh "$CMD"`) or the ssh remote command,
+  does not; the word after a long option is its value unless it holds a
+  literal `@` or `:`. The output of a command substitution that refers to a secret
+  (`"$(echo "$S")"`) counts as a copy, and so does `declare -n R=S`. A
+  secret piped or fed in a heredoc to a shell, a heredoc fed to `xargs`,
+  and a secret on stdin of a line that still has a command substitution
+  (`printf %s "$S" | cmd "$(cat)"`) are refused, the last even when the
+  substitution reads something else. An input named like a password is not
+  counted: inputs are in the run log already. The check follows variables
+  through one run, not data: a secret written to a file and read back
+  (`cmd "$(cat f)"`), one read through an indirect name (`${!N}`, `eval`),
+  or one carried between steps in `$GITHUB_ENV` or `$GITHUB_OUTPUT` is not seen;
 - runs git on a library checkout later than the step right after it, or on
   the copy;
 - mounts the copy or a checkout into a container (`-v`, `--volume`,

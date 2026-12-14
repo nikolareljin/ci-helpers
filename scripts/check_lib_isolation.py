@@ -51,7 +51,8 @@ with PyYAML. In every job, and in a composite action:
              SECRET_NAME name, or a secrets. expression; nor hands a
              secrets. or github.token value to any other command as an
              argument (argv_secrets), only in the environment or on stdin;
-             a copy of one (U="$S"), or one fed to xargs, counts too;
+             a copy of one (U="$S", U="$(f "$S")"), or one fed to xargs
+             or a shell, counts too; data through a file is not seen;
   release    a job with an isolate step ends with an always() step that
              makes the read-only copy writable again;
   git        git on a library checkout runs only in the step right after
@@ -300,7 +301,10 @@ def envelope(run: str) -> tuple[list[str], str, str | None, list[str]]:
 # tool --password-stdin` and `[[ -z "$S" ]]` are fine; `tool "$S"` is not.
 ARGV_SAFE = {"printf", "echo", "[", "[[", "test", "for", "case", "local", "export", "declare",
              "readonly", "read", ":", "]]", "esac", "fi", "done", "in"}
-ARGV_LEAD = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "time"}
+ARGV_LEAD = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "time", "builtin"}
+# A shell reading its script from stdin or a file descriptor runs that
+# text as code, so a secret in it becomes the argument of whatever it runs.
+SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "source", "."}
 ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\[[^]]*\])?\+?=")
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 
@@ -312,6 +316,15 @@ def is_test(value: str) -> bool:
     true or false, where every operand of || and && is a comparison."""
     m = TEST_EXPR.match(value.strip())
     return bool(m) and all(re.search(r"[!=]=", op) for op in re.split(r"\|\||&&", m.group(1)))
+
+
+def arith_end(line: str, i: int) -> int:
+    """The index just past the $(( )) that starts at i."""
+    j, depth = i + 3, 2
+    while j < len(line) and depth:
+        depth += (line[j] == "(") - (line[j] == ")")
+        j += 1
+    return j
 
 
 def simple_commands(line: str) -> list[list[str]]:
@@ -354,6 +367,11 @@ def simple_commands(line: str) -> list[list[str]]:
         elif c == "\\" and i + 1 < len(line):
             word += line[i:i + 2]
             i += 1
+        elif line.startswith("$((", i):
+            # Arithmetic, not a command: keep it in the word.
+            j = arith_end(line, i)
+            word += line[i:j]
+            i = j - 1
         elif c == "$" and line[i + 1:i + 2] == "(":
             end_cmd()
             nest.append(quote)
@@ -395,7 +413,8 @@ SSH_OPTARG = {"ssh": "BbcDEeFIiJLlmOopQRSWw", "scp": "cDFiJloPS", "sftp": "BbcDF
 # as a whole or not at all. Anything else holding a copy is refused.
 _PART = r"(?:[A-Za-z0-9_.-]+|\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\})+"
 _DEST = rf"{_PART}(?:@{_PART})?(?::[^\s\"'`$;|&<>()]*(?:\$\{{?[A-Za-z_][A-Za-z0-9_]*\}}?[^\s\"'`$;|&<>()]*)*)?"
-DEST = re.compile(rf"{_DEST}|\"{_DEST}\"")
+_PATH = r"(?::[^\s\"'`$;|&<>()]*(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?[^\s\"'`$;|&<>()]*)*)?"
+DEST = re.compile(rf"{_DEST}|\"{_DEST}\"|\"{_PART}(?:@{_PART})?\"{_PATH}")
 
 
 def destinations(words: list[str]) -> set[int]:
@@ -410,6 +429,13 @@ def destinations(words: list[str]) -> set[int]:
             opts = False
         elif opts and re.fullmatch(r"\$\{[A-Za-z_][A-Za-z0-9_]*\[[@*]\]\}", w):
             pass  # "${SSH_OPTS[@]}": a list of options, not the host
+        elif opts and w.startswith("--") and "=" not in w:
+            # A long option may take the next word as its value (rsync --rsh
+            # "$CMD"); fail closed and count it as one unless it is an option
+            # itself or names a host or path by a literal @ or :.
+            nxt = words[i + 1] if i + 1 < len(words) else "-"
+            if not nxt.startswith("-") and not re.search(r"[@:]", re.sub(r"\$\{[^}]*\}", "", nxt)):
+                i += 1
         elif opts and w.startswith("-") and len(w) > 1:
             if not w.startswith("--"):
                 # A cluster: -vi takes the next word, -iKEY and -vikey do not.
@@ -425,23 +451,34 @@ def destinations(words: list[str]) -> set[int]:
                 return out
         i += 1
     return out
+
+
 DECLARE = {"export", "declare", "local", "readonly", "typeset"}
 
 
 def code_lines(run: str) -> list[str]:
     """The logical lines of a run: other than the body of a data heredoc,
     which reaches its command on stdin. The library body (CI_HELPERS_RUN)
-    is code and is kept."""
+    is code and is kept. The names an unquoted data heredoc expands are
+    put on its first line as a here-string, the stdin they are, so xargs
+    and a `$(cat)` on that line see them."""
     out: list[str] = []
-    until = None
+    until, expand = None, False
     for line in logical_lines(run):
         if until is not None:
             if line.strip() == until:
                 until = None
+            elif expand:
+                names = " ".join("${%s}" % r.group(1) for r in VAR_REF.finditer(line))
+                if names:
+                    out[-1] += f' <<< "{names}"'
             continue
         doc = HEREDOC.search(line)
-        if doc and doc.group(2) != "CI_HELPERS_RUN":
-            until = doc.group(2)
+        lead = line.split()[0] if line.split() else ""
+        # A heredoc a shell reads is its script, and code; quoted, the
+        # body is not expanded and holds no secret.
+        if doc and doc.group(2) != "CI_HELPERS_RUN" and not (lead in SHELLS and not doc.group(1)):
+            until, expand = doc.group(2), not doc.group(1)
         out.append(line)
     return out
 
@@ -462,16 +499,22 @@ def tainted(lines: list[str], secrets: set[str]) -> set[str]:
                 while words and words[0] in ARGV_LEAD:
                     words = words[1:]
                 lead = words[0] if words else ""
+                nameref = False
                 if lead in DECLARE:
+                    nameref = any(re.fullmatch(r"-[a-zA-Z]*n[a-zA-Z]*", w) for w in words[1:])
                     words = [w for w in words[1:] if not w.startswith("-")]
                 for w in words:
                     m = ASSIGN.match(w)
                     if not m:
                         break
-                    if refs(w[m.end():], held):
+                    # declare -n R=S makes $R the secret by name, with no $.
+                    if refs(w[m.end():], held) or (nameref and w[m.end():].strip("'\"") in held):
                         more.add(re.match(r"[A-Za-z_][A-Za-z0-9_]*", w).group(0))
                 if lead == "printf" and refs(" ".join(words), held):
-                    more.update(words[n + 1] for n, w in enumerate(words[:-1]) if w == "-v")
+                    for n, w in enumerate(words):
+                        v = re.fullmatch(r"-v(.*)", w)
+                        if v:
+                            more.add((v.group(1) or (words[n + 1] if n + 1 < len(words) else "")).strip("'\""))
                 if lead in ("read", "for", "mapfile", "readarray") and refs(" ".join(words), held):
                     more.update(w for w in words[1:] if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", w) and w != "in")
         if more <= held:
@@ -479,15 +522,65 @@ def tainted(lines: list[str], secrets: set[str]) -> set[str]:
         held |= more
 
 
+SUBST = "CI_HELPERS_SUBST"
+SUBST_HIT = "a command substitution that holds a secret"
+
+
+def substituted(line: str, held: set[str]) -> str:
+    """line with each $( ) or backtick that refers to a held name replaced
+    by $CI_HELPERS_SUBST, so its output counts as a copy: `U="$(f "$S")"`
+    taints U, and `cmd "$(echo "$S")"` passes it as an argument."""
+    out, i = "", 0
+    while i < len(line):
+        if line.startswith("$((", i):
+            j = arith_end(line, i)
+            out += line[i:j]
+            i = j
+            continue
+        if line.startswith("$(", i) or line[i] == "`":
+            j, depth = i + (2 if line[i] == "$" else 1), 1
+            while j < len(line) and depth:
+                if line[i] == "`":
+                    depth -= line[j] == "`"
+                else:
+                    depth += (line[j] == "(") - (line[j] == ")")
+                j += 1
+            if refs(line[i:j], held):
+                out += "${" + SUBST + "}"
+                i = j
+                continue
+        out += line[i]
+        i += 1
+    return out
+
+
 def argv_secrets(run: str, secrets: set[str]) -> list[str]:
     """Each secret name, or a secrets. expression, that a run: hands to an
     external command as an argument, also by way of a copy (`U=$S; cmd
     "$U"`) or xargs. A here-string (`cmd <<< "$S"`) is stdin and is fine."""
     found: list[str] = []
-    lines = code_lines(run)
-    held = tainted(lines, secrets)
+    code = code_lines(run)
+    # Each line as written, and again with each substitution that holds a
+    # secret replaced, so both its own commands and its output are seen.
+    # Until no new copy turns up: a copy can hold a substitution of a copy.
+    held: set[str] = set()
+    while True:
+        lines = code + [s for s in (substituted(line, held | secrets) for line in code) if s not in code]
+        more = tainted(lines, secrets | {SUBST})
+        if more == held:
+            break
+        held = more
+    secrets = secrets | {SUBST}
     for line in lines:
         cmds = simple_commands(line)
+        # A substitution left on a line that sends a secret down a pipe or
+        # a here-string can read it back (`printf %s "$S" | cmd "$(cat)"`).
+        rest = substituted(line, held)
+        if re.search(r"\$\(|`", rest) and re.search(r"\||<<<", rest) and refs(rest, held):
+            found += [h for h in ["a secret on stdin next to a command substitution"] if h not in found]
+        if refs(line, held) and any(w and w[0].rsplit("/", 1)[-1] in SHELLS and all(
+                a.startswith(("-", "<")) or a == "/dev/stdin" for a in w[1:]) for w in cmds):
+            found += [h for h in ["a secret run through a shell"] if h not in found]
         if any(w and w[0] == "xargs" for w in cmds) and refs(line, held):
             found += [h for h in ["a secret through xargs"] if h not in found]
         for words in cmds:
@@ -514,7 +607,7 @@ def argv_secrets(run: str, secrets: set[str]) -> list[str]:
             for n, w in enumerate(words):
                 if n not in dest and w in kept:
                     names |= {r.group(1) for r in VAR_REF.finditer(w)} & held
-            hit = sorted(names)
+            hit = sorted(SUBST_HIT if n == SUBST else n for n in names)
             if SECRET_EXPR.search(args):
                 hit.append("a secrets. or github.token expression")
             found += [h for h in hit if h not in found]

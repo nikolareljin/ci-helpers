@@ -280,6 +280,63 @@ expect "plain step: only whether a secret is set, as an argument" 0 "$(wf_raw ' 
 expect "plain step: an input named like a secret, as an argument" 0 "$(wf_raw '      - env:
           DB_PASSWORD: ${{ inputs.db_password }}
         run: ./setup --db-password "$DB_PASSWORD"')"
+expect "plain step: secret through a command substitution as an argument" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: U="u@$T"; ./deploy "$(echo "$U")"')"
+expect "plain step: secret copied out of a command substitution, then an argument" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: U="$(printf %s "$T" | base64)"; ./deploy "$U"')"
+expect "plain step: secret hashed in a command substitution and kept" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: h="$(printf %s "$T" | sha256sum)"; echo "${h%% *}"')"
+expect "plain step: arithmetic next to a copy in export" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: a="$(printf %s "$T" | base64)"; export N="$((1 + 1))" "V=basic ${a}"')"
+expect "plain step: secret copied by declare -n, then an argument" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: declare -n R=T; ./deploy "$R"')"
+expect "plain step: secret copied by printf -v with an attached name, then an argument" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: printf -vU %s "$T"; ./deploy "$U"')"
+expect "plain step: secret copied by printf -v with a quoted name, then an argument" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: printf -v '\''U'\'' %s "$T"; ./deploy "$U"')"
+expect "plain step: secret in a script piped into a shell" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: printf "./deploy %s" "$T" | bash')"
+expect "plain step: secret read back by a command substitution from a pipe" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: printf %s "$T" | ./deploy "$(cat)"')"
+expect "plain step: secret read back by a command substitution from a here-string" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: ./deploy "$(cat)" <<< "$T"')"
+expect "plain step: secret copy as the value of rsync --rsh" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: U="ssh -i $T"; rsync --rsh "$U" a host:b')"
+expect "plain step: ssh destination quoted before an unquoted path" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: R="u@$T"; scp f "$R":/srv')"
+expect "plain step: builtin printf of a secret" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: builtin printf %s "$T" | tool --password-stdin')"
+expect "plain step: secret in a heredoc a shell runs" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          bash <<EOF
+          ./deploy $T
+          EOF')"
+expect "plain step: secret in a heredoc fed to xargs" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          xargs ./deploy <<EOF
+          $T
+          EOF')"
+expect "plain step: secret in a data heredoc" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          tool login <<EOF
+          $T
+          EOF')"
 
 expect "script run from the checkout after a build" 1 "$(wf "$checkout" "$isolate" "$build" '      - run: bash .ci-helpers-scripts/scripts/setup_rust.sh')"
 expect "script run from a checkout moved under RUNNER_TEMP" 1 "$(wf "$checkout" "$isolate" '      - run: bash "$RUNNER_TEMP/ci-helpers-scripts/scripts/setup_php.sh"')"
