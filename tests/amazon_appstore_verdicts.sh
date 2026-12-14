@@ -124,6 +124,11 @@ if jobs["release"].get("uses") != "./.github/workflows/create-github-release.yml
 rif = str(jobs["release"].get("if"))
 if "!inputs.dry_run" not in rif or "needs.publish.outputs.published == 'true'" not in rif:
     err("release runs in a dry run or without a commit")
+if jobs["release"].get("with") != {"release_tag": "${{ inputs.tag_prefix }}${{ needs.pack.outputs.version_name }}",
+                                   "tag_prefix": "${{ inputs.tag_prefix }}"}:
+    err(f"release is not called with <tag_prefix><versionName> and tag_prefix: {jobs['release'].get('with')}")
+if doc[True]["workflow_call"]["inputs"].get("tag_prefix") != {"type": "string", "default": ""}:
+    err("tag_prefix is not a string input that defaults to empty")
 gate = [s for s in jobs["gate"]["steps"] if s.get("id") == "gate"][0]
 open(f"{work}/gate.sh", "w").write(gate["run"])
 if errs:
@@ -132,12 +137,12 @@ PY
 echo "ok   distribute-amazon-appstore.yml: the gate sees booleans, the secrets in one step that dry_run skips, no caller code or build tool where they are"
 
 # ------------------------------------------------------------------ the gate
-# gate <case> <have-id> <have-secret> <dry>
+# gate <case> <have-id> <have-secret> <dry> [tag_prefix]
 gate() {
   local c="$1"; rc=0
   : > "$work/$c.out"
-  env -i PATH=/usr/bin:/bin GITHUB_OUTPUT="$work/$c.out" HAVE_AMAZON_CLIENT_ID="$2" \
-    HAVE_AMAZON_CLIENT_SECRET="$3" DRY_RUN="$4" /bin/bash -e "$work/gate.sh" > "$work/$c.log" 2>&1 || rc=$?
+  env -i PATH=/usr/bin:/bin LANG=C.UTF-8 GITHUB_OUTPUT="$work/$c.out" HAVE_AMAZON_CLIENT_ID="$2" \
+    HAVE_AMAZON_CLIENT_SECRET="$3" DRY_RUN="$4" TAG_PREFIX="${5:-}" /bin/bash -e "$work/gate.sh" > "$work/$c.log" 2>&1 || rc=$?
 }
 expect_gate() {  # expect_gate <case> <label> <rc> <publish> [log text]
   if [[ "$rc" != "$3" || "$(out "$1" publish)" != "$4" ]] || { [[ $# -gt 4 ]] && ! grep -q -F -- "$5" "$work/$1.log"; }; then
@@ -153,6 +158,19 @@ grep -q "::notice::" "$work/g3.log" || bad "gate: neither secret gave no notice"
 gate g4 true false false; expect_gate g4 "only amazon_client_id fails" 1 "" "missing: amazon_client_secret"
 gate g5 false true true; expect_gate g5 "only amazon_client_secret fails, dry run too" 1 "" "missing: amazon_client_id"
 gate g6 true true true; expect_gate g6 "both secrets, dry run" 0 true
+# tag_prefix is checked before anything is submitted.
+n=0
+for p in v release- ext.v_2 aaaaaaaaaaaaaaaaaaaa; do
+  n=$((n + 1)); gate "gp$n" true true false "$p"; expect_gate "gp$n" "tag_prefix '$p' is accepted" 0 true
+done
+for p in -v .v 'a..b' 'v/' 'v x' 'v$(id)' $'v\nx' $'\xc3\xa9' aaaaaaaaaaaaaaaaaaaaa; do
+  n=$((n + 1)); gate "gp$n" true true false "$p"
+  if [[ "$rc" != 1 ]] || ! grep -q 'tag_prefix must be empty' "$work/gp$n.log" || [[ -s "$work/gp$n.out" ]]; then
+    bad "gate: tag_prefix $(printf '%q' "$p") is not refused before any output"; show "gp$n"
+  else
+    echo "ok   gate: tag_prefix $(printf '%q' "$p") is refused"
+  fi
+done
 
 # --------------------------------------------------------------------- stage
 apk() { python3 "$mkapk" "$@"; }

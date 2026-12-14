@@ -26,7 +26,8 @@ name: vscode-publish
 #                registry hosts only, TLS verified, no redirect followed).
 #                With `dry_run` the step with the token is skipped.
 #   release      create_release: create-github-release.yml for the tag
-#                `<version>`, after at least one registry published.
+#                `<tag_prefix><version>`, after at least one registry
+#                published.
 #
 # The calling job grants `contents: write`, create_release or not: the
 # release job declares it, and GitHub refuses a caller that grants less at
@@ -85,10 +86,16 @@ on:
         type: boolean
         default: false
       # After a publish, run create-github-release.yml for the tag
-      # `<version>` (no prefix, X.Y.Z). The tag must exist.
+      # `<tag_prefix><version>`. The tag must exist.
       create_release:
         type: boolean
         default: false
+      # Put before the version in the release tag: `v` releases `v1.2.3`.
+      # Up to 20 of A-Z a-z 0-9 . _ -, starting with a letter or digit, no
+      # `..`. Anything else fails the gate before a publish. Empty: `1.2.3`.
+      tag_prefix:
+        type: string
+        default: ""
       # A GitHub Environment for the publish jobs; its protection rules
       # apply. Not used by a dry run. Empty: none.
       environment:
@@ -163,8 +170,14 @@ jobs:
           HAVE_MARKETPLACE: ${{ secrets.vsce_pat != '' }}
           HAVE_OPENVSX: ${{ secrets.ovsx_pat != '' }}
           DRY_RUN: ${{ inputs.dry_run }}
+          TAG_PREFIX: ${{ inputs.tag_prefix }}
         run: |
           set -euo pipefail
+          LC_ALL=C  # ASCII ranges in the regex below, whatever the runner's locale
+          if [[ ! "$TAG_PREFIX" =~ ^([A-Za-z0-9][A-Za-z0-9._-]{0,19})?$ || "$TAG_PREFIX" == *..* ]]; then
+            echo "::error::tag_prefix must be empty or up to 20 of A-Z a-z 0-9 . _ -, starting with a letter or digit, with no '..'."
+            exit 1
+          fi
           any=false
           for r in marketplace:MARKETPLACE:vsce_pat openvsx:OPENVSX:ovsx_pat; do
             job="${r%%:*}"; rest="${r#*:}"; key="${rest%%:*}"; secret="${rest#*:}"
@@ -912,4 +925,5 @@ jobs:
       contents: write
     uses: ./.github/workflows/create-github-release.yml
     with:
-      release_tag: ${{ needs.pack.outputs.version }}
+      release_tag: ${{ inputs.tag_prefix }}${{ needs.pack.outputs.version }}
+      tag_prefix: ${{ inputs.tag_prefix }}

@@ -118,6 +118,11 @@ if jobs["release"].get("uses") != "./.github/workflows/create-github-release.yml
     err("release does not delegate to create-github-release.yml")
 if "!inputs.dry_run" not in str(jobs["release"].get("if")):
     err("release runs in a dry run")
+if jobs["release"].get("with") != {"release_tag": "${{ inputs.tag_prefix }}${{ needs.pack.outputs.version }}",
+                                   "tag_prefix": "${{ inputs.tag_prefix }}"}:
+    err(f"release is not called with <tag_prefix><version> and tag_prefix: {jobs['release'].get('with')}")
+if doc[True]["workflow_call"]["inputs"].get("tag_prefix") != {"type": "string", "default": ""}:
+    err("tag_prefix is not a string input that defaults to empty")
 gate = [s for s in jobs["gate"]["steps"] if s.get("id") == "gate"][0]
 open(f"{work}/gate.sh", "w").write(gate["run"])
 if errs:
@@ -126,12 +131,12 @@ PY
 echo "ok   vscode-publish.yml: the gate sees booleans, each token in one step that dry_run skips, no caller code, Node or CLI where a token is"
 
 # ------------------------------------------------------------------ the gate
-# gate <case> <want-mp> <want-ovsx> <have-mp> <have-ovsx> <dry>
+# gate <case> <want-mp> <want-ovsx> <have-mp> <have-ovsx> <dry> [tag_prefix]
 gate() {
   local c="$1"; rc=0
   : > "$work/$c.out"
-  env -i PATH=/usr/bin:/bin GITHUB_OUTPUT="$work/$c.out" WANT_MARKETPLACE="$2" WANT_OPENVSX="$3" \
-    HAVE_MARKETPLACE="$4" HAVE_OPENVSX="$5" DRY_RUN="$6" /bin/bash -e "$work/gate.sh" > "$work/$c.log" 2>&1 || rc=$?
+  env -i PATH=/usr/bin:/bin LANG=C.UTF-8 GITHUB_OUTPUT="$work/$c.out" WANT_MARKETPLACE="$2" WANT_OPENVSX="$3" \
+    HAVE_MARKETPLACE="$4" HAVE_OPENVSX="$5" DRY_RUN="$6" TAG_PREFIX="${7:-}" /bin/bash -e "$work/gate.sh" > "$work/$c.log" 2>&1 || rc=$?
 }
 expect_gate() {  # expect_gate <case> <label> <rc> <marketplace> <openvsx>
   if [[ "$rc" != "$3" || "$(out "$1" marketplace)" != "$4" || "$(out "$1" openvsx)" != "$5" ]]; then
@@ -148,6 +153,19 @@ gate g4 true false true true false; expect_gate g4 "publish_openvsx false: the M
 gate g5 true true false false true; expect_gate g5 "a dry run with no token checks both" 0 true true
 gate g6 true true false false false; expect_gate g6 "no token and no dry run fails" 1 false false
 grep -q 'nothing to publish' "$work/g6.log" || bad "gate: no reason given for publishing nothing"
+# tag_prefix is checked before anything is published.
+n=0
+for p in v release- ext.v_2 aaaaaaaaaaaaaaaaaaaa; do
+  n=$((n + 1)); gate "gp$n" true true true true false "$p"; expect_gate "gp$n" "tag_prefix '$p' is accepted" 0 true true
+done
+for p in -v .v 'a..b' 'v/' 'v x' 'v$(id)' $'v\nx' $'\xc3\xa9' aaaaaaaaaaaaaaaaaaaaa; do
+  n=$((n + 1)); gate "gp$n" true true true true false "$p"
+  if [[ "$rc" != 1 ]] || ! grep -q 'tag_prefix must be empty' "$work/gp$n.log" || [[ -s "$work/gp$n.out" ]]; then
+    bad "gate: tag_prefix $(printf '%q' "$p") is not refused before any output"; show "gp$n"
+  else
+    echo "ok   gate: tag_prefix $(printf '%q' "$p") is refused"
+  fi
+done
 
 # ------------------------------------------------------------- the .vsix
 # vsix <file> <publisher> <name> <version> [twice|outside|link|mismatch|nopkg]

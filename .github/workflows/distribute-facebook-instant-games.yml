@@ -89,6 +89,12 @@ on:
       release_tag:
         type: string
         default: ""
+      # The part of release_tag before the version: `v` with `v1.2.3`.
+      # Up to 20 of A-Z a-z 0-9 . _ -, starting with a letter or digit, no
+      # `..`. release_tag must start with it. Empty: release_tag is `1.2.3`.
+      tag_prefix:
+        type: string
+        default: ""
       # A GitHub Environment for the publish job; its protection rules
       # apply. Not used by a dry run. Empty: none.
       environment:
@@ -155,6 +161,7 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
           RELEASE: ${{ inputs.create_release }}
           RELEASE_TAG: ${{ inputs.release_tag }}
+          TAG_PREFIX: ${{ inputs.tag_prefix }}
           APP_ID: ${{ inputs.app_id }}
           GRAPH_VERSION: ${{ inputs.graph_version }}
         run: |
@@ -168,6 +175,12 @@ jobs:
           fi
           if [[ "$RELEASE" == true && -z "$RELEASE_TAG" ]]; then
             echo "::error::create_release needs release_tag."; broken=true
+          fi
+          LC_ALL=C  # ASCII ranges in the regex below, whatever the runner's locale
+          if [[ ! "$TAG_PREFIX" =~ ^([A-Za-z0-9][A-Za-z0-9._-]{0,19})?$ || "$TAG_PREFIX" == *..* ]]; then
+            echo "::error::tag_prefix must be empty or up to 20 of A-Z a-z 0-9 . _ -, starting with a letter or digit, with no '..'."; broken=true
+          elif [[ "$RELEASE" == true && "${RELEASE_TAG:0:${#TAG_PREFIX}}" != "$TAG_PREFIX" ]]; then
+            echo "::error::release_tag does not start with tag_prefix."; broken=true
           fi
           if [[ "$DRY_RUN" == true ]]; then
             echo "::notice::a dry run reads no secret; nothing is uploaded."
@@ -731,3 +744,4 @@ jobs:
     uses: ./.github/workflows/create-github-release.yml
     with:
       release_tag: ${{ inputs.release_tag }}
+      tag_prefix: ${{ inputs.tag_prefix }}

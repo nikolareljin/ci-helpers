@@ -153,6 +153,46 @@ ok "unreadable release list creates nothing" not has_call "release create"
 wf="$root/.github/workflows/create-github-release.yml"
 ok "create-github-release asks for auto" grep -q "make_latest=auto" "$wf"
 ok "create-github-release never forces Latest" not grep -q "make_latest=true" "$wf"
+
+# create-github-release.yml splits release_tag into tag_prefix and version:
+# the prefix is checked, the version must be X.Y.Z or an rc, and the
+# pre-release flag reads the version only, so a prefix with a hyphen
+# (`ext-`) does not mark a stable release as a candidate.
+tag_fail() { echo "FAIL $*"; fail=1; }
+python3 - "$wf" "$work/resolve_tag.sh" <<'PY' || tag_fail "create-github-release: the Resolve tag step is not wired as this test expects"
+import sys, yaml
+doc = yaml.safe_load(open(sys.argv[1]))
+for key in ("workflow_dispatch", "workflow_call"):
+    if doc[True][key]["inputs"].get("tag_prefix", {}).get("default") != "":
+        sys.exit(f"{key}: tag_prefix does not default to empty")
+st = [s for s in doc["jobs"]["release"]["steps"] if s.get("id") == "resolve_tag"][0]
+if st["env"] != {"INPUT_TAG": "${{ inputs.release_tag }}", "INPUT_PREFIX": "${{ inputs.tag_prefix }}"}:
+    sys.exit(f"Resolve tag env is {st['env']}")
+open(sys.argv[2], "w").write(st["run"])
+PY
+resolve() {  # resolve <case> <release_tag> <tag_prefix>
+  rc=0; : > "$work/$1.out"
+  env -i PATH=/usr/bin:/bin LANG=C.UTF-8 GITHUB_OUTPUT="$work/$1.out" INPUT_TAG="$2" INPUT_PREFIX="$3" \
+    /bin/bash -e "$work/resolve_tag.sh" > "$work/$1.log" 2>&1 || rc=$?
+}
+resolved() {  # resolved <case> <label> <tag> <version> <prerelease>
+  local got; got="$(sed -n -E 's/^(tag|version|is_prerelease)=//p' "$work/$1.out" | paste -sd ' ')"
+  if [ "$rc" = 0 ] && [ "$got" = "$3 $4 $5" ]; then echo "ok   resolve tag: $2"; else tag_fail "resolve tag, $2: exit $rc, got '$got'"; cat "$work/$1.log"; fi
+}
+refused_tag() {  # refused_tag <case> <label> <message>
+  if [ "$rc" = 1 ] && grep -qF -- "$3" "$work/$1.log" && ! [ -s "$work/$1.out" ]; then echo "ok   resolve tag: $2"; else tag_fail "resolve tag, $2: exit $rc"; cat "$work/$1.log"; fi
+}
+resolve r1 1.2.3 ""; resolved r1 "a bare version" 1.2.3 1.2.3 false
+resolve r2 v1.2.3 v; resolved r2 "a v prefix" v1.2.3 1.2.3 false
+resolve r3 ext-1.2.3 ext-; resolved r3 "a prefix with a hyphen is not a candidate" ext-1.2.3 1.2.3 false
+resolve r4 v1.2.3-rc.1 v; resolved r4 "a prefixed candidate" v1.2.3-rc.1 1.2.3-rc.1 true
+resolve r5 v1.2.3 ""; refused_tag r5 "a prefixed tag with no tag_prefix" "not tag_prefix followed by a valid semver"
+resolve r6 1.2.3 v; refused_tag r6 "a tag without its prefix" "release_tag does not start with tag_prefix"
+resolve r7 vv1.2.3 v; refused_tag r7 "a doubled prefix" "not tag_prefix followed by a valid semver"
+n=0
+for p in -v .v 'a..b' 'v/' 'v x' 'v$(id)' $'\xc3\xa9' aaaaaaaaaaaaaaaaaaaaa; do
+  n=$((n + 1)); resolve "rp$n" "${p}1.2.3" "$p"; refused_tag "rp$n" "tag_prefix $(printf '%q' "$p")" "tag_prefix must be empty"
+done
 # The tauri dist repo release has its own `gh release create`; without
 # --latest GitHub marks it Latest whatever its version.
 ok "tauri dist release follows this repository's Latest" \
