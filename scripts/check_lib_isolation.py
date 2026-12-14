@@ -661,13 +661,18 @@ def redirected(words: list[str], stage: str, held: set[str]) -> bool | None:
     return refs(" ".join(words), held) or any(feeds(sub, held) for sub in stage.split("<(")[1:])
 
 
+SPLIT_BEFORE = re.compile(r"[A-Za-z0-9_./-]+|\}")
+
+
 def spaced(words: list[str]) -> list[str]:
-    """words with a redirection written onto an unquoted word split off
-    it: `done<<<"$S"` is `done`, `<<<"$S"`."""
+    """words with a redirection written onto a plain word split off it:
+    `done<<<"$S"` is `done`, `<<<"$S"`. Only after a literal word or a
+    lone `}`: in `${U:-x<<<$S}` the `<<<` is text of the expansion, and
+    the whole word is one argument."""
     out: list[str] = []
     for w in words:
         at = w.find("<")
-        out += [w[:at], w[at:]] if at > 0 and not re.search(r"['\"\\]", w[:at]) else [w]
+        out += [w[:at], w[at:]] if at > 0 and SPLIT_BEFORE.fullmatch(w[:at]) else [w]
     return out
 
 

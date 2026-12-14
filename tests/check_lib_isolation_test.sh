@@ -302,6 +302,26 @@ expect_argv "plain step: secret read in a loop under a comment that ends in a pi
             true # not a pipe |
             read -r l; ./deploy "$l"
           done <<< "$T"')"
+# A < inside an expansion is no redirection: the word stays one argument.
+expect_argv "plain step: secret after <<< inside a default expansion" "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: ./deploy ${U:-x<<<$T}')"
+expect_argv "plain step: secret after <<< inside an alternate expansion" "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: U=1; ./deploy ${U:+y<<<$T}')"
+expect_argv "plain step: secret after < inside a quoted default expansion" "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: ./deploy "${U:-x<<<$T}"')"
+python3 - "$root/scripts" <<'PY' || { echo "FAIL spaced() splits a word it must not, or not one it must"; fail=1; }
+import sys
+sys.path.insert(0, sys.argv[1])
+import check_lib_isolation as c
+whole = ['${X}<f', '${U:-x<<<$T}', '$X<f', '`x`<f', '$(x)<f', '"a"<f', 'a\\b<f', "'a'<f", '<f', '<<<"$T"']
+cut = {'done<<<"$T"': ['done', '<<<"$T"'], '}<f': ['}', '<f'], 'a.b/c-d<f': ['a.b/c-d', '<f']}
+bad = [w for w in whole if c.spaced([w]) != [w]] + [w for w, want in cut.items() if c.spaced([w]) != want]
+print("\n".join(bad))
+sys.exit(bool(bad))
+PY
 expect_argv "plain step: secret read in an inner loop from the outer loop's stdin" "$(wf_raw '      - env:
           T: ${{ secrets.t }}
         run: |
