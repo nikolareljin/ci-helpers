@@ -96,8 +96,12 @@ push that still shares history diffs from the merge-base. The action fails
 toward running CI, never toward skipping it.
 
 The diff ends at HEAD, so HEAD must be the commit under review. Under
-`pull_request_target`, check out the pull request's head; the default
-checkout there is the base branch, which has no changes to report.
+`pull_request_target` the default checkout is the base branch; unless HEAD
+contains the pull request's head sha, every file counts as changed. Check out
+the pull request's head to get a real diff. A `schedule` or
+`workflow_dispatch` run whose HEAD is the default branch tip also counts every
+file as changed. A submodule pointer change is always reported, whatever
+`ignore` setting `.gitmodules` or git config holds.
 
 Fetching uses the checkout's `origin`. With `persist-credentials: false` in a
 private repository the fetch fails and every file counts as changed; use

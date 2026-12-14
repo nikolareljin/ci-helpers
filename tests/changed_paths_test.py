@@ -151,6 +151,11 @@ class GlobTest(unittest.TestCase):
         self.assertFalse(self.sel(r"\*.txt", "a.txt"))
         self.assertFalse(self.sel("*.MD", "a.md"))
 
+    def test_negated_class_with_leading_bracket(self):
+        self.assertTrue(self.sel("[!]a]x", "bx"))
+        self.assertFalse(self.sel("[!]a]x", "]x"))
+        self.assertFalse(self.sel("[!]a]x", "ax"))
+
     def test_negation_last_match_wins(self):
         pats = "apps/**\n!apps/**/*.md\napps/keep.md\n"
         self.assertTrue(self.sel(pats, "apps/x.ts"))
@@ -337,6 +342,56 @@ class DiffTest(unittest.TestCase):
             rc, out, log = self.r.run(clone, "apps/web/**", base=self.c0)
         finally:
             del self.r.env["GIT_DIR"]
+        self.assertEqual((rc, out.get("changed")), (0, "true"), log)
+
+    def test_submodule_ignore_all_still_reported(self):
+        sub = self.r.commit({"x": "1"})
+        (self.r.origin / ".gitmodules").write_text(
+            '[submodule "lib"]\n\tpath = lib\n\turl = ./lib\n\tignore = all\n')
+        self.r.git("add", ".gitmodules")
+        self.r.git("update-index", "--add", "--cacheinfo", f"160000,{sub},lib")
+        self.r.git("commit", "-q", "-m", "add lib")
+        base = self.r.git("rev-parse", "HEAD")
+        self.r.git("update-index", "--cacheinfo", f"160000,{self.c0},lib")
+        self.r.git("commit", "-q", "-m", "bump lib")
+        clone = self.r.clone("main", depth=None)
+        rc, out, log = self.r.run(clone, "lib", base=base)
+        self.assertEqual((rc, out.get("changed")), (0, "true"), log)
+
+    def test_pull_request_target_on_base_all_changed(self):
+        clone = self.r.clone("main")
+        head = self.r.git("rev-parse", "HEAD")
+        payload = {"pull_request": {"base": {"sha": head}, "head": {"sha": "1" * 40}}}
+        rc, out, log = self.r.run(clone, "", event="pull_request_target", payload=payload)
+        self.assertEqual((rc, out.get("changed"), out.get("all_changed")), (0, "true", "true"), log)
+        pr = self.r.commit({"apps/web/a.ts": "2"})
+        clone = self.r.clone("main", depth=None)
+        payload = {"pull_request": {"base": {"sha": self.c0}, "head": {"sha": pr}}}
+        rc, out, log = self.r.run(clone, "apps/api/**", event="pull_request_target", payload=payload)
+        self.assertEqual((rc, out.get("changed"), out.get("all_changed")), (0, "false", "false"), log)
+
+    def test_default_branch_event_on_default_branch_all_changed(self):
+        clone = self.r.clone("main", depth=None)
+        self.r.git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=clone)
+        rc, out, log = self.r.run(clone, "apps/api/**", event="schedule",
+                                  payload={"repository": {"default_branch": "main"}})
+        self.assertEqual((rc, out.get("changed"), out.get("all_changed")), (0, "true", "true"), log)
+
+    def test_caller_replace_ref_base_ignored(self):
+        decoy = self.r.commit({"README.md": "2"})
+        self.r.git("reset", "-q", "--hard", self.c0)
+        head = self.r.commit({"apps/web/a.ts": "2"})
+        self.r.git("update-ref", "refs/heads/decoy", decoy)
+        clone = self.r.clone("main", depth=None)
+        self.r.git("fetch", "-q", "origin", "decoy", cwd=clone)
+        # Under GIT_REPLACE_REF_BASE=refs/heads/ a branch named after HEAD's
+        # sha swaps HEAD for a commit that leaves apps/web alone.
+        self.r.git("update-ref", f"refs/heads/{head}", decoy, cwd=clone)
+        self.r.env["GIT_REPLACE_REF_BASE"] = "refs/heads/"
+        try:
+            rc, out, log = self.r.run(clone, "apps/web/**", base=self.c0)
+        finally:
+            del self.r.env["GIT_REPLACE_REF_BASE"]
         self.assertEqual((rc, out.get("changed")), (0, "true"), log)
 
 

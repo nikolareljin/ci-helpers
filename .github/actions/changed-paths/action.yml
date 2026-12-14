@@ -14,6 +14,9 @@ inputs:
       Commit or ref to compare with. Empty reads the event: a pull request's
       base sha, a merge group's base sha, a push's `before`, otherwise the
       default branch. The diff starts at the merge-base of this and HEAD.
+      Under pull_request_target with HEAD not containing the pull request head,
+      or on a default-branch run whose HEAD is that branch, every file counts
+      as changed.
     default: ""
     required: false
   fetch_depth:

@@ -37,11 +37,6 @@ SHA = re.compile(r"^[0-9a-f]{40}$")
 REF = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._/-]*$")
 # git at a fixed path, never looked up on a PATH the caller can extend.
 GIT = "/usr/bin/git"
-# The caller's GITHUB_ENV can set these; any of them points git elsewhere.
-GIT_ENV_DROP = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
-                "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE",
-                "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_EXEC_PATH",
-                "GIT_SSH_COMMAND", "GIT_PROXY_COMMAND", "GIT_ASKPASS")
 DEEPEN_ROUNDS = 5
 
 
@@ -109,7 +104,7 @@ def _segment(seg: str, pattern: str) -> str:
             k = seg.find("]", j + 1 if j < len(seg) and seg[j] == "]" else j)
             if k < 0:
                 raise UsageError(f"unclosed `[` in {pattern!r}")
-            body = seg[j:k].replace("\\", "\\\\").replace("^", "\\^").replace("[", "\\[")
+            body = "".join("\\" + ch if ch in "\\^[]" else ch for ch in seg[j:k])
             res.append(f"[^/{body}]" if neg else f"(?!/)[{body}]")
             i = k + 1
             continue
@@ -156,12 +151,15 @@ class Git:
             raise UsageError(f"no git at {GIT}")
         self.workdir = workdir
         # GIT is checked above; the literal below is the same path.
-        self.env = {k: v for k, v in os.environ.items() if k not in GIT_ENV_DROP}
+        # The caller's GITHUB_ENV can set any GIT_* variable (GIT_DIR,
+        # GIT_REPLACE_REF_BASE, GIT_SHALLOW_FILE...); each one steers git.
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         self.env["LC_ALL"] = "C"
         self.env["GIT_TERMINAL_PROMPT"] = "0"
 
     def run(self, *args: str, check: bool = False) -> subprocess.CompletedProcess:
         p = subprocess.run(["/usr/bin/git", "-c", "core.fsmonitor=", "-c", "core.quotepath=false",
+                            "-c", "diff.ignoreSubmodules=none",
                             "-C", self.workdir, *args],
                            env=self.env, stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -190,7 +188,7 @@ class Git:
         return [n.decode("utf-8", "surrogateescape") for n in p.stdout.split(b"\0") if n]
 
 
-def event_base(git: Git, depth: int) -> tuple[str | None, str]:
+def event_base(git: Git, head: str, depth: int) -> tuple[str | None, str]:
     """(commit to compare with, reason) from the event; None means all changed."""
     name = os.environ.get("GITHUB_EVENT_NAME", "")
     event: dict = {}
@@ -198,6 +196,13 @@ def event_base(git: Git, depth: int) -> tuple[str | None, str]:
     if path and os.path.isfile(path):
         loaded = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
         event = loaded if isinstance(loaded, dict) else {}
+    if name == "pull_request_target":
+        # The default checkout here is the base branch: diffing it reports
+        # nothing. Diff only when HEAD contains the pull request head.
+        pr_head = ((event.get("pull_request") or {}).get("head") or {}).get("sha") or ""
+        if not SHA.match(pr_head) or (pr_head != head and git.run(
+                "merge-base", "--is-ancestor", pr_head, head).returncode != 0):
+            return None, "pull_request_target: HEAD does not contain the pull request head"
     if name in ("pull_request", "pull_request_target"):
         sha = ((event.get("pull_request") or {}).get("base") or {}).get("sha") or ""
         return resolve(git, sha, depth), "pull request base"
@@ -215,6 +220,9 @@ def event_base(git: Git, depth: int) -> tuple[str | None, str]:
     sha = git.commit(f"refs/remotes/origin/{branch}")
     if sha is None and depth > 0 and git.fetch(depth, f"refs/heads/{branch}"):
         sha = git.commit("FETCH_HEAD")
+    if sha == head:
+        # A scheduled or manual run on the default branch has nothing to diff.
+        return None, f"HEAD is the default branch {branch}"
     return sha, f"default branch {branch}"
 
 
@@ -282,12 +290,12 @@ def main() -> int:
             else:
                 base, why = resolve(git, base_in, depth), f"base {base_in}"
         else:
-            base, why = event_base(git, depth)
+            base, why = event_base(git, head, depth)
         mb = merge_base(git, base, head, depth) if base else None
         if mb is None:
             if base is not None:
                 why += ": no merge-base with HEAD in the fetched history"
-            elif "zeros" not in why and "no base" not in why:
+            elif not any(w in why for w in ("zeros", "no base", "HEAD")):
                 why += ": commit not found"
             print(f"::notice::changed-paths: every file counts as changed ({why})")
             files = git.names("ls-tree", "-r", "-z", "--name-only", "--full-tree", head)
@@ -295,7 +303,8 @@ def main() -> int:
         else:
             # --no-renames: a rename is its old and its new path, so moving a
             # file out of a directory counts as a change to that directory.
-            files = git.names("diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", mb, head)
+            files = git.names("diff", "--name-only", "-z", "--no-renames", "--no-ext-diff",
+                             "--no-textconv", "--ignore-submodules=none", mb, head)
             all_changed = False
             print(f"changed-paths: {len(files)} file(s) changed since {mb} ({why})")
     except UsageError as e:
