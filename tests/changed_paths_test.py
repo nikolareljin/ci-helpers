@@ -99,7 +99,8 @@ class Repo:
         env = dict(self.env, CP_PATHS=paths, CP_BASE=base, CP_FETCH_DEPTH=depth,
                    CP_WORKDIR=str(clone), GITHUB_EVENT_NAME=event,
                    GITHUB_EVENT_PATH=str(ev), GITHUB_OUTPUT=str(out))
-        p = subprocess.run([sys.executable, "-I", str(SCRIPT)], env=env,
+        # The interpreter the action runs.
+        p = subprocess.run(["/usr/bin/python3", "-I", str(SCRIPT)], env=env,
                            capture_output=True, text=True)
         return p.returncode, parse_output(out.read_text()), p.stdout + p.stderr
 

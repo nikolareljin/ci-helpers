@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import pathlib
 import re
 import secrets
 import subprocess
@@ -34,7 +35,8 @@ ZERO_SHA = re.compile(r"^0{40}$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
 # A ref or commit name the user may pass as `base`: no leading dash, no `..`.
 REF = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._/-]*$")
-GIT_CANDIDATES = ("/usr/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git")
+# git at a fixed path, never looked up on a PATH the caller can extend.
+GIT = "/usr/bin/git"
 # The caller's GITHUB_ENV can set these; any of them points git elsewhere.
 GIT_ENV_DROP = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
                 "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE",
@@ -150,16 +152,17 @@ def selected(path: str, rules: list[tuple[bool, re.Pattern]]) -> bool:
 
 class Git:
     def __init__(self, workdir: str):
-        exe = next((g for g in GIT_CANDIDATES if os.access(g, os.X_OK)), None)
-        if exe is None:
-            raise UsageError("no git at " + ", ".join(GIT_CANDIDATES))
-        self.base = [exe, "-c", "core.fsmonitor=", "-c", "core.quotepath=false", "-C", workdir]
+        if not os.access(GIT, os.X_OK):
+            raise UsageError(f"no git at {GIT}")
+        self.workdir = workdir
         self.env = {k: v for k, v in os.environ.items() if k not in GIT_ENV_DROP}
         self.env["LC_ALL"] = "C"
         self.env["GIT_TERMINAL_PROMPT"] = "0"
 
     def run(self, *args: str, check: bool = False) -> subprocess.CompletedProcess:
-        p = subprocess.run(self.base + list(args), env=self.env, stdin=subprocess.DEVNULL,
+        p = subprocess.run(["/usr/bin/git", "-c", "core.fsmonitor=", "-c", "core.quotepath=false",
+                            "-C", self.workdir, *args],
+                           env=self.env, stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if check and p.returncode != 0:
             raise UsageError(f"git {args[0]} failed: {p.stderr.decode(errors='replace').strip()}")
@@ -192,8 +195,8 @@ def event_base(git: Git, depth: int) -> tuple[str | None, str]:
     event: dict = {}
     path = os.environ.get("GITHUB_EVENT_PATH", "")
     if path and os.path.isfile(path):
-        with open(path, encoding="utf-8") as f:
-            event = json.load(f) or {}
+        loaded = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+        event = loaded if isinstance(loaded, dict) else {}
     if name in ("pull_request", "pull_request_target"):
         sha = ((event.get("pull_request") or {}).get("base") or {}).get("sha") or ""
         return resolve(git, sha, depth), "pull request base"
@@ -251,7 +254,8 @@ def write_outputs(values: dict[str, str]) -> None:
         chunks.append(f"{key}<<{delim}\n{val}\n{delim}\n")
     text = "".join(chunks)
     if dest:
-        with open(dest, "a", encoding="utf-8", errors="surrogateescape") as f:
+        fd = os.open(dest, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8", errors="surrogateescape") as f:
             f.write(text)
     else:
         sys.stdout.write(text)
