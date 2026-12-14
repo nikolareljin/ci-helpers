@@ -391,6 +391,13 @@ SSH_LIKE = {"ssh", "scp", "sftp", "rsync"}
 SSH_OPTARG = {"ssh": "BbcDEeFIiJLlmOopQRSWw", "scp": "cDFiJloPS", "sftp": "BbcDFiJloPRSs", "rsync": "eTBM"}
 
 
+# A host or a path: user@host[:path], each part a name or one $VAR, quoted
+# as a whole or not at all. Anything else holding a copy is refused.
+_PART = r"(?:[A-Za-z0-9_.-]+|\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\})+"
+_DEST = rf"{_PART}(?:@{_PART})?(?::[^\s\"'`$;|&<>()]*(?:\$\{{?[A-Za-z_][A-Za-z0-9_]*\}}?[^\s\"'`$;|&<>()]*)*)?"
+DEST = re.compile(rf"{_DEST}|\"{_DEST}\"")
+
+
 def destinations(words: list[str]) -> set[int]:
     """Indexes of the words of an ssh, scp, sftp or rsync command that name
     a host or a path: for ssh only the first operand, since the rest is the
@@ -404,10 +411,16 @@ def destinations(words: list[str]) -> set[int]:
         elif opts and re.fullmatch(r"\$\{[A-Za-z_][A-Za-z0-9_]*\[[@*]\]\}", w):
             pass  # "${SSH_OPTS[@]}": a list of options, not the host
         elif opts and w.startswith("-") and len(w) > 1:
-            if not w.startswith("--") and w[-1] in SSH_OPTARG[tool]:
-                i += 1
+            if not w.startswith("--"):
+                # A cluster: -vi takes the next word, -iKEY and -vikey do not.
+                for n, c in enumerate(w[1:], 2):
+                    if c in SSH_OPTARG[tool]:
+                        if n == len(w):
+                            i += 1
+                        break
         else:
-            out.add(i)
+            if DEST.fullmatch(words[i]):  # user@host[:path], not `--rsh "ssh -i $K"`
+                out.add(i)
             if tool == "ssh":
                 return out
         i += 1

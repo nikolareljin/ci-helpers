@@ -242,7 +242,7 @@ workflow or action that:
   (`U="Bearer $S"`, `read -r U <<< "$S"`, `printf -v U`) counts as the
   secret, and so does a secret fed to `xargs`; a here-string
   (`cmd <<< "$S"`) is stdin. For `ssh`, `scp`, `sftp` and `rsync` a copy
-  is fine only as the destination, so `ssh "$REMOTE" true` with
+  is fine only as a `user@host[:path]` destination, so `ssh "$REMOTE" true` with
   `REMOTE="$USER@$HOST"` passes; the secret itself anywhere, or a copy in
   an option (`-e "ssh -i $K"`) or the ssh remote command, does not. An input named
   like a password is not counted: inputs are in the run log already;

@@ -229,6 +229,24 @@ expect "plain step: secret copied, then in the rsync -e option" 1 "$(wf_raw '   
         run: |
           U="$K"
           rsync -e "ssh -i $U" a host:b')"
+expect "plain step: secret copied, then in the value of rsync --rsh" 1 "$(wf_raw '      - env:
+          K: ${{ secrets.k }}
+        run: U="$K"; rsync --rsh "ssh -i $U" a host:b')"
+expect "plain step: secret copied, then the value of a cluster ending in ssh -i" 1 "$(wf_raw '      - env:
+          K: ${{ secrets.k }}
+        run: U="$K"; ssh -vi "$U" host true')"
+expect "plain step: secret copied, then the value of -p after an attached -iKEY" 1 "$(wf_raw '      - env:
+          K: ${{ secrets.k }}
+        run: U="$K"; ssh -ikey -p "$U" host true')"
+expect "plain step: secret copied into the ssh remote command after -i with an attached value" 1 "$(wf_raw '      - env:
+          H: ${{ secrets.h }}
+        run: R="u@$H"; ssh -ikey_e host "echo $R"')"
+expect "plain step: secret copied into an ssh destination that is not user@host" 1 "$(wf_raw '      - env:
+          H: ${{ secrets.h }}
+        run: R="u@$H"; ssh "$R/$R" true')"
+expect "plain step: ssh destination built from secrets after attached option values" 0 "$(wf_raw '      - env:
+          H: ${{ secrets.h }}
+        run: R="u@$H"; ssh -vikey -oBatchMode=yes "$R" true')"
 expect "plain step: secret copied by printf -v, then an argument" 1 "$(wf_raw '      - env:
           T: ${{ secrets.t }}
         run: printf -v U %s "$T"; ./deploy "$U"')"
