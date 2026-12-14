@@ -83,6 +83,27 @@ expect "minimatch 9.0.5" 1 "locks node_modules/minimatch 9.0.5, below 11.0.8"
 fresh; setver node_modules/glob/node_modules/minimatch 11.0.8
 expect "minimatch 11.0.8" 0 ""
 
+fresh; setver node_modules/glob 14.0.6-rc.1
+expect "glob 14.0.6 prerelease" 1 "locks node_modules/glob 14.0.6-rc.1, below 14.0.6"
+fresh; setver node_modules/minimatch 3.1.5
+expect "minimatch 3.1.5" 0 ""
+# An alias keeps the real package name in "name".
+fresh; python3 - "$work/t/$pc" <<'EOF'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p))
+d["packages"]["node_modules/mm"] = {"name": "minimatch", "version": "9.0.0"}
+json.dump(d, open(p, "w"))
+EOF
+expect "aliased minimatch 9.0.0" 1 "locks node_modules/mm 9.0.0, below 11.0.8"
+# A linked entry has no version: exit 2, naming the key.
+fresh; python3 - "$work/t/$pc" <<'EOF'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p))
+d["packages"]["node_modules/glob"] = {"resolved": "../glob", "link": True}
+json.dump(d, open(p, "w"))
+EOF
+expect "linked glob" 2 "node_modules/glob has no version"
+
 # A missing file is exit 2, not a pass.
 fresh; rm "$work/t/scripts/wrangler/package-lock.json"
 expect "missing lockfile" 2 "check_toolchain_lockfiles:"

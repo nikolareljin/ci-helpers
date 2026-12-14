@@ -20,13 +20,16 @@ Checked:
   publication-check
             .github/actions/publication-check/package-lock.json locks no
             glob below 14.0.6 and no minimatch from 7.4.0 below 11.0.8
-            (GHSA advisories fixed in those releases). The action runs
+            (GHSA advisories fixed in those releases), by real package name
+            so an npm alias counts; a prerelease sorts below its release. An
+            entry with no version (a linked package) exits 2. The action runs
             `npm ci` on this lockfile in every caller job.
 
 EXIT_CODES:
   0  everything matches
   1  at least one mismatch
-  2  a file is missing or cannot be read
+  2  a file is missing or cannot be read, or a checked entry has no
+     readable version
 """
 from __future__ import annotations
 
@@ -93,17 +96,22 @@ def check_wrangler(root: Path, pins: dict[str, str]) -> list[str]:
     return out
 
 
-# First affected and first fixed version per package; a locked version in
-# [affected, fixed) is refused.
-PUBLICATION_CHECK_FLOORS = {"glob": "0.0.0", "minimatch": "7.4.0"}
-PUBLICATION_CHECK_FIXED = {"glob": "14.0.6", "minimatch": "11.0.8"}
+# Advisory range per package: (first affected, first fixed). A locked version
+# in [affected, fixed) is refused. GHSA-qxr8-q827-836c, GHSA-c6wh-w8c3-cv3g
+# (glob); GHSA-c859-jr93-m5j4, GHSA-hqmv-qgp3-jx75, GHSA-cf2h-pxjq-68xw
+# (minimatch).
+PUBLICATION_CHECK_ADVISORIES = {
+    "glob": ("0.0.0", "14.0.6"),
+    "minimatch": ("7.4.0", "11.0.8"),
+}
 
 
-def _ver(v: str) -> tuple[int, ...]:
-    m = re.match(r"^(\d+)\.(\d+)\.(\d+)", v)
+def _ver(v: str) -> tuple[int, int, int, int]:
+    """Semver key; a prerelease sorts below its release (11.0.8-rc.1 < 11.0.8)."""
+    m = re.match(r"^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$", v)
     if not m:
         raise ValueError(f"unreadable version {v!r}")
-    return tuple(int(x) for x in m.groups())
+    return (int(m[1]), int(m[2]), int(m[3]), 0 if m[4] else 1)
 
 
 def check_publication_check(root: Path) -> list[str]:
@@ -111,12 +119,22 @@ def check_publication_check(root: Path) -> list[str]:
     rel = ".github/actions/publication-check/package-lock.json"
     lock = json.loads((root / rel).read_text(encoding="utf-8"))
     for key, entry in sorted((lock.get("packages") or {}).items()):
-        name = key.rsplit("node_modules/", 1)[-1]
-        if name not in PUBLICATION_CHECK_FIXED:
+        entry = entry or {}
+        # An npm alias ("x": "npm:minimatch@...") keeps the real name in "name".
+        name = entry.get("name") or key.rsplit("node_modules/", 1)[-1]
+        if name not in PUBLICATION_CHECK_ADVISORIES:
             continue
-        version = (entry or {}).get("version", "")
-        if _ver(PUBLICATION_CHECK_FLOORS[name]) <= _ver(version) < _ver(PUBLICATION_CHECK_FIXED[name]):
-            out.append(f"{rel} locks {key} {version}, below {PUBLICATION_CHECK_FIXED[name]}")
+        version = entry.get("version")
+        if not version:
+            raise ValueError(f"{rel}: {key} has no version (a link or local path?);"
+                             f" lock {name} from the registry")
+        affected, fixed = PUBLICATION_CHECK_ADVISORIES[name]
+        try:
+            locked = _ver(version)
+        except ValueError:
+            raise ValueError(f"{rel}: {key} has unreadable version {version!r}") from None
+        if _ver(affected) <= locked < _ver(fixed):
+            out.append(f"{rel} locks {key} {version}, below {fixed}")
     return out
 
 
