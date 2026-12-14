@@ -258,9 +258,13 @@ workflow or action that:
   literal `@` or `:`. The output of a command substitution that refers to a secret
   (`"$(echo "$S")"`) counts as a copy, and so does `declare -n R=S`. A
   secret piped or fed in a heredoc to a shell, a heredoc fed to `xargs`,
-  and a secret on stdin of a line that still has a command substitution
+  and a secret on stdin of a pipeline that still has a command substitution
   (`printf %s "$S" | cmd "$(cat)"`) are refused, the last even when the
-  substitution reads something else. An input named like a password is not
+  substitution reads something else. That stdin reaches the body of a loop,
+  `if`, `case`, `{ }` or `( )` and the line after a pipe that ends a line
+  (`while true; do cmd "$(cat)"; done <<< "$S"`); a here-string feeds only
+  its own command (`tool <<< "$S"; cmd "$(date)"` passes), and `$(( ))` is
+  arithmetic unless it is a subshell in `$( )`, as in `$((cat) )`. An input named like a password is not
   counted: inputs are in the run log already. The check follows variables
   through one run, not data: a secret written to a file and read back
   (`cmd "$(cat f)"`), one read through an indirect name (`${!N}`, `eval`),

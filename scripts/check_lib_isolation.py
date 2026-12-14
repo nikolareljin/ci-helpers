@@ -639,7 +639,79 @@ def split(line: str, pipe: bool = False) -> list[str]:
 def lists(line: str) -> list[str]:
     """The pipelines of a line. A line that opens a heredoc is one part:
     the check appends the heredoc's stdin at the end of the line."""
-    return [line] if re.search(r"<<(?!<)", line) else split(line)
+    return [line] if re.search(r"(?<!<)<<(?!<)", line) else split(line)
+
+
+def has_subst(text: str) -> bool:
+    """True when text holds a $( ) or backtick. A $(( )) is arithmetic,
+    and only what it holds counts, when its parentheses pair up inside
+    and it ends in `))`; otherwise it is a $( ) around a subshell, as in
+    `$((cat) )`, which bash runs as a command."""
+    i = 0
+    while i < len(text):
+        if text.startswith("$((", i):
+            j, depth = arith_end(text, i), 0
+            inner = text[i + 3:j - 2]
+            for c in inner:
+                depth += (c == "(") - (c == ")")
+                if depth < 0:
+                    break
+            if text[j - 2:j] != "))" or depth:
+                return True
+            if has_subst(inner):
+                return True
+            i = j
+            continue
+        if text.startswith("$(", i) or text[i] == "`":
+            return True
+        i += 1
+    return False
+
+
+OPENS = {"while", "until", "for", "select", "if", "case", "{"}
+ENDS = {"done", "fi", "esac", "}"}
+
+
+def stdin_subst(lines: list[str], held: set[str]) -> bool:
+    """True when a command substitution can read a held name back from
+    stdin: a pipeline that holds both, a pipe that ends one line and the
+    line after it, or a loop, if, case, { } group or ( ) subshell whose
+    body holds one and whose pipe or redirection holds the name (`while
+    true; do cmd "$(cat)"; done <<< "$S"`), on one line or over several."""
+    joined: list[str] = []
+    for line in braced(tuple(lines)):
+        if joined and re.search(r"(?<!\|)\|&?\s*$", joined[-1]):
+            joined[-1] += " " + line
+        else:
+            joined.append(line)
+    # Each open compound command: the stages that pipe into it, and
+    # whether its body holds a substitution.
+    frames: list[list] = []
+    for line in joined:
+        for part in lists(line):
+            if has_subst(part) and re.search(r"\||<<<", part) and refs(part, held):
+                return True
+            stages = split(part, pipe=True)
+            for n, stage in enumerate(stages):
+                for words in simple_commands(stage):
+                    words = spaced(words)
+                    k = 0
+                    while k < len(words) and words[k] in ARGV_LEAD | OPENS | ENDS:
+                        w = words[k]
+                        if w in OPENS:
+                            frames.append([" | ".join(stages[:n]), False])
+                        elif w in ENDS and frames:
+                            feed, sub = frames.pop()
+                            tail = " ".join(spaced(words[k + 1:]))
+                            if sub and refs(feed + " " + tail, held):
+                                return True
+                            # With no stdin of its own it reads the outer one.
+                            if sub and frames and not feed and "<" not in tail:
+                                frames[-1][1] = True
+                        k += 1
+                if has_subst(stage) and frames:
+                    frames[-1][1] = True
+    return False
 
 
 READERS = {"read", "mapfile", "readarray"}
@@ -829,13 +901,14 @@ def argv_secrets(run: str, secrets: set[str]) -> list[str]:
             break
         held = more
     secrets = secrets | {SUBST}
+    # A substitution on a pipeline that sends a secret down a pipe or a
+    # here-string can read it back (`printf %s "$S" | cmd "$(cat)"`).
+    if stdin_subst([substituted(line, held) for line in code], held):
+        found.append("a secret on stdin next to a command substitution")
     for line in lines:
         cmds = simple_commands(line)
         # A substitution left on a line that sends a secret down a pipe or
         # a here-string can read it back (`printf %s "$S" | cmd "$(cat)"`).
-        rest = substituted(line, held)
-        if any(re.search(r"\$\(|`", r) and re.search(r"\||<<<", r) and refs(r, held) for r in lists(rest)):
-            found += [h for h in ["a secret on stdin next to a command substitution"] if h not in found]
         if refs(line, held) and any(w and w[0].rsplit("/", 1)[-1] in SHELLS and all(
                 a.startswith(("-", "<")) or a == "/dev/stdin" for a in w[1:]) for w in cmds):
             found += [h for h in ["a secret run through a shell"] if h not in found]

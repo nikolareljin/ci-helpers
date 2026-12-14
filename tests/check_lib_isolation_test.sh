@@ -502,6 +502,55 @@ expect "plain step: secret read back by a command substitution from a pipe" 1 "$
 expect "plain step: secret read back by a command substitution from a here-string" 1 "$(wf_raw '      - env:
           T: ${{ secrets.t }}
         run: ./deploy "$(cat)" <<< "$T"')"
+# A here-string feeds its own command only, and $(( )) is arithmetic; a
+# substitution in a loop or group body reads the stdin of the whole loop.
+expect "plain step: here-string, then a substitution in the next command" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: ./tool <<< "$T"; ./deploy "$(date)"')"
+expect "plain step: secret on a pipe next to arithmetic" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: printf %s "$T" | ./tool --n $((1+2))')"
+expect "plain step: secret on a loop's here-string read back in its body" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: while true; do ./deploy "$(cat)"; done <<< "$T"')"
+expect "plain step: secret on a pipe read back by a subshell in \$((" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: printf %s "$T" | ./deploy $((cat) )')"
+expect "plain step: secret on a pipe read back inside arithmetic" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: printf %s "$T" | ./deploy $(( $(cat) + 1 ))')"
+expect "plain step: secret on a loop's here-string read back over lines" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          while true; do
+            ./deploy "$(cat)"
+          done <<< "$T"')"
+expect "plain step: secret on a pipe that ends the line, read back on the next" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          printf %s "$T" |
+            ./deploy "$(cat)"')"
+expect "plain step: secret piped into a loop read back over lines" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          printf %s "$T" | while read -r _; do
+            ./deploy "$(cat)"
+          done')"
+expect "plain step: secret on an outer loop read back in an inner one" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: while read -r a; do while read -r b; do ./deploy "$(cat)"; done; done<<<"$T"')"
+expect "plain step: secret on an outer loop, substitution reads the inner file" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          printf %s "$T" | ./tool
+          while read -r a; do
+            while read -r b; do ./deploy "$(basename "$b")"; done < f
+          done < list')"
+expect "plain step: loop over a file, secret in a later here-string" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          while read -r f; do ./x "$(basename "$f")"; done < list
+          ./tool <<< "$T"')"
 expect "plain step: pipe into a substitution, then a secret in a separate command" 0 "$(wf_raw '      - env:
           T: ${{ secrets.t }}
         run: echo hi | ./deploy "$(date)"; printf %s "$T" > "$RUNNER_TEMP/t"')"
