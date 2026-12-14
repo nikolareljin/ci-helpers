@@ -1,0 +1,76 @@
+name: Changed Paths
+description: Report whether a push or pull request changed files matching globs, with no third-party action.
+inputs:
+  paths:
+    description: >
+      Globs, one per line, matched against the whole repository-relative path.
+      `*` and `?` stop at `/`; `**` as a whole segment is any number of
+      directories; a trailing `/` is everything under it; `!` excludes, and
+      the last matching line wins. Empty matches every file.
+    default: ""
+    required: false
+  base:
+    description: >
+      Commit or ref to compare with. Empty reads the event: a pull request's
+      base sha, a merge group's base sha, a push's `before`, otherwise the
+      default branch. The diff starts at the merge-base of this and HEAD.
+    default: ""
+    required: false
+  fetch_depth:
+    description: >
+      Commits to fetch from `origin` when the base is missing, and to deepen a
+      shallow clone by (up to 5 times) until a merge-base is found. 0 never
+      fetches.
+    default: "50"
+    required: false
+  working_directory:
+    description: Path of the git work tree.
+    default: "."
+    required: false
+outputs:
+  changed:
+    description: true when a matching file changed, or when every file counts as changed.
+    value: ${{ steps.detect.outputs.changed }}
+  changed_files:
+    description: Matching changed files, one per line.
+    value: ${{ steps.detect.outputs.changed_files }}
+  changed_files_json:
+    description: Matching changed files as a JSON array, exact for any file name.
+    value: ${{ steps.detect.outputs.changed_files_json }}
+  all_changed:
+    description: true when no merge-base was found and every tracked file counts as changed.
+    value: ${{ steps.detect.outputs.all_changed }}
+  base:
+    description: The merge-base commit the diff started from; empty with all_changed.
+    value: ${{ steps.detect.outputs.base }}
+runs:
+  using: composite
+  steps:
+    - id: detect
+      shell: /bin/bash --noprofile --norc -e -o pipefail {0}
+      # Inputs arrive through env, never pasted into the script.
+      env:
+        CP_PATHS: ${{ inputs.paths }}
+        CP_BASE: ${{ inputs.base }}
+        CP_FETCH_DEPTH: ${{ inputs.fetch_depth }}
+        CP_WORKDIR: ${{ inputs.working_directory }}
+        ACTION_PATH: ${{ github.action_path }}
+        LC_ALL: C
+        BASH_ENV: ""
+        ENV: ""
+        SHELLOPTS: ""
+        BASHOPTS: ""
+        PS4: ""
+        LD_PRELOAD: ""
+        LD_LIBRARY_PATH: ""
+        LD_AUDIT: ""
+        DYLD_INSERT_LIBRARIES: ""
+        DYLD_LIBRARY_PATH: ""
+        DYLD_FRAMEWORK_PATH: ""
+        PYTHONPATH: ""
+        PYTHONSTARTUP: ""
+        PERL5LIB: ""
+        PERL5OPT: ""
+        RUBYOPT: ""
+        NODE_OPTIONS: ""
+      run: /usr/bin/python3 -I "$ACTION_PATH/../../../scripts/changed_paths.py"

@@ -23,6 +23,36 @@ jobs:
       build_command: "yarn build"
 ```
 
+## Monorepo: run a job only when its directory changed
+
+```yaml
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      web: ${{ steps.web.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: web
+        uses: nikolareljin/ci-helpers/.github/actions/changed-paths@production
+        with:
+          paths: |
+            apps/web/**
+            !apps/web/**/*.md
+
+  web:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    uses: nikolareljin/ci-helpers/.github/workflows/ci.yml@production
+    with:
+      working_directory: "apps/web"
+```
+
+Within one job, gate a step with `if: steps.web.outputs.changed == 'true'`.
+See [changed-paths](actions.md#changed-paths) for the glob rules and fallbacks.
+
 ## Playwright with start-server-and-test (custom port)
 
 ```yaml
