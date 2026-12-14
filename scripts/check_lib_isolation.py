@@ -668,6 +668,24 @@ def has_subst(text: str) -> bool:
     return False
 
 
+FUNC_DEF = re.compile(r"(?:^|[\s;&|])(?:function\s+([A-Za-z_][\w.:-]*)(?:\s*\(\s*\))?|([A-Za-z_][\w.:-]*)\s*\(\s*\))\s*[{(]")
+
+
+def sub_functions(text: str) -> set[str]:
+    """The names of the functions defined in text whose body holds a
+    substitution (`f() { cmd "$(cat)"; }`): a call reads its caller's stdin."""
+    out: set[str] = set()
+    for m in FUNC_DEF.finditer(text):
+        i, depth = m.end() - 1, 0
+        for j in range(i, len(text)):
+            depth += (text[j] in "{(") - (text[j] in "})")
+            if not depth:
+                break
+        if has_subst(text[i:j + 1]):
+            out.add(m.group(1) or m.group(2))
+    return out
+
+
 OPENS = {"while", "until", "for", "select", "if", "case", "{"}
 ENDS = {"done", "fi", "esac", "}"}
 
@@ -684,12 +702,19 @@ def stdin_subst(lines: list[str], held: set[str]) -> bool:
             joined[-1] += " " + line
         else:
             joined.append(line)
+    funcs = sub_functions(" ; ".join(joined))
+
+    def subst(text: str) -> bool:
+        # A call to a function whose body holds a substitution is one.
+        return has_subst(text) or any(
+            [w for w in words if w not in ARGV_LEAD][:1] in [[f] for f in funcs]
+            for words in simple_commands(text))
     # Each open compound command: the stages that pipe into it, and
     # whether its body holds a substitution.
     frames: list[list] = []
     for line in joined:
         for part in lists(line):
-            if has_subst(part) and re.search(r"\||<<<", part) and refs(part, held):
+            if subst(part) and re.search(r"\||<<<|<\s*<\(", part) and refs(part, held):
                 return True
             stages = split(part, pipe=True)
             for n, stage in enumerate(stages):
@@ -703,13 +728,16 @@ def stdin_subst(lines: list[str], held: set[str]) -> bool:
                         elif w in ENDS and frames:
                             feed, sub = frames.pop()
                             tail = " ".join(spaced(words[k + 1:]))
+                            # simple_commands moves a `< <(...)` out of words.
+                            if "<" in tail:
+                                tail += " " + " ".join(stage.split("<(")[1:])
                             if sub and refs(feed + " " + tail, held):
                                 return True
                             # With no stdin of its own it reads the outer one.
                             if sub and frames and not feed and "<" not in tail:
                                 frames[-1][1] = True
                         k += 1
-                if has_subst(stage) and frames:
+                if subst(stage) and frames:
                     frames[-1][1] = True
     return False
 

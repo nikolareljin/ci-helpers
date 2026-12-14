@@ -566,6 +566,24 @@ expect "plain step: secret copy next to a parameter alternate in one word" 1 "$(
 expect "plain step: secret on a |& pipe read back by a substitution" 1 "$(wf_raw '      - env:
           T: ${{ secrets.t }}
         run: printf %s "$T" |& ./deploy "$(cat)"')"
+expect "plain step: secret from a process substitution read back by a substitution" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: ./deploy "$(cat)" < <(printf %s "$T")')"
+expect "plain step: secret from a process substitution into a loop read back" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: while true; do ./deploy "$(cat)"; done < <(printf %s "$T")')"
+expect "plain step: secret on stdin of a function that reads it back" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          f() { ./deploy "$(cat)"; }
+          f <<< "$T"')"
+expect "plain step: function with a substitution, secret on another command" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          f() { ./x "$(date)"; }
+          f
+          g() { ./tool; }
+          g <<< "$T"')"
 expect "plain step: a flag chosen by whether a secret is set" 0 "$(wf_raw '      - env:
           T: ${{ secrets.t }}
         run: ./deploy ${T:+--token-from-env}')"
