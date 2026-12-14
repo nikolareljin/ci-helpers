@@ -174,9 +174,9 @@ their sources, and the workflow carries a copy that a test keeps equal:
 | Go | 1.26, 1.27 | https://endoflife.date/go |
 | Java (Temurin) | 17, 21, 25 | https://endoflife.date/eclipse-temurin |
 
-Java defaults to the LTS lines from 17 up. Java 8 and 11 are still supported
-upstream but fail current Maven and Gradle plugin defaults, and 27 is a
-six-month feature release; list them in `versions` to test them.
+Java defaults to the LTS lines from 17 up, 17 being `java.yml`'s own default.
+Java 8 and 11 are still supported upstream and 27 is a six-month feature
+release; list them in `versions` to test them.
 
 Inputs:
 

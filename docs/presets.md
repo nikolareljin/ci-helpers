@@ -738,7 +738,7 @@ jobs:
     uses: nikolareljin/ci-helpers/.github/workflows/matrix-ci.yml@production
     with:
       language: node
-      # Empty runs the defaults in toolchain-pins.env.
+      # Omit to run every non-EOL version (toolchain-pins.env).
       versions: '["22", "24"]'
       fail_fast: false
 ```
