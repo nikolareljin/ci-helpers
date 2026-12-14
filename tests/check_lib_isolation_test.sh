@@ -631,6 +631,46 @@ expect "plain step: a <( left open at the end of the script is refused" 1 "$(wf_
         run: |
           ./tool < <(printf %s x
           ./other <<< "$T"')"
+expect "plain step: a \$'...' string with \\' does not hide a <(" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          echo $'"'"'it\'"'"'s'"'"'; while true; do ./deploy "$(cat)"; done < <(
+            printf %s "$T"
+          )')"
+expect "plain step: a quote over two lines does not hide a <(" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          echo "a
+          b"; while true; do ./deploy "$(cat)"; done < <(
+            printf %s "$T"
+          )')"
+expect "plain step: a \$( ) in double quotes has its own quotes" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          echo "$(printf '"'"'"'"'"')"; while true; do ./deploy "$(cat)"; done < <(
+            printf %s "$T"
+          )')"
+expect "plain step: a backtick in double quotes has its own quotes" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          echo "`printf '"'"'"'"'"'`"; while true; do ./deploy "$(cat)"; done < <(
+            printf %s "$T"
+          )')"
+expect "plain step: a # after ; starts a comment" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          ./x "$(date)";# see <(
+          ./tool <<< "$T"')"
+expect "plain step: a # after | starts a comment" 0 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          ./x "$(date)" |# see <(
+          ./tool <<< "$T"')"
+expect "plain step: a quote left open at the end of the script is refused" 1 "$(wf_raw '      - env:
+          T: ${{ secrets.t }}
+        run: |
+          ./tool < <(printf %s ")"
+          ./other "$(cat)" <<< "$T"')"
 expect "plain step: function with a substitution, secret on another command" 0 "$(wf_raw '      - env:
           T: ${{ secrets.t }}
         run: |

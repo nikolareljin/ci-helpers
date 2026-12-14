@@ -705,28 +705,62 @@ def calls(text: str, funcs: set[str]) -> bool:
 ASSIGN_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
 
 
-def open_psub(line: str) -> bool:
-    """True when line leaves a `<(` process substitution open. A quoted or
-    commented `<(` or `)` is text: `echo "<("` joins nothing."""
-    stack: list[bool] = []
-    quote, i = "", 0
+def open_psub(line: str, known: bool = True) -> bool:
+    """True when line leaves a `<(` process substitution, a quote, a `$( )`
+    or a backtick open, so the next line belongs to it. Each `$( )` and
+    backtick has its own quote state, also inside double quotes; `$'...'`
+    escapes `\\'`. A `#` at a word start is a comment: `echo "<(" #<(`
+    joins nothing. Not known: the line may start inside a heredoc or a
+    context opened above, so an open quote or `$( )` counts only when the
+    line holds a `<(`."""
+    # One frame per nesting level: [closer, quote, open parens (True for `<(`)].
+    ctx: list[list] = [["", "", []]]
+    i = 0
     while i < len(line):
-        c = line[i]
-        if c == "\\" and quote != "'":
-            i += 2
-            continue
-        if quote:
-            quote = "" if c == quote else quote
+        c, top = line[i], ctx[-1]
+        if top[1] == "'":
+            top[1] = "" if c == "'" else "'"
+        elif c == "\\":
+            i += 1
+        elif top[1] == "$'":
+            top[1] = "" if c == "'" else "$'"
+        elif top[1] == '"' and c == '"':
+            top[1] = ""
+        elif line.startswith("$(", i):
+            ctx.append([")", "", []])
+            i += 1
+        elif c == "`" and not line[i + 1:].strip() and line[i - 1:i].isspace():
+            # A pwsh line continuation, as in a `shell: pwsh` step.
+            pass
+        elif c == "`":
+            if top[0] == "`" and not top[1]:
+                ctx.pop()
+            else:
+                ctx.append(["`", "", []])
+        elif top[1]:
+            pass
+        elif line.startswith("$'", i):
+            top[1] = "$'"
+            i += 1
         elif c in "'\"":
-            quote = c
-        elif c == "#" and not line[i - 1:i].strip():
+            top[1] = c
+        elif c == "#" and (not i or line[i - 1] in " \t;&|()<>"):
             break
         elif c == "(":
-            stack.append(line[i - 1:i] == "<")
-        elif c == ")" and stack:
-            stack.pop()
+            top[2].append(line[i - 1:i] == "<")
+        elif c == ")":
+            if top[2]:
+                top[2].pop()
+            elif top[0] == ")":
+                ctx.pop()
         i += 1
-    return any(stack)
+    psub = any(p for frame in ctx for p in frame[2])
+    rest = len(ctx) > 1 or bool(ctx[0][1])
+    # A heredoc opener leaves its `$(` and quote open until the lines below
+    # its body: `"$(cat <<EOF`. Only a `<(` it leaves open joins.
+    if HEREDOC.search(line):
+        return psub
+    return psub or (rest and (known or "<(" in line))
 
 
 OPENS = {"while", "until", "for", "select", "if", "case", "{"}
@@ -740,15 +774,21 @@ def stdin_subst(lines: list[str], held: set[str]) -> bool:
     body holds one and whose pipe or redirection holds the name (`while
     true; do cmd "$(cat)"; done <<< "$S"`), on one line or over several."""
     joined: list[str] = []
+    # After a heredoc the quote state of a line is not known: its body and
+    # the `)"` that closes a `"$(cat <<EOF` are split from their opener.
+    # known: no heredoc before joined[-1] starts; seen: none so far.
+    known = seen = True
     for line in braced(tuple(lines)):
-        # A pipe at a line end, or a `<(` left open, carries on below.
+        # A pipe at a line end, or a `<(`, quote or `$(` left open, carries on below.
         if joined and (re.search(r"(?<!\|)\|&?\s*$", joined[-1]) or (
-                open_psub(joined[-1]))):
+                open_psub(joined[-1], known))):
             joined[-1] += " " + line
         else:
             joined.append(line)
-    # A `<(` never closed is not a script bash runs: refuse it.
-    if joined and open_psub(joined[-1]):
+            known = seen
+        seen = seen and not HEREDOC.search(line)
+    # A `<(`, quote or `$(` never closed is not a script bash runs: refuse it.
+    if joined and open_psub(joined[-1], known):
         return True
     funcs = sub_functions(" ; ".join(joined))
 
