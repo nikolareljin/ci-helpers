@@ -137,6 +137,13 @@ PY
 echo "ok   distribute-amazon-appstore.yml: the gate sees booleans, the secrets in one step that dry_run skips, no caller code or build tool where they are"
 
 # ------------------------------------------------------------------ the gate
+# The gate runs under en_US.UTF-8, where [A-Za-z] matches an e-acute, so a
+# gate without LC_ALL=C fails the cases below. Without that locale they pass
+# either way, so stop instead.
+if ! env -i PATH=/usr/bin:/bin LC_ALL=en_US.UTF-8 /bin/bash -c '[[ "$1" =~ ^[A-Za-z]$ ]]' _ $'\xc3\xa9' 2>/dev/null; then
+  echo "FAIL locale en_US.UTF-8 is missing or does not widen [A-Za-z]; the LC_ALL=C cases would prove nothing (sudo locale-gen en_US.UTF-8)"
+  exit 1
+fi
 # gate <case> <have-id> <have-secret> <dry> [tag_prefix]
 gate() {
   local c="$1"; rc=0

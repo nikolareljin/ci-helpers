@@ -170,6 +170,13 @@ if st["env"] != {"INPUT_TAG": "${{ inputs.release_tag }}", "INPUT_PREFIX": "${{ 
     sys.exit(f"Resolve tag env is {st['env']}")
 open(sys.argv[2], "w").write(st["run"])
 PY
+# Resolve tag runs under en_US.UTF-8, where [A-Za-z] matches an e-acute, so
+# a step without LC_ALL=C fails the cases below. Without that locale they pass
+# either way, so stop instead.
+if ! env -i PATH=/usr/bin:/bin LC_ALL=en_US.UTF-8 /bin/bash -c '[[ "$1" =~ ^[A-Za-z]$ ]]' _ $'\xc3\xa9' 2>/dev/null; then
+  echo "FAIL locale en_US.UTF-8 is missing or does not widen [A-Za-z]; the LC_ALL=C cases would prove nothing (sudo locale-gen en_US.UTF-8)"
+  exit 1
+fi
 resolve() {  # resolve <release_tag> <tag_prefix>: writes $work/resolve.out and .log
   rc=0; : > "$work/resolve.out"
   env -i PATH=/usr/bin:/bin LC_ALL=en_US.UTF-8 GITHUB_OUTPUT="$work/resolve.out" INPUT_TAG="$1" INPUT_PREFIX="$2" \
