@@ -379,6 +379,10 @@ jobs:
         shell: bash
         run: python3 tests/junit_summary_test.py
 
+      - name: matrix-ci.yml resolves versions strictly and keeps legs apart
+        shell: bash
+        run: python3 tests/matrix_ci_test.py
+
       - name: check_workflow_yaml.py parses only with its unique-key SafeLoader
         shell: bash
         run: python3 tests/check_workflow_yaml_test.py

@@ -725,6 +725,26 @@ jobs:
       java_version: "17"
 ```
 
+## Several versions at once
+
+`node.yml`, `python.yml`, `go.yml` and `java.yml` each test one version.
+[`matrix-ci.yml`](workflows.md#matrix-ciyml) runs one of them once per version,
+in parallel, and by default over every version that is not end-of-life
+upstream:
+
+```yaml
+jobs:
+  node-matrix:
+    uses: nikolareljin/ci-helpers/.github/workflows/matrix-ci.yml@production
+    with:
+      language: node
+      # Omit to run every non-EOL version (toolchain-pins.env).
+      versions: '["22", "24"]'
+      fail_fast: false
+```
+
+Command inputs left empty keep the preset's defaults listed above.
+
 ## Java (Gradle)
 
 Workflow: `.github/workflows/java-gradle.yml`
