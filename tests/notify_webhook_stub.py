@@ -15,10 +15,12 @@ A new CONF_FILE (another "nonce") starts the count again.
 import http.server
 import json
 import os
+import pathlib
 import socketserver
 import sys
 
-port_file, log_file, conf_file = sys.argv[1:4]
+# The three files sit in the test's own temporary directory.
+port_file, log_file, conf_file = (pathlib.Path(a).resolve() for a in sys.argv[1:4])
 state = {"nonce": None, "count": 0}
 
 
@@ -29,11 +31,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length).decode("utf-8", "replace")
-        with open(log_file, "a") as log:
+        with log_file.open("a", encoding="utf-8") as log:
             log.write(json.dumps({"method": "POST", "path": self.path, "headers": dict(self.headers),
                                   "body": body}) + "\n")
-        with open(conf_file) as handle:
-            conf = json.load(handle)
+        conf = json.loads(conf_file.read_text(encoding="utf-8"))
         if conf.get("nonce") != state["nonce"]:
             state["nonce"], state["count"] = conf.get("nonce"), 0
         answers = conf["answers"]
@@ -58,7 +59,7 @@ class Server(socketserver.TCPServer):
 
 
 with Server(("127.0.0.1", 0), Handler) as server:
-    with open(port_file + ".tmp", "w") as handle:
-        handle.write(str(server.server_address[1]))
-    os.replace(port_file + ".tmp", port_file)
+    staged = port_file.with_name(port_file.name + ".tmp")
+    staged.write_text(str(server.server_address[1]), encoding="utf-8")
+    os.replace(staged, port_file)
     server.serve_forever()
