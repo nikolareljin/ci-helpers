@@ -135,6 +135,48 @@ check("test_command" not in jobs["go"]["with"], "go: passes test_command, droppi
 check("inputs.test_command == ''" in jobs["go"]["if"] and "inputs.test_command != ''" in jobs["go-custom-test"]["if"],
       "go jobs do not split on test_command")
 
+# Forwarding: each leg passes every matrix-ci input its preset declares, and
+# the preset inputs it does not pass are the ones the docs name as not
+# forwarded. Without this, dropping `cache: ${{ inputs.cache }}` from a leg
+# passed every check above.
+OWN = {"language", "versions", "fail_fast"}
+NOT_FORWARDED = {"run_audit", "modules", "e2e_command", "docker_command"}
+docs = (ROOT / "docs/workflows.md").read_text()
+section = docs.split("## matrix-ci.yml", 1)[-1].split("\n## ", 1)[0]
+for name in NOT_FORWARDED:
+    check("`%s`" % name in section, "docs/workflows.md matrix-ci.yml does not say `%s` is not forwarded" % name)
+for name, preset in presets.items():
+    with_ = jobs[name]["with"]
+    pinputs = yaml.safe_load((WF / preset).read_text())[True]["workflow_call"]["inputs"]
+    want = {version_key[preset]} | ((set(inputs) - OWN) & set(pinputs))
+    if name == "go":
+        want.discard("test_command")
+    check(set(with_) == want, "%s: forwards %s, want %s" % (name, sorted(set(with_)), sorted(want)))
+    for key in set(pinputs) - want - {"test_command"}:
+        check(key in NOT_FORWARDED, "%s: %s's input %s is neither forwarded nor documented as not forwarded"
+              % (name, preset, key))
+    for key in set(with_) & (set(inputs) - OWN):
+        if not key.endswith("_command") and key != "concurrency_key":
+            check(with_[key] == "${{ inputs.%s }}" % key, "%s: %s is %r" % (name, key, with_[key]))
+
+# Every language job runs for real in a self-test suite, and one call passes
+# fail_fast: true so the boolean reaches strategy.fail-fast on a live run.
+calls = []
+for suite in ("self-test.yml", "self-test-web.yml", "self-test-compiled.yml"):
+    for jname, job in yaml.safe_load((WF / suite).read_text())["jobs"].items():
+        if job.get("uses") == "./.github/workflows/matrix-ci.yml":
+            calls.append((suite, jname, job.get("with") or {}))
+reached = set()
+for _, _, w in calls:
+    lang = w.get("language")
+    if lang == "go":
+        reached.add("go-custom-test" if w.get("test_command") else "go")
+    elif lang:
+        reached.add(lang)
+    check(bool(w.get("concurrency_key")), "self-test matrix-ci call without concurrency_key: %s" % w)
+check(reached == set(presets), "matrix-ci jobs with no self-test leg: %s" % sorted(set(presets) - reached))
+check(any(w.get("fail_fast") is True for _, _, w in calls), "no self-test leg passes fail_fast: true")
+
 # No called workflow uploads an artifact, so legs cannot collide on a name.
 for f in ("ci.yml", "node.yml", "python.yml", "go.yml", "java.yml"):
     check("upload-artifact" not in (WF / f).read_text(),

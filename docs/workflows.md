@@ -195,8 +195,9 @@ Outputs:
 - `versions`: the JSON array the matrix ran, compact (`["1.26","1.27"]`).
 
 The called presets upload no artifacts, so legs cannot collide on an artifact
-name. `run_audit` and Go's `modules` are not forwarded; call the preset
-directly for those.
+name. `run_audit`, `e2e_command`, `docker_command` and Go's `modules` are not
+forwarded, as they do not depend on the version; call the preset directly for
+those.
 
 ## pr-gate.yml
 

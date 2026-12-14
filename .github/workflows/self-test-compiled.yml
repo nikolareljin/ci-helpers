@@ -138,6 +138,54 @@ jobs:
           test "$VERSIONS" = '["1.26","1.27"]' || { echo "::error::matrix ran ${VERSIONS}"; exit 1; }
           echo "matrix-ci ran 1.26 and 1.27"
 
+  # The node, python and java jobs, each on two versions with the presets'
+  # defaults, so the `||` fallbacks run too. extra_command checks the leg got
+  # one of the listed versions. The node leg also passes fail_fast: true.
+  matrix-ci-node:
+    uses: ./.github/workflows/matrix-ci.yml
+    with:
+      language: node
+      versions: '["24", "26"]'
+      fail_fast: true
+      working_directory: tests/fixtures/node-app
+      concurrency_key: matrix-ci-node
+      extra_command: >-
+        node --version | grep -E '^v(24|26)[.]'
+
+  matrix-ci-python:
+    uses: ./.github/workflows/matrix-ci.yml
+    with:
+      language: python
+      versions: '["3.13", "3.15"]'
+      working_directory: tests/fixtures/python-install
+      concurrency_key: matrix-ci-python
+      extra_command: >-
+        python -c 'import sys, six; print(sys.version)' | grep -E '^3[.](13|15)[.]'
+
+  matrix-ci-java:
+    uses: ./.github/workflows/matrix-ci.yml
+    with:
+      language: java
+      versions: '["17", "25"]'
+      working_directory: tests/fixtures/jvm-maven
+      concurrency_key: matrix-ci-java
+      extra_command: >-
+        test -f target/jvm-maven-fixture-0.0.1.jar
+        && java -version 2>&1 | grep -E 'version "(17|25)[".]'
+
+  # A caller test_command takes the go-custom-test job. The marker shows the
+  # caller's command ran instead of go.yml's default.
+  matrix-ci-go-custom-test:
+    uses: ./.github/workflows/matrix-ci.yml
+    with:
+      language: go
+      versions: '["1.27"]'
+      working_directory: tests/fixtures/go-new
+      concurrency_key: matrix-ci-go-custom-test
+      test_command: go test ./... && touch custom-test-ran
+      extra_command: >-
+        test -f custom-test-ran && go env GOVERSION | grep -E '^go1[.]27([.]|$)'
+
   # The anti-drift gate, driven against a tree built to be broken. A gate whose
   # failing direction is never exercised is the same shape as the C# preset that
   # looked correct because nothing had ever called it -- so this asserts the
