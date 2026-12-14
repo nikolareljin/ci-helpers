@@ -521,6 +521,86 @@ jobs:
         shell: bash
         run: python3 tests/dependabot_automerge_decisions.py
 
+  # changed-paths on this run's own event, from the default depth-1 checkout,
+  # and on a repository built at run time where the answer is known.
+  changed-paths-reports-what-changed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: The script against temp repositories
+        shell: bash
+        run: python3 tests/changed_paths_test.py
+
+      - name: A fixture with one change under apps/web
+        shell: bash
+        run: |
+          set -euo pipefail
+          fx="${RUNNER_TEMP}/changed-paths"
+          git init -q -b main "$fx"
+          cd "$fx"
+          export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+          mkdir -p apps/web apps/api
+          echo 1 > apps/web/a.ts; echo 1 > apps/api/b.go
+          git add . && git commit -q -m base
+          echo "FIXTURE_BASE=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          echo 2 > "apps/web/a b.ts"
+          git add . && git commit -q -m change
+          echo "FIXTURE=$fx" >> "$GITHUB_ENV"
+
+      - name: Matching change
+        id: web
+        uses: ./.github/actions/changed-paths
+        with:
+          working_directory: ${{ env.FIXTURE }}
+          base: ${{ env.FIXTURE_BASE }}
+          paths: |
+            apps/web/**
+            !apps/web/**/*.md
+
+      - name: No matching change
+        id: api
+        uses: ./.github/actions/changed-paths
+        with:
+          working_directory: ${{ env.FIXTURE }}
+          base: ${{ env.FIXTURE_BASE }}
+          paths: apps/api/**
+
+      - name: This run's own event, from a depth-1 checkout
+        id: own
+        uses: ./.github/actions/changed-paths
+        with:
+          paths: |
+            **
+
+      - name: The outputs are what the fixture holds
+        shell: bash
+        env:
+          WEB_CHANGED: ${{ steps.web.outputs.changed }}
+          WEB_FILES: ${{ steps.web.outputs.changed_files }}
+          WEB_JSON: ${{ steps.web.outputs.changed_files_json }}
+          API_CHANGED: ${{ steps.api.outputs.changed }}
+          API_FILES: ${{ steps.api.outputs.changed_files }}
+          OWN_CHANGED: ${{ steps.own.outputs.changed }}
+          OWN_ALL: ${{ steps.own.outputs.all_changed }}
+          OWN_BASE: ${{ steps.own.outputs.base }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          fail=0
+          [[ "$WEB_CHANGED" == true && "$WEB_FILES" == "apps/web/a b.ts" ]] || { echo "::error::web: $WEB_CHANGED [$WEB_FILES]"; fail=1; }
+          [[ "$WEB_JSON" == '["apps/web/a b.ts"]' ]] || { echo "::error::web json: $WEB_JSON"; fail=1; }
+          [[ "$API_CHANGED" == false && -z "$API_FILES" ]] || { echo "::error::api: $API_CHANGED [$API_FILES]"; fail=1; }
+          # A pull request or a push to main has a base the action can fetch:
+          # it must find a merge-base, not fall back to everything.
+          if [[ "$EVENT_NAME" == pull_request || "$EVENT_NAME" == push ]]; then
+            [[ "$OWN_ALL" == false && "$OWN_BASE" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::own event: all_changed=$OWN_ALL base=$OWN_BASE"; fail=1; }
+          fi
+          [[ "$OWN_CHANGED" == true || "$OWN_CHANGED" == false ]] || { echo "::error::own changed: $OWN_CHANGED"; fail=1; }
+          exit "$fail"
+
   # And its decision table. Three of the four paths skip the tag check, and
   # until now nothing tested which path a branch takes.
   release-tag-gate-decides-correctly:

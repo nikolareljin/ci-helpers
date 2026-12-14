@@ -199,7 +199,7 @@ Instead:
 - inside each action under `.github/actions`, every step sets those blanks
   too, for a caller that uses the action directly. The Linux and macOS
   actions (`macos-sign`, `trivy-scan`, `wp-plugin-check`,
-  `pimcore-bundle-check`) name their shell as `/bin/bash --noprofile
+  `pimcore-bundle-check`, `changed-paths`) name their shell as `/bin/bash --noprofile
   --norc -e -o pipefail {0}`; the actions callers also run on Windows (the
   gitleaks, foxguard and data-safety scans, `publication-guard`,
   `check-release-tag`, `semver-compare`, `windows-sign`) keep `bash`, or
