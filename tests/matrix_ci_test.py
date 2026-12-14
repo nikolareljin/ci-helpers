@@ -79,7 +79,7 @@ refused = [
     ("node", '[""]'), ("node", '[" 22"]'), ("node", '["22 "]'), ("node", '["lts/*"]'),
     ("go", '["go.mod"]'), ("node", '["22", "22"]'), ("node", '["1.2.3.4"]'),
     ("node", '["22\\n24"]'), ("node", '["2\\u00002"]'), ("node", '["22\\t"]'), ("node", '["22$(id)"]'), ("node", '["v22"]'),
-    ("node", '["12345"]'), ("node", '["٢٢"]'), ("node", '["２２"]'),
+    ("node", '["12345"]'), ("node", json.dumps(["\u0662\u0662"])), ("node", json.dumps(["\uff12\uff12"])),
     ("node", "not json"), ("ruby", '["3.3"]'), ("Node", ""), ("", ""),
     ("node", json.dumps([str(i) for i in range(1, 18)])),
 ]
