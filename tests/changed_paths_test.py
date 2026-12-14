@@ -200,6 +200,17 @@ class GlobTest(unittest.TestCase):
         self.assertEqual(text.split("\n"), kept)
         self.assertEqual(self.cp.file_lists(["a", "b"]), ("a\nb", '["a", "b"]', False))
 
+    def test_non_utf8_name_is_escaped(self):
+        # A name that is not UTF-8 must not reach GITHUB_OUTPUT as raw bytes:
+        # the runner would replace them and the JSON would name another file.
+        name = "d/a" + b"\xff".decode("utf-8", "surrogateescape")
+        text, js, truncated = self.cp.file_lists([name, "b"])
+        self.assertFalse(truncated)
+        js.encode("utf-8")
+        text.encode("utf-8")
+        self.assertEqual(json.loads(js), [name, "b"])
+        self.assertEqual(json.loads(text.split("\n")[0]), name)
+
     def test_empty_is_everything(self):
         self.assertTrue(self.sel("", "a/b/c"))
 

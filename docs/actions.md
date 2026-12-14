@@ -62,9 +62,9 @@ Inputs:
 Outputs:
 
 - `changed`: `true` or `false`
-- `changed_files`: matching files, one per line. A name holding a newline or
-  a carriage return, or starting with `"`, is written as a JSON string
-  (`"a\nb"`).
+- `changed_files`: matching files, one per line. A name holding a newline,
+  a carriage return or a byte that is not UTF-8, or starting with `"`, is
+  written as a JSON string (`"a\nb"`, `"a\udcff"`).
 - `changed_files_json`: the same files as a JSON array, exact for any name
 - `all_changed`: `true` when every file counts as changed (see below)
 - `base`: the merge-base the diff started from

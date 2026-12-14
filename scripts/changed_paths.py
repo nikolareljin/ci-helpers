@@ -16,8 +16,9 @@ The diff is `git diff <merge-base> HEAD`. When no merge-base can be found
 history), every tracked file counts as changed and `changed` is true: the
 action fails toward running CI, never toward skipping it.
 
-Outputs: changed, changed_files (newline list; a name holding a newline or
-a carriage return, or starting with `"`, is written as a JSON string), changed_files_json,
+Outputs: changed, changed_files (newline list; a name holding a newline,
+a carriage return or a byte that is not UTF-8, or starting with `"`, is written
+as a JSON string), changed_files_json,
 all_changed, base, truncated. Each file list is cut to OUTPUT_LIMIT bytes, under
 the runner's 1 MB output cap; `truncated` is then true. `changed` is computed
 from the full list and never cut.
@@ -264,10 +265,22 @@ def merge_base(git: Git, base: str, head: str, depth: int) -> str | None:
     return mb if mb and SHA.match(mb) else None
 
 
+# A byte that is not UTF-8 decodes to a lone surrogate (surrogateescape).
+SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def js(value) -> str:
+    """JSON with a lone surrogate written as a `\\u` escape, so the output
+    stays UTF-8 and json.loads returns the same name."""
+    return SURROGATE.sub(lambda m: f"\\u{ord(m.group()):04x}",
+                         json.dumps(value, ensure_ascii=False))
+
+
 def quote(name: str) -> str:
-    if "\n" not in name and "\r" not in name and not name.startswith('"'):
+    if ("\n" not in name and "\r" not in name and not name.startswith('"')
+            and not SURROGATE.search(name)):
         return name
-    return json.dumps(name, ensure_ascii=False)
+    return js(name)
 
 
 def file_lists(hits: list[str]) -> tuple[str, str, bool]:
@@ -278,12 +291,12 @@ def file_lists(hits: list[str]) -> tuple[str, str, bool]:
     text_len, json_len, n = 0, 2, 0
     for name in hits:
         t = size(quote(name)) + (1 if n else 0)
-        j = size(json.dumps(name, ensure_ascii=False)) + (2 if n else 0)
+        j = size(js(name)) + (2 if n else 0)
         if text_len + t > OUTPUT_LIMIT or json_len + j > OUTPUT_LIMIT:
             break
         text_len, json_len, n = text_len + t, json_len + j, n + 1
     kept = hits[:n]
-    return ("\n".join(quote(f) for f in kept), json.dumps(kept, ensure_ascii=False),
+    return ("\n".join(quote(f) for f in kept), js(kept),
             n < len(hits))
 
 
@@ -348,14 +361,14 @@ def main() -> int:
 
     hits = sorted(set(f for f in files if selected(f, rules)))
     changed = all_changed or bool(hits)
-    text, js, truncated = file_lists(hits)
+    text, text_json, truncated = file_lists(hits)
     if truncated:
         print(f"::warning::changed-paths: file lists cut to {OUTPUT_LIMIT} bytes; "
               "changed is still exact")
     write_outputs({
         "changed": "true" if changed else "false",
         "changed_files": text,
-        "changed_files_json": js,
+        "changed_files_json": text_json,
         "all_changed": "true" if all_changed else "false",
         "base": mb or "",
         "truncated": "true" if truncated else "false",
