@@ -118,14 +118,20 @@ def check_publication_check(root: Path) -> list[str]:
     out: list[str] = []
     rel = ".github/actions/publication-check/package-lock.json"
     lock = json.loads((root / rel).read_text(encoding="utf-8"))
-    for key, entry in sorted((lock.get("packages") or {}).items()):
-        entry = entry or {}
+    packages = lock.get("packages") if isinstance(lock, dict) else None
+    if not isinstance(packages, dict):
+        raise ValueError(f"{rel}: no \"packages\" object")
+    for key, entry in sorted(packages.items()):
+        if not isinstance(entry, dict):
+            raise ValueError(f"{rel}: {key} is not an object")
         # An npm alias ("x": "npm:minimatch@...") keeps the real name in "name".
         name = entry.get("name") or key.rsplit("node_modules/", 1)[-1]
+        if not isinstance(name, str):
+            raise ValueError(f"{rel}: {key} has a non-string name {name!r}")
         if name not in PUBLICATION_CHECK_ADVISORIES:
             continue
         version = entry.get("version")
-        if not version:
+        if not isinstance(version, str) or not version:
             raise ValueError(f"{rel}: {key} has no version (a link or local path?);"
                              f" lock {name} from the registry")
         affected, fixed = PUBLICATION_CHECK_ADVISORIES[name]
@@ -146,7 +152,7 @@ def main() -> int:
         pins = read_pins(root / "toolchain-pins.env")
         findings = (check_fastlane(root, pins) + check_wrangler(root, pins)
                     + check_publication_check(root))
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         print(f"check_toolchain_lockfiles: {exc}", file=sys.stderr)
         return 2
     for f in findings:

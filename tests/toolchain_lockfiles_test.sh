@@ -104,6 +104,26 @@ json.dump(d, open(p, "w"))
 EOF
 expect "linked glob" 2 "node_modules/glob has no version"
 
+# Malformed entries exit 2 with a message, not a traceback.
+mangle() {
+  fresh; python3 - "$work/t/$pc" "$1" <<'EOF'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p))
+exec(sys.argv[2])
+json.dump(d, open(p, "w"))
+EOF
+}
+mangle 'd["packages"]["node_modules/x"] = {"name": ["minimatch"], "version": "1.0.0"}'
+expect "list name" 2 "node_modules/x has a non-string name"
+mangle 'd["packages"]["node_modules/x"] = "minimatch"'
+expect "entry not an object" 2 "node_modules/x is not an object"
+mangle 'd["packages"]["node_modules/minimatch"] = {"version": 9}'
+expect "numeric version" 2 "node_modules/minimatch has no version"
+mangle 'd["packages"] = ["x"]'
+expect "packages not an object" 2 'no "packages" object'
+fresh; python3 -c 'print("[" * 100000 + "]" * 100000)' > "$work/t/$pc"
+expect "deep nesting" 2 "check_toolchain_lockfiles:"
+
 # A missing file is exit 2, not a pass.
 fresh; rm "$work/t/scripts/wrangler/package-lock.json"
 expect "missing lockfile" 2 "check_toolchain_lockfiles:"
