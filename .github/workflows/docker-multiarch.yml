@@ -19,7 +19,7 @@ on:
         type: string
         default: "linux/amd64,linux/arm64"
       dockerfile:
-        description: Path to the Dockerfile (relative to context)
+        description: "Path to the Dockerfile, as docker build --file takes it: from the repository root, not from context. Empty: Dockerfile in context"
         type: string
         default: "Dockerfile"
       context:

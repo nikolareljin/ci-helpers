@@ -6827,7 +6827,7 @@ Inputs:
 | `tag` | no | `""` | Primary image tag. Empty: the version in a `release/X.Y.Z` branch or an `X.Y.Z` or `vX.Y.Z` tag ref |
 | `tag_suffix` | no | `""` | Appended to the primary tag, e.g. `-rc.4` |
 | `platforms` | no | `linux/amd64,linux/arm64` | Comma-separated platform list |
-| `dockerfile` | no | `Dockerfile` | Path to Dockerfile |
+| `dockerfile` | no | `Dockerfile` | Path to the Dockerfile from the repository root, as `docker build --file` takes it, not from `context`. Empty: `Dockerfile` in `context` |
 | `context` | no | `"."` | Build context |
 | `build_args` | no | `""` | Newline-separated `KEY=VALUE` build args |
 | `push_latest` | no | `false` | Also tag and push `:latest` |
@@ -6892,14 +6892,18 @@ warning and pushes.
 
 The workflow has no trigger of its own. The caller's `on:` decides which
 branches and tags run it; `publish_ref_pattern` decides which of those runs
-push, and the others build and scan only. The calling job grants `contents:
-read` and `packages: write`: the `push` job declares `packages: write`, and
-GitHub refuses a caller that grants less, whatever the registry.
+push, and the others build and scan only. A run on `pull_request` pushes
+like any other, the image of the merge commit under the tag of the head
+branch: give it `dry_run` or a `publish_ref_pattern` unless that is wanted.
+
+The calling job grants `contents: read` and `packages: write`: the `push`
+job declares `packages: write`, and GitHub refuses a caller that grants
+less, whatever the registry.
 
 Inputs:
 
 - `image_name` (string, required) - the Docker Hub repository, `namespace/name`, with no tag. A leading `docker.io/` is accepted. Lowered before the push
-- `tag` (string, default `""`) - the primary tag, such as `1.2.3`. Empty: the version in the ref, from a `release/X.Y.Z` branch (or a pull request from one) or an `X.Y.Z` or `vX.Y.Z` tag. Any other ref fails the `build` job before the build; pass the tag there
+- `tag` (string, default `""`) - the primary tag, such as `1.2.3`. Empty: the version in the ref, from a `release/X.Y.Z` or `release/vX.Y.Z` branch (or a pull request from one) or an `X.Y.Z` or `vX.Y.Z` tag. Any other ref fails the `build` job before the build; pass the tag there
 - `tag_suffix` (string, default `""`) - appended to the primary tag: `-rc.4` pushes `1.2.3-rc.4`
 - `push_latest` (boolean, default `false`) - also push `latest`
 - `tag_sha` (boolean, default `false`) - also push `sha-<first 7 characters of github.sha>`
@@ -6907,7 +6911,7 @@ Inputs:
 - `extra_tags` (string, default `""`) - more tags for the same image, separated by commas or line breaks
 - `publish_ref_pattern` (string, default `""`) - an extended regular expression matched against the whole of `github.ref`, such as `refs/heads/main|refs/tags/.*`. On any other ref the image is built and scanned and nothing is pushed. Empty: every ref pushes
 - `dry_run` (boolean, default `false`) - build and scan; no image layout uploaded, no registry login and no push
-- `dockerfile` (string, default `Dockerfile`) - relative to `context`
+- `dockerfile` (string, default `""`) - the Dockerfile, as `docker build --file` takes it: a path from the repository root, not from `context`. Empty: `Dockerfile` in `context`
 - `context` (string, default `.`)
 - `build_args` (string, default `""`) - newline-delimited `ARG=VALUE` pairs. Not for secrets: on a public repository the provenance attestation publishes every value
 - `platforms` (string, default `linux/amd64,linux/arm64`)

@@ -5,8 +5,9 @@
 #              on. Reads no file and no secret, and starts no network call.
 #              The primary tag is TAG, or with TAG empty the version in the
 #              ref: `release/X.Y.Z` (a branch, or the head of a pull request)
-#              and the tags `X.Y.Z` and `vX.Y.Z` give `X.Y.Z`. TAG_SUFFIX is
-#              appended to it. Every tag must be a valid image tag.
+#              and the tags `X.Y.Z` and `vX.Y.Z` give `X.Y.Z`, and so does
+#              `release/vX.Y.Z`. TAG_SUFFIX is appended to it. Every tag
+#              must be a valid image tag.
 # USAGE: TAG=1.2.3 REF=refs/heads/main bash scripts/docker_publish_plan.sh
 # ENVIRONMENT:
 #   TAG                  Primary tag. Empty: read from the ref.
@@ -94,10 +95,11 @@ if [[ -z "$primary" ]]; then
     if [[ "$branch" == release/* ]]; then version="${branch#release/}"; fi
   elif [[ "${REF_TYPE:-}" == tag ]]; then
     version="${REF_NAME:-}"
-    if [[ "$version" =~ ^v[0-9] ]]; then version="${version#v}"; fi
   fi
+  # release/v1.2.3 and the tag v1.2.3 both name 1.2.3.
+  if [[ "$version" =~ ^v[0-9] ]]; then version="${version#v}"; fi
   [[ "$version" =~ $version_re ]] \
-    || die "tag is empty and the ref '${HEAD_REF:-${REF_NAME:-}}' is not release/X.Y.Z, X.Y.Z or vX.Y.Z; pass tag."
+    || die "tag is empty and the ref '${HEAD_REF:-${REF_NAME:-}}' is not a release/X.Y.Z branch or an X.Y.Z or vX.Y.Z tag; pass tag."
   primary="$version"
 fi
 primary="${primary}${TAG_SUFFIX:-}"

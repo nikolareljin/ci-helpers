@@ -63,9 +63,11 @@ on:
       dry_run:
         type: boolean
         default: false
+      # The Dockerfile, as `docker build --file` takes it: a path from the
+      # repository root, not from `context`. Empty: `Dockerfile` in `context`.
       dockerfile:
         type: string
-        default: "Dockerfile"
+        default: ""
       context:
         type: string
         default: "."

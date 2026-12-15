@@ -177,6 +177,8 @@ expect_plan() {
 expect_plan "a given tag is the only tag, and is pushed" 0 1.2.3 true TAG=1.2.3 REF=refs/heads/main REF_NAME=main REF_TYPE=branch
 expect_plan "push_latest adds latest, as before" 0 1.2.3,latest true TAG=1.2.3 PUSH_LATEST=true
 expect_plan "a release branch gives its version" 0 1.2.3 true REF=refs/heads/release/1.2.3 REF_NAME=release/1.2.3 REF_TYPE=branch
+expect_plan "release/vX.Y.Z gives the version without the v" 0 1.2.3-rc1 true REF_NAME=release/v1.2.3-rc1 REF_TYPE=branch
+expect_plan "a branch that only looks like a version is refused" 2 "" "" REF_NAME=1.2.3 REF_TYPE=branch
 expect_plan "a pull request from a release branch gives its version" 0 3.1.0 true REF=refs/pull/7/merge REF_NAME=7/merge REF_TYPE=branch HEAD_REF=release/3.1.0
 expect_plan "a v tag gives the version without the v" 0 2.0.0 true REF=refs/tags/v2.0.0 REF_NAME=v2.0.0 REF_TYPE=tag
 expect_plan "a bare version tag" 0 2.0.0-beta.1 true REF=refs/tags/2.0.0-beta.1 REF_NAME=2.0.0-beta.1 REF_TYPE=tag
