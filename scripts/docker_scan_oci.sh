@@ -6,8 +6,9 @@
 #              platform image in the layout is scanned: Trivy reads only the
 #              first image of a layout, so each platform gets a layout of
 #              its own, an index.json naming that one manifest beside a link
-#              to the same blobs. Attestation manifests are not images and
-#              are skipped. The scan runs with --skip-db-update
+#              to the same blobs. An attestation manifest is skipped only
+#              when its layers are all in-toto statements and it refers to
+#              an image of the same index; else the layout is refused. The scan runs with --skip-db-update
 #              --offline-scan against the database install_trivy.sh
 #              --download-db fetched, and reads no registry.
 # USAGE: LAYOUT=dir TRIVY_PATH=/path/trivy CACHE_DIR=dir bash scripts/docker_scan_oci.sh
@@ -120,6 +121,7 @@ if not isinstance(m, list) or len(m) != 1 or not isinstance(m[0], dict):
 first = blob(m[0])
 kind = m[0].get("mediaType") or (first.get("mediaType") if isinstance(first, dict) else None)
 out = []
+atts = []
 if kind in IMAGE:
     out.append(("image", m[0]))
 elif kind in INDEX:
@@ -133,7 +135,11 @@ elif kind in INDEX:
         plat = c.get("platform") if isinstance(c.get("platform"), dict) else {}
         # buildx lists a provenance or SBOM attestation as a manifest of
         # platform unknown/unknown with this annotation. It is not an image.
+        # The annotation alone is not trusted: the manifest must carry only
+        # in-toto layers and refer to an image of this index, or it is an
+        # image that would be pushed and never scanned.
         if ann.get("vnd.docker.reference.type") == "attestation-manifest":
+            atts.append(c)
             continue
         # Without that annotation an unknown/unknown manifest is refused, not
         # skipped: skipped, it would be pushed and never scanned.
@@ -148,6 +154,18 @@ elif kind in INDEX:
         out.append(("/".join(x for x in (os_, arch, var) if x), c))
 else:
     sys.exit(f"index.json names a manifest of type {kind!r}")
+if not out:
+    sys.exit("the layout holds no platform image to scan")
+scanned = {d.get("digest") for _, d in out}
+for c in atts:
+    body = blob(c)
+    layers = body.get("layers") if isinstance(body, dict) else None
+    if not isinstance(layers, list) or not layers or not all(
+            isinstance(l, dict) and isinstance(l.get("mediaType"), str)
+            and l["mediaType"].startswith("application/vnd.in-toto+") for l in layers):
+        sys.exit("an attestation-manifest entry holds a layer that is not an in-toto statement")
+    if c["annotations"].get("vnd.docker.reference.digest") not in scanned:
+        sys.exit("an attestation-manifest entry refers to no image in the index")
 for label, desc in out:
     keep = {k: desc[k] for k in ("mediaType", "digest", "size", "platform") if k in desc}
     keep.setdefault("mediaType", IMAGE[0])

@@ -231,6 +231,13 @@ image() {  # image <text>: a config, a layer and a manifest; prints the manifest
   printf '{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"digest":"sha256:%s"},"layers":[{"digest":"sha256:%s"}]}' "$c" "$l" > "$work/blob.in"
   blob
 }
+attest() {  # attest <text>: a manifest of one in-toto layer, as buildx writes; prints its hex
+  local c l
+  echo '{}' > "$work/blob.in"; c="$(blob)"
+  echo "statement $1" > "$work/blob.in"; l="$(blob)"
+  printf '{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"digest":"sha256:%s"},"layers":[{"mediaType":"application/vnd.in-toto+json","digest":"sha256:%s"}]}' "$c" "$l" > "$work/blob.in"
+  blob
+}
 M='application/vnd.oci.image.manifest.v1+json'
 I='application/vnd.oci.image.index.v1+json'
 top() {  # top <mediaType> <hex>: oci-layout and index.json of $work/build
@@ -244,13 +251,13 @@ mk_layout() {  # mk_layout multi|noimg|single
   rm -rf "$work/build"; mkdir -p "$work/build"
   case "$1" in
     multi)
-      a="$(image amd64)"; b="$(image arm64)"; t="$(image attestation)"
+      a="$(image amd64)"; b="$(image arm64)"; t="$(attest attestation)"
       echo "$a" > "$work/digest.amd64"; echo "$b" > "$work/digest.arm64"; echo "$t" > "$work/digest.att"
-      printf '{"schemaVersion":2,"mediaType":"%s","manifests":[{"mediaType":"%s","digest":"sha256:%s","size":1,"platform":{"architecture":"amd64","os":"linux"}},{"mediaType":"%s","digest":"sha256:%s","size":1,"platform":{"architecture":"arm64","os":"linux"}},{"mediaType":"%s","digest":"sha256:%s","size":1,"annotations":{"vnd.docker.reference.type":"attestation-manifest"},"platform":{"architecture":"unknown","os":"unknown"}}]}' \
-        "$I" "$M" "$a" "$M" "$b" "$M" "$t" > "$work/blob.in"
+      printf '{"schemaVersion":2,"mediaType":"%s","manifests":[{"mediaType":"%s","digest":"sha256:%s","size":1,"platform":{"architecture":"amd64","os":"linux"}},{"mediaType":"%s","digest":"sha256:%s","size":1,"platform":{"architecture":"arm64","os":"linux"}},{"mediaType":"%s","digest":"sha256:%s","size":1,"annotations":{"vnd.docker.reference.type":"attestation-manifest","vnd.docker.reference.digest":"sha256:%s"},"platform":{"architecture":"unknown","os":"unknown"}}]}' \
+        "$I" "$M" "$a" "$M" "$b" "$M" "$t" "$a" > "$work/blob.in"
       x="$(blob)"; top "$I" "$x"; mv "$work/build" "$work/multi" ;;
     noimg)
-      t="$(image attestation)"
+      t="$(attest attestation)"
       printf '{"schemaVersion":2,"mediaType":"%s","manifests":[{"mediaType":"%s","digest":"sha256:%s","size":1,"annotations":{"vnd.docker.reference.type":"attestation-manifest"},"platform":{"architecture":"unknown","os":"unknown"}}]}' \
         "$I" "$M" "$t" > "$work/blob.in"
       x="$(blob)"; top "$I" "$x"; mv "$work/build" "$work/noimg" ;;
@@ -259,6 +266,16 @@ mk_layout() {  # mk_layout multi|noimg|single
       printf '{"schemaVersion":2,"mediaType":"%s","manifests":[{"mediaType":"%s","digest":"sha256:%s","size":1,"platform":{"architecture":"amd64","os":"linux"}},{"mediaType":"%s","digest":"sha256:%s","size":1,"platform":{"architecture":"unknown","os":"unknown"}}]}' \
         "$I" "$M" "$a" "$M" "$t" > "$work/blob.in"
       x="$(blob)"; top "$I" "$x"; mv "$work/build" "$work/unknown" ;;
+    disguised)  # an image annotated as an attestation of the amd64 image
+      a="$(image amd64)"; t="$(image hidden)"
+      printf '{"schemaVersion":2,"mediaType":"%s","manifests":[{"mediaType":"%s","digest":"sha256:%s","size":1,"platform":{"architecture":"amd64","os":"linux"}},{"mediaType":"%s","digest":"sha256:%s","size":1,"annotations":{"vnd.docker.reference.type":"attestation-manifest","vnd.docker.reference.digest":"sha256:%s"},"platform":{"architecture":"unknown","os":"unknown"}}]}' \
+        "$I" "$M" "$a" "$M" "$t" "$a" > "$work/blob.in"
+      x="$(blob)"; top "$I" "$x"; mv "$work/build" "$work/disguised" ;;
+    stray)  # a real attestation that refers to no image of the index
+      a="$(image amd64)"; t="$(attest stray)"
+      printf '{"schemaVersion":2,"mediaType":"%s","manifests":[{"mediaType":"%s","digest":"sha256:%s","size":1,"platform":{"architecture":"amd64","os":"linux"}},{"mediaType":"%s","digest":"sha256:%s","size":1,"annotations":{"vnd.docker.reference.type":"attestation-manifest","vnd.docker.reference.digest":"sha256:%064d"},"platform":{"architecture":"unknown","os":"unknown"}}]}' \
+        "$I" "$M" "$a" "$M" "$t" 0 > "$work/blob.in"
+      x="$(blob)"; top "$I" "$x"; mv "$work/build" "$work/stray" ;;
     single)
       x="$(image only)"; echo "$x" > "$work/digest.single"
       top "$M" "$x"; mv "$work/build" "$work/single" ;;
@@ -268,6 +285,8 @@ mk_layout() {  # mk_layout multi|noimg|single
 mk_layout multi
 mk_layout single
 mk_layout unknown
+mk_layout disguised
+mk_layout stray
 
 # The stub Trivy: one line of argv per call, then the manifest digest of the
 # layout it was given. STUB_FIND: a digest that has findings (the exit code
@@ -324,6 +343,16 @@ if [[ "$flags_ok" == 1 && -s "$TRIVY_LOG" ]]; then ok "scan: Trivy runs offline,
 
 # An unknown/unknown manifest is skipped only as the attestation buildx
 # marks: one without the annotation would be pushed and never scanned.
+# The attestation annotation is not trusted on its own: an image under it,
+# or an attestation of no image here, is refused.
+rc="$(run_scan "$work/disguised")"
+if [[ "$rc" == 1 ]] && grep -q "not an in-toto statement" "$work/log"; then
+  ok "scan: an image annotated as an attestation is refused"
+else bad "scan: disguised attestation (rc=$rc)"; sed 's/^/     /' "$work/log"; fi
+rc="$(run_scan "$work/stray")"
+if [[ "$rc" == 1 ]] && grep -q "refers to no image" "$work/log"; then
+  ok "scan: an attestation of no image in the index is refused"
+else bad "scan: stray attestation (rc=$rc)"; sed 's/^/     /' "$work/log"; fi
 rc="$(run_scan "$work/unknown")"
 if [[ "$rc" == 1 ]] && grep -q "unknown/unknown" "$work/log"; then
   ok "scan: an unknown/unknown manifest that is not an attestation is refused"
