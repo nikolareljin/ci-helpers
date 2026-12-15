@@ -14,8 +14,9 @@ the caller did not choose in the workflow file:
   ollama take any URL), unless ALLOW_ENDPOINT is `true`.
 - a `prompts` path that is absolute, has a `..` segment, or resolves
   outside ROOT: docforge sends the prompt file to the provider.
-- a symlink under SRC that resolves outside ROOT: docforge follows it and
-  puts the file in the context it sends, such as /proc/self/environ.
+- a symlink under SRC to a directory, or one that resolves outside SRC:
+  docforge follows it and puts the file in the context it sends, such as
+  /proc/self/environ or a file of the checkout outside SRC.
 - a config file that is not a regular file inside ROOT.
 
 Exit 0 when nothing is refused, 1 with one message per finding, 2 on usage.
@@ -50,8 +51,12 @@ def check(root, src, config, allow):
         dirnames[:] = [d for d in dirnames if not (dirpath == src and d == ".git")]
         for name in dirnames + filenames:
             p = os.path.join(dirpath, name)
-            if os.path.islink(p) and not inside(p, root):
-                errs.append(f"'{os.path.relpath(p, root)}' is a symlink that resolves outside the checkout; docforge would read it.")
+            if not os.path.islink(p):
+                continue
+            if os.path.isdir(p):
+                errs.append(f"'{os.path.relpath(p, root)}' is a symlink to a directory; docforge would read through it.")
+            elif not inside(p, src):
+                errs.append(f"'{os.path.relpath(p, root)}' is a symlink that resolves outside the source directory; docforge would read it.")
 
     path = None
     if config:

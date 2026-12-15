@@ -485,16 +485,25 @@ refused_gen g15 "prompts.developer 'prompt.md'" SOURCE_DIRS=services/api OUTPUT_
 rm "$src/prompt.md"; conf ok > "$src/services/api/.docforge.yml"
 conf ok > "$src/.docforge.yml"
 ln -s /proc/self/environ "$src/services/NOTES.md"
-refused_gen g16 "'services/NOTES.md' is a symlink that resolves outside the checkout" ALLOW_CUSTOM_ENDPOINT=true
+refused_gen g16 "'services/NOTES.md' is a symlink that resolves outside the source directory" ALLOW_CUSTOM_ENDPOINT=true
 rm "$src/services/NOTES.md"
 ln -s README.md "$src/LINKED.md"
 gen g17
 if [[ "$rc" != 0 ]]; then bad "generate with a symlink inside the checkout: exit $rc"; show g17; fi
 rm "$src/LINKED.md"
+# From a source directory, the rest of the checkout is outside it too.
+mkdir -p "$src/other"; printf 'token\n' > "$src/secret.txt"; printf 'x\n' > "$src/other/x.md"
+ln -s ../../secret.txt "$src/services/api/SECRET.md"
+refused_gen g19 "'services/api/SECRET.md' is a symlink that resolves outside the source directory" SOURCE_DIRS=services/api OUTPUT_DIRS=docs
+rm "$src/services/api/SECRET.md"; ln -s ../../other "$src/services/api/linked"
+refused_gen g20 "'services/api/linked' is a symlink to a directory" SOURCE_DIRS=services/api OUTPUT_DIRS=docs
+rm "$src/services/api/linked"; ln -s ../secret.txt "$src/services/hop.md"; ln -s ../hop.md "$src/services/api/CHAIN.md"
+refused_gen g21 "'services/api/CHAIN.md' is a symlink that resolves outside the source directory" SOURCE_DIRS=services/api OUTPUT_DIRS=docs
+rm "$src/services/api/CHAIN.md" "$src/services/hop.md" "$src/secret.txt"; rm -r "$src/other"
 cp "$src/.docforge.yml" "$work/real.yml"; rm "$src/.docforge.yml"; ln -s "$work/real.yml" "$src/.docforge.yml"
-refused_gen g18 "is a symlink that resolves outside the checkout"
+refused_gen g18 "is not a regular file inside the checkout"
 rm "$src/.docforge.yml"; conf ok > "$src/.docforge.yml"
-echo "ok   generate: a config that sends the key to another host, a prompt or a symlink that reads outside the checkout, stops before docforge starts unless allow_custom_endpoint is true (base_url only)"
+echo "ok   generate: a config that sends the key to another host, a prompt outside the checkout, or a symlink to a directory or outside the source directory, stops before docforge starts unless allow_custom_endpoint is true (base_url only)"
 
 # ------------------------------------------------------------ apply and push
 # A bare repository as the remote, and the target checkout as

@@ -2555,8 +2555,9 @@ directory is checked (`scripts/docforge/check_source.py`):
   `allow_custom_endpoint: true`.
 - a `prompts` path must be relative, without `..`, and a regular file
   inside the checkout: docforge sends it to the provider.
-- no symlink under the source directory may resolve outside the checkout:
-  docforge follows it and sends the file, `/proc/self/environ` included.
+- no symlink under the source directory may point to a directory or
+  resolve outside that source directory: docforge follows it and sends
+  the file, `/proc/self/environ` and other files of the checkout included.
 
 Document only a ref whose content is trusted: the default, the pushed
 commit, is; a `checkout_ref` that names a pull request head is not. The
@@ -2597,7 +2598,7 @@ library.
 | `source_dirs` and `output_dirs` have different line counts, or two lines of `output_dirs` are equal | `gate` |
 | No `docforge_api_key`, a key the provider refuses, or a provider the runner cannot reach | `generate`, in docforge, with its message |
 | A `config` that is not in the source directory | `generate`, before docforge starts |
-| A config that sends the key to another host, a `prompts` path or a symlink that reads outside the checkout | `generate`, before docforge starts |
+| A config that sends the key to another host, a `prompts` path outside the checkout, or a symlink to a directory or out of the source directory | `generate`, before docforge starts |
 | docforge writes nothing, or something that is not a plain `.md` file | `generate` |
 | `target_repository` is another repository and `target_token` is not passed | `publish`, before any checkout |
 | `include` and `exclude` leave no file to publish | `publish` |
