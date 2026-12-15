@@ -96,14 +96,15 @@ set +xv
 # This script's own variables first: one the caller exported under the same
 # name would stay exported, a `local` included, and hand its value to every
 # child: `key` to git and tar.
-unset -v nl cr key cleanup_dir items sources outputs includes excludes mode config only
+unset -v here nl cr key cleanup_dir items sources outputs includes excludes mode config only
 unset -v target_repo target_branch pr_branch pr_title message user_name user_email ref
-unset -v line v seg rest what allow_dot a b n i f d rel name size count total subject same
+unset -v line v seg rest what allow_dot a b pos i f d rel name size count total subject same
 unset -v root src docforge python out work stage home args staged target base cur dest part
 unset -v keep hit pat try pushed sha genv tool max_bytes max_files max_roots list head_ref old got
 unset -v LC_ALL
 export LC_ALL=C
 
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fail() { echo "::error::docs_refresh: $*" >&2; exit 1; }
 output() { if [[ -n "${GITHUB_OUTPUT:-}" ]]; then echo "$1" >> "$GITHUB_OUTPUT"; fi; }
 summary() { if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then printf '%s\n' "$@" >> "$GITHUB_STEP_SUMMARY"; fi; }
@@ -193,10 +194,10 @@ read_settings() {
   i=0
   for a in "${outputs[@]}"; do
     rel_path "output_dirs entry" "$a" dot
-    n=0
+    pos=0
     for b in "${outputs[@]}"; do
-      if [[ "$n" -lt "$i" && "$a" == "$b" ]]; then fail "output_dirs names '$a' twice; two roots would overwrite each other's files."; fi
-      n=$((n + 1))
+      if [[ "$pos" -lt "$i" && "$a" == "$b" ]]; then fail "output_dirs names '$a' twice; two roots would overwrite each other's files."; fi
+      pos=$((pos + 1))
     done
     i=$((i + 1))
   done
@@ -204,7 +205,8 @@ read_settings() {
   config="${DOCFORGE_CONFIG:-}"
   if [[ -n "$config" ]]; then rel_path "config" "$config"; fi
   only="${DOCFORGE_ONLY:-}"
-  case "$only" in ""|developer|user|both) ;; *) fail "only must be developer, user, both or empty." ;; esac
+  [[ -z "$only" || "$only" == developer || "$only" == user || "$only" == both ]] \
+    || fail "only must be developer, user, both or empty."
 
   read_list "${INCLUDE_PATHS:-}"
   includes=(${items[@]+"${items[@]}"})
@@ -217,7 +219,7 @@ read_settings() {
   done
 
   mode="${UPDATE_MODE:-pr}"
-  case "$mode" in pr|commit) ;; *) fail "update_mode must be pr or commit." ;; esac
+  [[ "$mode" == pr || "$mode" == commit ]] || fail "update_mode must be pr or commit."
 
   target_repo="${TARGET_REPOSITORY:-}"
   no_control "target_repository" "$target_repo"
@@ -316,10 +318,8 @@ do_plan() {
   local subject
   read_settings
   no_control "the event name" "${REFRESH_EVENT:-}"
-  case "${REFRESH_EVENT:-}" in
-    push|workflow_dispatch|schedule) ;;
-    *) fail "this run is a '${REFRESH_EVENT:-}' event. docs-refresh runs after a merge: call it on push to the default branch, workflow_dispatch or schedule, never on a pull request." ;;
-  esac
+  [[ "${REFRESH_EVENT:-}" == push || "${REFRESH_EVENT:-}" == workflow_dispatch || "${REFRESH_EVENT:-}" == schedule ]] \
+    || fail "this run is a '${REFRESH_EVENT:-}' event. docs-refresh runs after a merge: call it on push to the default branch, workflow_dispatch or schedule, never on a pull request."
   same_repository
   if [[ "$mode" == commit && "$same" == 0 && -z "$target_branch" ]]; then
     echo "target_branch is empty: the commit goes to the default branch of $target_repo."
@@ -390,18 +390,16 @@ do_generate() {
     echo "docforge: ${sources[$i]} -> ${outputs[$i]}"
     # From the checkout root, as docforge's own action runs it: a prompt
     # path in the config is relative to it. The key is exported in the
-    # subshell, so it is in no argument, and the interpreter starts
-    # generate.py again with the five variables named here and no other:
-    # an entry bash cannot unset (a name with a dot) does not get through.
+    # subshell, so it is in no argument, and docforge/clean_exec.py starts
+    # generate.py with PATH, HOME, LANG, GITHUB_ACTION_PATH and the key,
+    # and no other entry: one bash cannot unset (a name with a dot) does
+    # not get through.
     (
       cd "$root"
       export HOME="$home" LANG=C.UTF-8 GITHUB_ACTION_PATH="$docforge"
       unset -v LC_ALL
       if [[ -n "$key" ]]; then export DOCFORGE_API_KEY="$key"; fi
-      exec "$python" -I -c 'import os, sys
-keep = ("PATH", "HOME", "LANG", "GITHUB_ACTION_PATH", "DOCFORGE_API_KEY")
-env = {k: v for k, v in os.environ.items() if k in keep}
-os.execve(sys.executable, [sys.executable, "-E", "-s"] + sys.argv[1:], env)' "$docforge/generate.py" "${args[@]}" < /dev/null
+      exec "$python" -I "$here/docforge/clean_exec.py" "$docforge/generate.py" "${args[@]}" < /dev/null
     ) || fail "docforge failed for '${sources[$i]}'. Its messages are above: a missing or refused provider key, a provider it cannot reach and a config it cannot read all end here."
     i=$((i + 1))
   done
