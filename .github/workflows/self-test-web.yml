@@ -1,9 +1,9 @@
 # REPO-LOCAL. Not a reusable workflow.
 #
-# The Node, PHP and Python presets. Split out of self-test.yml: GitHub allows
-# a workflow to call at most 20 unique reusable workflows, and one file holding
-# every preset reached that limit -- which surfaces as a startup failure with no
-# annotation, not as an error naming the limit.
+# The Node, PHP and Python presets, in a file of their own: a workflow
+# that loads too much through its reusable workflow calls fails to start, with
+# no annotation on the pull request. The run page names the cause, "Maximum
+# object size exceeded". tests/workflow_object_size_test.py measures each file.
 #
 # Calls this repository's own presets by RELATIVE path against committed
 # fixtures, so a pull request editing a preset runs the edited file rather than
