@@ -47,6 +47,7 @@ strict = [
     ".github/workflows/railway-deploy.yml",
     ".github/workflows/render-deploy.yml",
     ".github/workflows/notify.yml",
+    ".github/workflows/coverage-upload.yml",
     ".github/workflows/wp-release-zip.yml",
 ]
 # Each ${{ ... }} in full, so a format('{0}', inputs.x) is read whole.

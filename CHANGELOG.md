@@ -1,3 +1,9 @@
+## Unreleased
+
+### Added
+
+- **`coverage-upload.yml`**: uploads coverage reports to Codecov with the Codecov CLI, with no third-party action (https://github.com/nikolareljin/ci-helpers/issues/28). The reports come from an artifact a test job of the same run uploaded (`artifact_name`); `files` and `flags` are checked as text and each reaches the CLI as one argument. The CLI is pinned in `toolchain-pins.env` (`CODECOV_CLI_VERSION` 11.3.2, one sha256 per platform) and `scripts/install_codecov.sh` refuses a download with another digest before it is executable. The token is the secret `codecov_token`, read by one step as `CODECOV_TOKEN` in the environment, never an argument; with none (a pull request from a fork) the `gate` job writes a notice and the run passes. `fail_on_error` defaults to `false`; `dry_run` checks everything and contacts nothing. The language presets are unchanged.
+
 ## 2026-12-15 — v1.4.0
 
 ### Added

@@ -3195,6 +3195,194 @@ jobs:
           fi
           echo "no webhook, nothing sent"
 
+  # coverage-upload end to end as far as a run without a Codecov token goes:
+  # a report uploaded as an artifact here, then the workflow as a dry run:
+  # the pinned Codecov CLI downloaded and checked against its sha256, the
+  # artifact downloaded, the file, the flag and the settings checked and
+  # `codecov --version` on the real binary. The step that reads the secret
+  # is skipped and Codecov is not contacted.
+  coverage-upload-report:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Write a coverage report
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/coverage-upload-self-test"
+          printf '%s\n' '<?xml version="1.0" ?>' \
+            '<coverage line-rate="1" branch-rate="0" version="1" timestamp="0">' \
+            '<packages><package name="demo" line-rate="1" branch-rate="0" complexity="0"><classes>' \
+            '<class name="demo.py" filename="demo.py" line-rate="1" branch-rate="0" complexity="0">' \
+            '<methods/><lines><line number="1" hits="1"/></lines></class>' \
+            '</classes></package></packages></coverage>' > "${RUNNER_TEMP}/coverage-upload-self-test/coverage.xml"
+      - name: Reserve trusted publication action directory
+        id: ci_publication_prepare
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -e .ci-helpers-publication || -L .ci-helpers-publication ]]; then
+            echo "Security checks failed. Run repository checks locally first. https://nikolareljin.github.io/leak-lock/"
+            exit 1
+          fi
+
+      - name: Check out trusted publication action
+        id: ci_publication_checkout
+        if: ${{ always() && steps.ci_publication_prepare.outcome == 'success' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-helpers-publication
+          sparse-checkout: |
+            .github/actions/publication-check
+            vendor/script-helpers
+          persist-credentials: false
+
+      - name: Verify publication action revision
+        id: ci_publication_verify
+        if: ${{ always() && steps.ci_publication_checkout.outcome == 'success' }}
+        shell: /bin/bash --noprofile --norc -e -o pipefail {0}
+        env:
+          TRUSTED_SHA: ${{ job.workflow_sha }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+        run: |
+          set -euo pipefail
+          git=; for g in /usr/bin/git /mingw64/bin/git.exe /clangarm64/bin/git.exe /cmd/git.exe; do if [[ -x "$g" ]]; then git="$g"; break; fi; done; [[ -n "$git" ]] || { echo "::error::no git at a fixed path"; exit 1; }
+          genv=(/usr/bin/env -i PATH=/usr/bin:/bin); [[ ! -x /usr/bin/cygpath ]] || genv=(/usr/bin/env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_COMMON_DIR -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_EXEC_PATH)
+          [[ "$TRUSTED_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$("${genv[@]}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$git" -c core.fsmonitor= -c core.hooksPath=/dev/null -C .ci-helpers-publication rev-parse HEAD)" == "$TRUSTED_SHA" ]] || exit 1
+          if [[ -L .git || ( -e .git && ! -d .git ) ]]; then
+            echo "::warning::.git is not a plain directory; not adding the publication checkout to its exclude file"
+          elif [[ -d .git ]]; then
+            gd="$(pwd -P)/.git"; exclude=$("${genv[@]}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$git" -c core.fsmonitor= -c core.hooksPath=/dev/null rev-parse --git-path info/exclude) || { echo "::error::git cannot read .git; refusing to edit its exclude file"; exit 1; }
+            [[ "$exclude" == ".git/info/exclude" && ! -L "$gd/info" && ! -L "$gd/info/exclude" ]] || { echo "::error::.git/info/exclude resolves outside .git or through a symlink; refusing to edit it"; exit 1; }
+            exclude="$gd/info/exclude"
+            [[ -d "$gd/info" ]] || /bin/mkdir "$gd/info" || { echo "::error::cannot create .git/info; refusing to edit its exclude file"; exit 1; }
+            [[ ! -e "$exclude" || ( -f "$exclude" && -z "$(/usr/bin/find "$exclude" -prune -links +1)" ) ]] || { echo "::error::.git/info/exclude is not a plain file with one link; refusing to edit it"; exit 1; }
+            printf '\n/.ci-helpers-publication/\n' >> "$exclude"
+          fi
+
+      - name: Check publication files
+        id: ci_publication_check_1
+        if: ${{ (success()) && steps.ci_publication_verify.outcome == 'success' }}
+        uses: ./.ci-helpers-publication/.github/actions/publication-check
+        env:
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+        with:
+          metadata: |
+            name: coverage-upload-self-test
+          mode: artifact
+          paths: ${{ runner.temp }}/coverage-upload-self-test
+
+      - name: Upload the report
+        if: ${{ (success()) && steps.ci_publication_check_1.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 @ 2026-10-07
+        with:
+          name: coverage-upload-self-test
+          path: ${{ steps.ci_publication_check_1.outputs.paths }}
+          if-no-files-found: error
+          retention-days: 1
+
+  coverage-upload-dry-run-contacts-nothing:
+    needs: coverage-upload-report
+    permissions:
+      contents: read
+    uses: ./.github/workflows/coverage-upload.yml
+    with:
+      artifact_name: coverage-upload-self-test
+      files: coverage.xml
+      flags: self-test,unit
+      name: self-test
+      dry_run: true
+
+  # No token and no dry run, which is what a pull request from a fork gets:
+  # the gate writes a notice, the upload job is skipped and the run passes.
+  coverage-upload-without-token-uploads-nothing:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/coverage-upload.yml
+    with:
+      artifact_name: coverage-upload-self-test
+
+  # What the two legs above reported. A run that skipped by failing would
+  # not reach this job.
+  coverage-upload-reports-nothing-uploaded:
+    needs:
+      - coverage-upload-dry-run-contacts-nothing
+      - coverage-upload-without-token-uploads-nothing
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: One file checked, nothing uploaded
+        shell: bash
+        env:
+          DRY_FILES: ${{ needs.coverage-upload-dry-run-contacts-nothing.outputs.files }}
+          DRY_UPLOADED: ${{ needs.coverage-upload-dry-run-contacts-nothing.outputs.uploaded }}
+          NO_TOKEN_FILES: ${{ needs.coverage-upload-without-token-uploads-nothing.outputs.files }}
+          NO_TOKEN_UPLOADED: ${{ needs.coverage-upload-without-token-uploads-nothing.outputs.uploaded }}
+        run: |
+          set -euo pipefail
+          if [[ "$DRY_FILES" != "1" || "$DRY_UPLOADED" != "false" ]]; then
+            echo "::error::dry run: files='${DRY_FILES}' uploaded='${DRY_UPLOADED}'; expected 1 and false"
+            exit 1
+          fi
+          if [[ -n "$NO_TOKEN_FILES" || "$NO_TOKEN_UPLOADED" != "false" ]]; then
+            echo "::error::no token: files='${NO_TOKEN_FILES}' uploaded='${NO_TOKEN_UPLOADED}'; expected empty and false"
+            exit 1
+          fi
+          echo "dry run checked one file; without a token nothing ran"
+
+  # The step with the token, which a self-test cannot run against Codecov:
+  # scripts/codecov_upload.sh and scripts/install_codecov.sh with a
+  # stand-in CLI and a stand-in download, and the gate step as written.
+  coverage-upload-verdicts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: The wiring, the gate, the pinned install, the refusals and an upload with a stand-in CLI
+        shell: bash
+        run: bash tests/coverage_upload_verdicts.sh
+
+
   # The step with the webhook, which a self-test cannot run against Slack:
   # the workflow's own steps and scripts/notify_webhook.py against a
   # stand-in webhook on 127.0.0.1.
@@ -4166,6 +4354,10 @@ jobs:
       - sign-release-attests-an-artifact
       - sign-release-verifies-the-attestation
       - sign-release-verdicts
+      - coverage-upload-dry-run-contacts-nothing
+      - coverage-upload-without-token-uploads-nothing
+      - coverage-upload-reports-nothing-uploaded
+      - coverage-upload-verdicts
       - deploy-without-approval-runs-for-a-contents-read-caller
       - approval-gate-passes-an-unprotected-environment
       - approval-gate-refuses-a-missing-environment
