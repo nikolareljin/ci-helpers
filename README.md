@@ -1,4 +1,4 @@
-![ci-helpers - shared GitHub Actions workflows for CI/CD. 111 reusable workflows, 28 stack presets, 15 actions.](docs/assets/hero.svg)
+![ci-helpers - shared GitHub Actions workflows for CI/CD. 113 reusable workflows, 28 stack presets, 15 actions.](docs/assets/hero.svg)
 
 [![Latest Release](https://img.shields.io/github/v/release/nikolareljin/ci-helpers?style=flat-square&logo=github&color=2ea44f&label=release)](https://github.com/nikolareljin/ci-helpers/releases/latest)
 [![License](https://img.shields.io/github/license/nikolareljin/ci-helpers?style=flat-square)](LICENSE)
@@ -19,7 +19,8 @@ Includes:
 - Composite actions for macOS codesigning (`macos-sign`) and Windows signing (`windows-sign`: free ED25519, Authenticode with a `.pfx`, or Azure Artifact Signing; see [Windows signing](docs/windows-signing.md)).
 - Tauri CI/CD: `tauri-scan.yml` (fast gate), `tauri.yml` (CI), `tauri-release.yml` (three independent build jobs — macOS, Windows, and a Linux job whose runner is an input — with signing, notarization, and GitHub release).
 - `winget-submit.yml` for automated Windows Package Manager manifest submission.
-- `docker-multiarch.yml` for multi-architecture Docker builds (QEMU + buildx, optional Trivy scan).
+- `docker-multiarch.yml` for multi-architecture Docker builds (QEMU + buildx, optional Trivy scan before or after the push).
+- `docker-hub-publish.yml` and `artifactory-docker-publish.yml`: build an image, scan every platform with the pinned Trivy, and push to Docker Hub or an Artifactory Docker repository only when the scan passes; tags from `release/X.Y.Z` branches and version tags (`dry_run`, `publish_ref_pattern`, `tag_suffix`).
 - Cloudflare deploys: `cloudflare-deploy.yml` (disabled until a kill switch is armed, deploys through a GitHub Environment from a job that runs no caller code and a pinned wrangler, refuses an empty account id, and asserts the deployed version is the one now live) and `cloudflare-build.yml` (dry-run validation declaring no secrets, so pull requests hold no deploy credential).
 - `manifest-version.yml` for manifest-based auto-versioning and release dispatch (supports `package.json`, `Cargo.toml`, `pubspec.yaml`, `pyproject.toml`, `VERSION`, and custom commands).
 - `dependabot-automerge.yml` approves a Dependabot pull request and turns on auto-merge when every update in it is a semver patch; branch protection decides when it merges.
