@@ -29,6 +29,9 @@
 #
 #              Each path and flag is text: it is checked against a pattern
 #              and reaches the CLI as one argument, never through a shell.
+#              Every name in the artifact and each path is letters,
+#              digits, `.`, `_`, `/` and `-`: no workflow command reaches
+#              the log, and the listing is printed with commands stopped.
 #              A path that is absolute, holds `..`, or names anything but
 #              a regular file inside COVERAGE_DIR is refused, and so is an
 #              artifact that holds a symlink.
@@ -69,7 +72,7 @@ set +xv
 # name would stay exported, a `local` included, and hand its value to every
 # child: `token` to the version check.
 unset -v nl cr token cleanup_dir cli_home cli_cwd codecov dir sha slug branch pr build build_url name
-unset -v files flags list item path real parent found got want tmp rc args max_files count text
+unset -v files flags list item path real parent found got want tmp rc args max_files count text resume
 unset -v LC_ALL
 export LC_ALL=C
 
@@ -109,6 +112,9 @@ check_settings() {
   dir="$(cd "$dir" && pwd -P)"
   found="$(find "$dir" ! -type f ! -type d -print -quit)"
   [[ -z "$found" ]] || fail "the artifact holds something other than files and directories; nothing is uploaded"
+  # Every name, listed or not: a line break in one would split it in two.
+  found="$(find "$dir" -mindepth 1 -name '*[!A-Za-z0-9._-]*' -print -quit)"
+  [[ -z "$found" ]] || fail "a name in the artifact is not letters, digits, '.', '_', '/' and '-' only; rename the report"
 
   list="$(split "${COVERAGE_FILES:-}")"
   if [[ -z "$list" ]]; then
@@ -119,10 +125,11 @@ check_settings() {
   files=()
   count=0
   while IFS= read -r item; do
+    # Names are printed in the log, where the runner reads `::` and `##[`
+    # as workflow commands: only these characters, checked before any print.
+    [[ "$item" =~ ^[A-Za-z0-9._/-]+$ ]] \
+      || fail "a path in files is letters, digits, '.', '_', '/' and '-' only; rename the report"
     case "$item" in
-      # The runner reads `::` after leading spaces as a workflow command.
-      *::*) fail "a path in files holds '::'; rename the report" ;;
-      *[[:cntrl:]]*|*\\*) fail "a path in files holds a control character or a backslash" ;;
       /*) fail "files takes paths inside the artifact; '$item' is absolute" ;;
       -*) fail "a path in files starts with '-': '$item'" ;;
     esac
@@ -154,8 +161,8 @@ check_settings() {
 
   name="${COVERAGE_NAME:-}"
   if [[ -n "$name" ]]; then
-    [[ ${#name} -le 100 && "$name" =~ ^[A-Za-z0-9][A-Za-z0-9\ _.:/#-]*$ ]] \
-      || fail "name is at most 100 letters, digits, spaces and _ . : / # -, starting with a letter or digit"
+    [[ ${#name} -le 100 && "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] \
+      || fail "name is at most 100 letters, digits, '.', '_', '/' and '-', starting with a letter or digit"
   fi
 
   sha="${COMMIT_SHA:-}"
@@ -196,7 +203,11 @@ check_settings() {
 }
 
 describe() {
-  local path
+  local path resume
+  # The names are checked, and the runner still reads no command among them.
+  resume="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+  [[ "$resume" =~ ^[0-9a-f]{32}$ ]] || fail "cannot make a token to stop workflow commands"
+  echo "::stop-commands::$resume"
   echo "repository: $slug"
   echo "commit: $sha"
   echo "branch: ${branch:-not sent}"
@@ -205,6 +216,7 @@ describe() {
   echo "files: ${#files[@]}"
   for path in "${files[@]}"; do echo "  ${path#"$dir"/}"; done
   echo "codecov cli: $CODECOV_VERSION"
+  echo "::$resume::"
 }
 
 plan() {

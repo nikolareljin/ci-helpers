@@ -354,9 +354,9 @@ token="cov-token-0123456789abcdef"
 sha40="0123456789abcdef0123456789abcdef01234567"
 
 fresh_cov() {
-  rm -rf "$work/cov"; mkdir -p "$work/cov/sub dir"
+  rm -rf "$work/cov"; mkdir -p "$work/cov/sub_dir"
   echo '<coverage/>' > "$work/cov/coverage.xml"
-  echo 'TN:' > "$work/cov/sub dir/lcov.info"
+  echo 'TN:' > "$work/cov/sub_dir/lcov.info"
 }
 run() {  # run <id> <plan|upload> [NAME=value ...]
   local id="$1" mode="$2"; shift 2
@@ -390,20 +390,37 @@ if [[ "$rc" == 0 && "$(out p1 files)" == 2 && "$(out p1 uploaded)" == false && !
 else bad "plan: exit $rc, files '$(out p1 files)'"; show p1; fi
 
 refused "a path that is absolute" "is absolute" plan COVERAGE_FILES="/etc/passwd"
-refused "a path with .." "holds '..'" plan COVERAGE_FILES="sub dir/../../cli"
-refused "a path that starts with -" "starts with '-'" plan COVERAGE_FILES="--token=x"
+refused "a path with .." "holds '..'" plan COVERAGE_FILES="sub_dir/../../cli"
+refused "a path that starts with -" "starts with '-'" plan COVERAGE_FILES="--coverage.xml"
+refused "a path that is an option" "letters, digits" plan COVERAGE_FILES="--token=x"
 refused "a path that is not in the artifact" "is not a file in the artifact" plan COVERAGE_FILES="coverage.xml,absent.xml"
-refused "a glob, taken as a name" "is not a file in the artifact" plan COVERAGE_FILES="*.xml"
-refused "a path that is shell text" "is not a file in the artifact" plan COVERAGE_FILES='$(touch '"$work"'/pwned)'
+refused "a glob" "letters, digits, '.', '_', '/' and '-'" plan COVERAGE_FILES="*.xml"
+refused "a path that is shell text" "letters, digits, '.', '_', '/' and '-'" plan COVERAGE_FILES='$(touch '"$work"'/pwned)'
 [[ ! -e "$work/pwned" ]] || bad "a path in files was run as shell"
-refused "a directory" "is not a file in the artifact" plan COVERAGE_FILES="sub dir"
-refused "a path with a backslash" "control character or a backslash" plan COVERAGE_FILES='a\b'
-# A workflow command in a path: the runner reads "::" after leading spaces.
-printf x > "$work/cov/a::warning::x.xml"
-refused "a path that holds a workflow command" "holds '::'" plan COVERAGE_FILES='a::warning::x.xml'
-grep -q '^ *::warning::' "$work/r.log" && bad "a path in files was printed as a workflow command"
-refused "an artifact file that holds a workflow command" "holds '::'" plan
+refused "a directory" "is not a file in the artifact" plan COVERAGE_FILES="sub_dir"
+refused "a path with a backslash" "letters, digits, '.', '_', '/' and '-'" plan COVERAGE_FILES='a\b'
+# Workflow commands in a name: the runner reads `::` and `##[` after
+# leading spaces. Names from the artifact are refused before any print.
+for f in 'a::warning::x.xml' '##[set-output]x' 'a b.xml' "$(printf 'a\nb.xml')" "$(printf 'a\rb.xml')"; do
+  fresh_cov; printf x > "$work/cov/$f"
+  refused "an artifact file named $(printf '%q' "$f")" "letters, digits, '.', '_', '/' and '-'" plan
+  grep -q -e '^ *::warning::' -e '##\[set-output\]' "$work/r.log" && bad "an artifact name was printed: $(printf '%q' "$f")"
+done
 fresh_cov
+refused "a path that holds ::" "letters, digits, '.', '_', '/' and '-'" plan COVERAGE_FILES='a::warning::x.xml'
+refused "a path that holds ##[" "letters, digits, '.', '_', '/' and '-'" plan COVERAGE_FILES='##[set-output]x'
+for n in 'a::warning::x' '##[set-output]x' "$(printf 'a\nb')" "$(printf 'a\rb')" 'a b'; do
+  refused "a name $(printf '%q' "$n")" "name is at most" plan COVERAGE_NAME="$n"
+done
+refused "a flag that holds ::" "a flag is letters" plan COVERAGE_FLAGS='a::warning::x'
+refused "a flag that holds ##[" "a flag is letters" plan COVERAGE_FLAGS='##[set-output]x'
+fresh_cov
+# The listing of names is printed with workflow commands stopped.
+run p2 plan
+if [[ "$rc" == 0 ]] && grep -q '^::stop-commands::[0-9a-f]\{32\}$' "$work/p2.log" \
+    && [[ "$(sed -n 's/^::stop-commands::\(.*\)$/::\1::/p' "$work/p2.log")" == "$(grep -x '::[0-9a-f]\{32\}::' "$work/p2.log")" ]]; then
+  echo "ok   plan: the file listing is printed between stop-commands and its resume token"
+else bad "plan: the file listing is not wrapped in stop-commands"; show p2; fi
 : > "$work/cov/empty.xml"
 refused "an empty report" "is empty" plan COVERAGE_FILES="empty.xml"
 fresh_cov; ln -s /etc/passwd "$work/cov/link.xml"
@@ -436,8 +453,8 @@ refused "a token of spaces" "codecov_token is not set" upload CODECOV_TOKEN="   
 refused "a token of two words" "one word" upload CODECOV_TOKEN="a b"
 
 # upload with the stand-in CLI.
-run u1 upload CODECOV_TOKEN="$token"$'\n' COVERAGE_FILES="coverage.xml, sub dir/lcov.info" COVERAGE_FLAGS="unit, back-end.1" \
-  COVERAGE_NAME="unit tests #1" PR_NUMBER=7 FAIL_ON_ERROR=false
+run u1 upload CODECOV_TOKEN="$token"$'\n' COVERAGE_FILES="coverage.xml, sub_dir/lcov.info" COVERAGE_FLAGS="unit, back-end.1" \
+  COVERAGE_NAME="unit-tests.1" PR_NUMBER=7 FAIL_ON_ERROR=false
 if [[ "$rc" != 0 || "$(out u1 uploaded)" != true || "$(out u1 files)" != 2 ]]; then
   bad "upload with the stand-in CLI: exit $rc, uploaded '$(out u1 uploaded)'"; show u1
 else
@@ -455,11 +472,11 @@ upload-process
 --pr=7
 --build=42
 --build-url=https://github.com/octo-org/demo.repo/actions/runs/42
---name=unit tests #1
+--name=unit-tests.1
 --flag=unit
 --flag=back-end.1
 --file=$work/cov/coverage.xml
---file=$work/cov/sub dir/lcov.info"
+--file=$work/cov/sub_dir/lcov.info"
   if [[ "$args" == "$want_args" ]]; then echo "ok   upload: each path, flag and setting is one argument"
   else bad "upload: the CLI's arguments are not the expected ones"; diff <(echo "$want_args") <(echo "$args") | sed 's/^/     | /'; fi
   if grep -q -F "$token" "$work/calls.args"; then bad "upload: the token is an argument"

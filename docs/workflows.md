@@ -2367,9 +2367,9 @@ Two jobs:
 Inputs:
 
 - `artifact_name` (string, required) - the artifact a test job of this run uploaded: letters, digits, `.`, `_` and `-`
-- `files` (string, default `""`) - report paths inside the artifact, one per line or comma-separated, such as `coverage.xml` or `lcov.info`. Each is a path, not a glob. Empty: every file in the artifact, at most 50
+- `files` (string, default `""`) - report paths inside the artifact, one per line or comma-separated, such as `coverage.xml` or `lcov.info`. Each is a path, not a glob, of letters, digits, `.`, `_`, `/` and `-`. Empty: every file in the artifact, at most 50
 - `flags` (string, default `""`) - Codecov flags, comma-separated or one per line. Each is letters, digits, `_`, `.` and `-`, at most 45 characters
-- `name` (string, default `""`) - a name for the upload, shown in Codecov
+- `name` (string, default `""`) - a name for the upload, shown in Codecov: letters, digits, `.`, `_`, `/` and `-`, at most 100
 - `fail_on_error` (boolean, default `false`) - `true`: a failed upload fails the run. `false`: it writes a warning and the run passes
 - `dry_run` (boolean, default `false`) - install the CLI, download the artifact and check everything; the step with the secret is skipped and Codecov is not contacted. Needs no token
 - `runner` (string, default `ubuntu-latest`) - the `upload` job: Linux x86_64 or macOS, with `curl` and `sha256sum` or `shasum`. Linux arm64 fails before a download: Codecov publishes no signed checksum for it
@@ -2395,11 +2395,12 @@ and no install script from the vendor runs. A platform without a pin
 
 ### What the CLI is given
 
-`files` and `flags` are text. Each path is checked against the artifact: an
-absolute path, a `..` segment, a `::` (read as a workflow command in the
-log), a name that starts with `-`, a directory, an
-empty file and a path that is not in the artifact are refused, and so is an
-artifact that holds a symlink. Each path and each flag reaches the CLI as
+`files` and `flags` are text. Every name in the artifact, and each path, is
+letters, digits, `.`, `_`, `/` and `-` only, so no `::` or `##[` reaches the
+log as a workflow command; the listing is also printed between
+`::stop-commands::`. An absolute path, a `..` segment, a name that starts
+with `-`, a directory, an empty file and a path that is not in the artifact
+are refused, and so is an artifact that holds a symlink. Each path and each flag reaches the CLI as
 one `--file=` or `--flag=` argument; nothing is run through a shell.
 
 The CLI searches for no report (`--disable-search`), runs no plugin
