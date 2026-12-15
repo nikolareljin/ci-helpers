@@ -70,7 +70,8 @@ version_re='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
 for name in TAG TAG_SUFFIX REF REF_NAME REF_TYPE HEAD_REF SHA PUBLISH_REF_PATTERN EVENT_NAME; do
   [[ "${!name:-}" != *$'\n'* && "${!name:-}" != *$'\r'* ]] || die "$name holds a line break."
 done
-# A boolean input arrives as true or false; empty is false. Anything else is
+# A boolean input arrives as true or false; empty is its default (false, and
+# true for PUSH_ON_PULL_REQUEST). Anything else is
 # refused, not read as false: `DRY_RUN=yes` would push.
 for name in PUSH_LATEST TAG_SHA TAG_BRANCH DRY_RUN PUSH_ON_PULL_REQUEST; do
   case "${!name:-}" in
