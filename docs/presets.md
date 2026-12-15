@@ -138,6 +138,87 @@ jobs:
       fail_on_findings: true
 ```
 
+## Coverage upload
+
+Workflows: `.github/workflows/node.yml`, `.github/workflows/react.yml`,
+`.github/workflows/python.yml`, `.github/workflows/go.yml`,
+`.github/workflows/rust.yml`, `.github/workflows/java.yml`,
+`.github/workflows/csharp.yml`
+
+These presets send the coverage reports of the test run to Codecov when
+asked. It is off by default, and a caller that leaves it off gets the same
+jobs as without it.
+
+- `coverage_upload` (boolean, default `false`) - `true` adds the two jobs below
+- `coverage_files` (string, default `""`) - the reports the commands write, relative to `working_directory`, one per line or comma-separated. Each is a path, not a glob, of letters, digits, `.`, `_`, `/` and `-`. Required with `coverage_upload`, at most 50
+
+Secret, optional. Pass it by name, never with `secrets: inherit`:
+
+- `codecov_token` - the repository upload token from Codecov. Unset or empty: nothing is uploaded and the run passes. A pull request from a fork and a Dependabot run get no secrets, so they take this path
+
+Output: `coverage_uploaded` (`true` when Codecov took the upload, else
+`false`).
+
+With `coverage_upload: true` the preset runs these jobs in place of its
+usual one:
+
+| Job | Holds | Does |
+|---|---|---|
+| `ci` | `contents: read`, no secret | Calls [`ci-coverage.yml`](workflows.md#ci-coverageyml): the same toolchain and the same command steps as `ci.yml`, then the reports named by `coverage_files` saved as an artifact for one day |
+| `coverage` | `contents: read`; one step is handed `codecov_token` | Calls [`coverage-upload.yml`](workflows.md#coverage-uploadyml) with that artifact. It checks out nothing of the caller's and runs none of its code |
+
+The token never reaches the job that runs the commands. The check is still
+named `ci / ci`, so a ruleset that requires it needs no change.
+
+What changes with it on:
+
+- No dependency cache is restored, and `cache` is not read. The `coverage`
+  job holds a secret and sends what the `ci` job saved, and a job that
+  feeds one restores no cache (see [Cache Trust](SECURITY.md#cache-trust)).
+  Dependencies are downloaded on every run.
+- A report that was not written fails the `ci` job, and so does a report
+  that is a symlink, is reached through one, is empty or resolves outside
+  `working_directory`.
+- The reports pass the publication check before they are uploaded as an
+  artifact.
+
+The default commands write no coverage report. Set `test_command` to one
+that does, and name the file it writes:
+
+| Preset | A `test_command` that writes a report | `coverage_files` |
+|---|---|---|
+| `node.yml`, `react.yml` | `npm ci && node --test --experimental-test-coverage --test-reporter=lcov --test-reporter-destination=lcov.info` | `lcov.info` |
+| `python.yml` | `pytest --cov --cov-report=xml` (with `pytest-cov`) | `coverage.xml` |
+| `go.yml` | `go test -coverprofile=coverage.out ./...` | `coverage.out` |
+| `rust.yml` | `cargo llvm-cov --lcov --output-path lcov.info` (with `cargo-llvm-cov`) | `lcov.info` |
+| `java.yml` | `mvn -B verify` (with the JaCoCo plugin's `report` goal) | `target/site/jacoco/jacoco.xml` |
+| `csharp.yml` | `dotnet test /p:CollectCoverage=true /p:CoverletOutputFormat=cobertura /p:CoverletOutput=./coverage.cobertura.xml` (with `coverlet.msbuild`) | the path of that file under the test project |
+
+A tool that writes into a directory it names itself (a timestamp, a GUID)
+needs a copy to a fixed path at the end of `test_command`: `coverage_files`
+takes no glob.
+
+Codecov matches a report to the repository by the paths inside it. With a
+`working_directory` other than `.`, write the report with paths relative
+to the repository root, or map them with `fixes` in `codecov.yml`.
+
+`go.yml` refuses `coverage_upload` together with `modules`: call the preset
+once per module, with `working_directory`.
+
+```yaml
+jobs:
+  ci:
+    permissions:
+      contents: read
+    uses: nikolareljin/ci-helpers/.github/workflows/python.yml@production
+    with:
+      test_command: "python -m pip install pytest pytest-cov && pytest --cov --cov-report=xml"
+      coverage_upload: true
+      coverage_files: coverage.xml
+    secrets:
+      codecov_token: ${{ secrets.CODECOV_TOKEN }}
+```
+
 ## Shell
 
 Workflow: `.github/workflows/shell.yml`

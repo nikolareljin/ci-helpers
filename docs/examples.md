@@ -401,6 +401,30 @@ jobs:
 
 ## Coverage upload to Codecov
 
+From a language preset (`node.yml`, `react.yml`, `python.yml`, `go.yml`,
+`rust.yml`, `java.yml`, `csharp.yml`):
+
+```yaml
+jobs:
+  ci:
+    permissions:
+      contents: read
+    uses: nikolareljin/ci-helpers/.github/workflows/node.yml@production
+    with:
+      test_command: >-
+        npm ci && node --test --experimental-test-coverage
+        --test-reporter=lcov --test-reporter-destination=lcov.info
+      coverage_upload: true
+      coverage_files: lcov.info
+    secrets:
+      codecov_token: ${{ secrets.CODECOV_TOKEN }}
+```
+
+The token reaches the upload job only, never the job that runs
+`test_command`. See [Coverage upload](presets.md#coverage-upload).
+
+From a test job of your own:
+
 ```yaml
 jobs:
   test:

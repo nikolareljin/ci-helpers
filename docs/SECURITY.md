@@ -82,7 +82,9 @@ Godot), a full `target/` build for Rust, every Docker layer for
 largest of these. That is time and runner minutes on each release, not
 on each pull request. A plain CI job keeps `setup-*` caches: it
 holds no secret and no write token, and nothing it restores reaches a
-release. A composite action is held to the trusted rules, as it runs inside
+release. A language preset with `coverage_upload` runs its commands in
+`ci-coverage.yml`, where every cache is off: the job that follows holds
+the Codecov token and sends what that job saved. A composite action is held to the trusted rules, as it runs inside
 whatever job calls it.
 
 ## Library Isolation
@@ -381,6 +383,11 @@ and runs nothing of the caller's, with the webhook URL in one step),
 `coverage-upload.yml` (`gate` with no permissions, then `upload`, which
 checks out and runs nothing of the caller's, with the Codecov token in one
 step and the pinned CLI),
+`node.yml`, `react.yml`, `python.yml`, `go.yml`, `rust.yml`, `java.yml` and
+`csharp.yml` with `coverage_upload` (`ci-coverage`, which runs the caller's
+commands in `ci-coverage.yml` with no secret and no cache and saves the
+named coverage reports, then `coverage`, which calls `coverage-upload.yml`
+with the Codecov token),
 `npm-publish.yml` (`pack`, then `publish` with `id-token: write` and the
 optional npm token in one step, which publishes the packed tarball with
 `--ignore-scripts` after a sha256 check),

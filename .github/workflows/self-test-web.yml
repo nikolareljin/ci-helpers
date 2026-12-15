@@ -1536,6 +1536,105 @@ jobs:
         && test -f dist/bundle.js
         && echo "one install, and every step still ran"
 
+  # coverage_upload on a preset, as a pull request from a fork runs it: no
+  # token is passed. The commands run in ci-coverage.yml (the marks prove
+  # it), the report Node's own lcov reporter wrote is staged and uploaded as
+  # an artifact, and the coverage job writes a notice and passes with
+  # nothing sent. preset-coverage-sends-nothing reads the output.
+  node-coverage-upload-without-token:
+    uses: ./.github/workflows/node.yml
+    with:
+      working_directory: tests/fixtures/node-app
+      concurrency_key: node-coverage-upload-without-token
+      coverage_upload: true
+      coverage_files: lcov.info
+      test_command: >-
+        npm ci && node --test --experimental-test-coverage
+        --test-reporter=lcov --test-reporter-destination=lcov.info
+      extra_command: >-
+        test -f .marks/lint && test -f .marks/test && test -f .marks/build
+        && test -s lcov.info
+        && echo "lint, test and build all ran, and the report was written"
+
+  # The engine on its own, then its artifact through coverage-upload.yml as
+  # a dry run: the artifact is downloaded and the report is found at its
+  # coverage_files path and passes every check the upload makes. The step
+  # with the secret is skipped and Codecov is not contacted.
+  preset-coverage-engine:
+    uses: ./.github/workflows/ci-coverage.yml
+    with:
+      working_directory: tests/fixtures/node-app
+      concurrency_key: preset-coverage-engine
+      node_version: "22"
+      test_command: >-
+        node --test --experimental-test-coverage
+        --test-reporter=lcov --test-reporter-destination=lcov.info
+      coverage_files: ./lcov.info
+
+  # The stage step under Git Bash, where the checkout and the temp directory
+  # arrive as C:\ paths. No toolchain: the command writes the report itself.
+  preset-coverage-engine-on-windows:
+    uses: ./.github/workflows/ci-coverage.yml
+    with:
+      runner: windows-latest
+      working_directory: tests/fixtures/node-app
+      concurrency_key: preset-coverage-engine-on-windows
+      test_command: printf 'TN:\nSF:src/total.js\nend_of_record\n' > lcov.info
+      coverage_files: lcov.info
+
+  preset-coverage-dry-run:
+    needs: preset-coverage-engine
+    uses: ./.github/workflows/coverage-upload.yml
+    with:
+      artifact_name: ${{ needs.preset-coverage-engine.outputs.artifact }}
+      files: ./lcov.info
+      dry_run: true
+
+  preset-coverage-sends-nothing:
+    needs:
+      - node-coverage-upload-without-token
+      - preset-coverage-engine
+      - preset-coverage-engine-on-windows
+      - preset-coverage-dry-run
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: One report checked, none sent, and no token is not a failure
+        shell: bash
+        env:
+          ARTIFACT: ${{ needs.preset-coverage-engine.outputs.artifact }}
+          WINDOWS_ARTIFACT: ${{ needs.preset-coverage-engine-on-windows.outputs.artifact }}
+          DRY_FILES: ${{ needs.preset-coverage-dry-run.outputs.files }}
+          DRY_UPLOADED: ${{ needs.preset-coverage-dry-run.outputs.uploaded }}
+          NO_TOKEN_UPLOADED: ${{ needs.node-coverage-upload-without-token.outputs.coverage_uploaded }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          fail=0
+          [[ "$ARTIFACT" =~ ^coverage-[0-9]+-[0-9]+-[0-9a-f]{16}$ ]] || { echo "::error::the engine's artifact output is not coverage-<run id>-<attempt>-<random>"; fail=1; }
+          [[ "$WINDOWS_ARTIFACT" =~ ^coverage-[0-9]+-[0-9]+-[0-9a-f]{16}$ && "$WINDOWS_ARTIFACT" != "$ARTIFACT" ]] || { echo "::error::the engine on Windows staged no artifact of its own"; fail=1; }
+          [[ "$DRY_FILES" == 1 ]] || { echo "::error::the dry run checked '${DRY_FILES}' files, not the 1 report the engine staged"; fail=1; }
+          [[ "$DRY_UPLOADED" == false ]] || { echo "::error::a dry run reported an upload"; fail=1; }
+          [[ "$NO_TOKEN_UPLOADED" == false ]] || { echo "::error::the preset reported coverage_uploaded='${NO_TOKEN_UPLOADED}' with no token"; fail=1; }
+          exit "$fail"
+
+  # What the legs above cannot show: every preset's wiring, the paths and
+  # reports the stage step refuses, and the cache and token gates failing a
+  # copy of the tree that breaks either rule.
+  preset-coverage-verdicts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: The presets' wiring, the engine and the gates that hold it
+        shell: bash
+        run: python3 tests/preset_coverage_upload_test.py
+      - name: The paths and reports the stage step refuses
+        shell: bash
+        run: bash tests/coverage_stage_verdicts.sh
+
   # run_audit adds a job that calls node-scan.yml / python-scan.yml with the
   # audit stage only. This workflow grants `contents: read`, so these legs
   # load at all only if that job asks for no more.
@@ -1751,6 +1850,12 @@ jobs:
   # This repository's own scripts/, at the default severity.
   assert-ran:
     needs:
+      - node-coverage-upload-without-token
+      - preset-coverage-engine
+      - preset-coverage-engine-on-windows
+      - preset-coverage-dry-run
+      - preset-coverage-sends-nothing
+      - preset-coverage-verdicts
       - pnpm-scan-defaults-can-pass
       - python-scan-defaults-can-pass
       - python-scan-audits-and-scans-when-asked

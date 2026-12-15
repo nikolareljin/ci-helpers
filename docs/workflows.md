@@ -2455,9 +2455,85 @@ jobs:
       codecov_token: ${{ secrets.CODECOV_TOKEN }}
 ```
 
-The language presets (`node.yml`, `python.yml` and the others) upload no
-artifact, so the tests that write the report run in a job of the caller's,
-as above.
+A caller of `node.yml`, `react.yml`, `python.yml`, `go.yml`, `rust.yml`,
+`java.yml` or `csharp.yml` sets `coverage_upload: true` on the preset
+instead: the preset saves the artifact and calls this workflow. See
+[Coverage upload](presets.md#coverage-upload).
+
+## ci-coverage.yml
+
+Workflow: `.github/workflows/ci-coverage.yml`
+
+Purpose: the CI engine a language preset calls in place of `ci.yml` when
+its caller sets `coverage_upload: true`. It runs the same command steps in
+the same order (install, lint, test, build, Docker, E2E, extra) and then
+saves the coverage reports named by `coverage_files` as an artifact for
+[`coverage-upload.yml`](#coverage-uploadyml).
+
+It differs from `ci.yml` in three ways:
+
+- Every setup action has its cache off, and it has no `cache` input. The
+  job that follows holds the Codecov token and sends this job's artifact,
+  and a job that feeds one restores no cache (see
+  [Cache Trust](SECURITY.md#cache-trust)).
+- It installs Node, Java, .NET, Python, Go and Rust only, and has no
+  database or `extra_env` input.
+- It declares no secret. The job holds `contents: read`.
+
+Inputs:
+
+- `coverage_files` (string, required) - the reports the commands write, relative to `working_directory`, one per line or comma-separated, such as `coverage.xml` or `coverage/lcov.info`. Each is a path, not a glob, of letters, digits, `.`, `_`, `/` and `-`. At least one, at most 50
+- `runner` (string, default `ubuntu-latest`), `working_directory` (string, default `.`), `concurrency_key` (string, default `""`), `fetch_depth` (number, default `0`), `submodules` (string, default `false`) and `timeout_minutes` (number, default `20`) - as in [`ci.yml`](#ciyml)
+- `node_version`, `java_version`, `dotnet_version`, `python_version`, `go_version`, `rust_toolchain` and `rust_components` (string, default `""`) - as in `ci.yml`
+- `install_command`, `lint_command`, `test_command`, `build_command`, `docker_command`, `e2e_command` and `extra_command` (string, default `""`) - as in `ci.yml`
+
+Output: `artifact`, the name of the artifact that holds the reports
+(`coverage-<run id>-<attempt>-<random>`), each at its `coverage_files`
+path. Pass it to `coverage-upload.yml` as `artifact_name`, and the same
+`coverage_files` text as `files`.
+
+### What is saved
+
+`coverage_files` is text. `scripts/coverage_stage.sh` checks it before the
+first command runs: an absolute path, a `..` segment, a name that starts
+with `-`, any character outside letters, digits, `.`, `_`, `/` and `-`, an
+empty list and more than 50 paths are refused, so a setting the upload
+would refuse costs no test run.
+
+After the last command it checks each report on disk. The commands wrote
+them, so nothing about them is trusted: a report that was not written, a
+symlink, a path that goes through a symlink, a directory, an empty file
+and a file that resolves outside `working_directory` fail the job, and so
+does a `working_directory` that resolves outside the checkout. Only the
+named files are copied, with `cp -P`, to a directory outside the checkout,
+which must hold regular files and directories only afterwards. That copy
+passes the publication check and is uploaded with `retention-days: 1`.
+
+Example (the engine and the upload called directly; a preset with
+`coverage_upload: true` does the same):
+
+```yaml
+jobs:
+  ci:
+    permissions:
+      contents: read
+    uses: nikolareljin/ci-helpers/.github/workflows/ci-coverage.yml@production
+    with:
+      go_version: go.mod
+      test_command: go test -coverprofile=coverage.out ./...
+      coverage_files: coverage.out
+
+  coverage:
+    needs: ci
+    permissions:
+      contents: read
+    uses: nikolareljin/ci-helpers/.github/workflows/coverage-upload.yml@production
+    with:
+      artifact_name: ${{ needs.ci.outputs.artifact }}
+      files: coverage.out
+    secrets:
+      codecov_token: ${{ secrets.CODECOV_TOKEN }}
+```
 
 ## Release Build Overview
 
