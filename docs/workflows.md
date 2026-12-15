@@ -2430,6 +2430,12 @@ Two docforge features do not work here: the `bedrock` provider, which
 reads AWS credentials this workflow does not pass, and the NotebookLM
 upload, whose packages are not installed.
 
+The config file is part of the tree docforge reads, and its `ai.base_url`
+decides which host receives the key. Document only a ref whose content is
+trusted: the default, the pushed commit, is; a `checkout_ref` that names a
+pull request head is not. The generated text is model output: `pr` mode
+puts a review between it and the branch, `commit` mode does not.
+
 ### What is published, and with which token
 
 The `publish` job takes only regular `.md` files with plain names from
