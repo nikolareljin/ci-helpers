@@ -544,7 +544,7 @@ do_push() {
     else
       [[ "$old" =~ ^[0-9a-f]{40,64}$ ]] || fail "cannot read the head of '$pr_branch' on the remote."
       "${genv[@]}" fetch -q --depth 1 origin "$old" || fail "cannot fetch the head of '$pr_branch' from the remote."
-      got="$("${genv[@]}" log -1 --format='%ae|%s' "$old")"
+      got="$("${genv[@]}" log -1 --format='%ae|%s' "$old" || true)"
       [[ "$got" == "$user_email|${message%%"$nl"*}" ]] \
         || fail "'$pr_branch' exists in the target repository and its head is not a commit of this workflow (commit_user_email and the first line of commit_message). It is not replaced: delete the branch or name another pr_branch."
       "${genv[@]}" push "--force-with-lease=refs/heads/$pr_branch:$old" origin "HEAD:refs/heads/$pr_branch" \
@@ -560,8 +560,13 @@ do_push() {
       # The branch moved in between: replay the commit on top of it.
       if ! GIT_COMMITTER_NAME="$user_name" GIT_COMMITTER_EMAIL="$user_email" \
           "${genv[@]}" pull -q --rebase origin "$cur"; then
-        "${genv[@]}" rebase --abort > /dev/null 2>&1 || true
-        fail "'$cur' changed the same files while publishing; run again to generate on top of it."
+        # A rebase that stopped is a conflict; anything else is the remote
+        # refusing the fetch, and the push before it.
+        if [[ -d "$target/.git/rebase-merge" || -d "$target/.git/rebase-apply" ]]; then
+          "${genv[@]}" rebase --abort > /dev/null 2>&1 || true
+          fail "'$cur' changed the same files while publishing; run again to generate on top of it."
+        fi
+        fail "cannot push '$cur', and cannot fetch it either. 403 or 404 means the token cannot reach the repository."
       fi
     done
     [[ "$pushed" == 1 ]] \
@@ -569,6 +574,7 @@ do_push() {
   fi
   sha="$("${genv[@]}" rev-parse --verify -q HEAD)"
   echo "Pushed $sha to '$cur'."
+  summary "### Documentation refresh" "" "Pushed \`$sha\` to \`$cur\`."
   output "pushed=true"
   output "sha=$sha"
 }

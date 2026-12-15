@@ -585,6 +585,17 @@ else
   echo "ok   push, commit mode: a conflicting change on the branch fails the run and the branch keeps it"
 fi
 
+# A remote that cannot be reached is not reported as a conflict.
+stage v5; fresh
+step a7b apply UPDATE_MODE=commit
+git -C "$work/target" remote set-url origin "$work/no-such-remote.git"
+step p7b push UPDATE_MODE=commit
+if [[ "$rc" != 1 || -n "$(out p7b pushed)" ]] || grep -q "changed the same files" "$work/p7b.log" || ! grep -q "cannot fetch it either" "$work/p7b.log"; then
+  bad "push in commit mode to a remote that cannot be reached: exit $rc"; show p7b
+else
+  echo "ok   push, commit mode: a remote that refuses the push and the fetch fails with that message, not as a conflict"
+fi
+
 # What apply refuses in the target.
 fresh; git -C "$work/target" checkout -q --detach
 step a8 apply
