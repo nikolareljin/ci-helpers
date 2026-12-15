@@ -7,15 +7,19 @@ on:
         type: string
         required: true
       tag:
-        description: Primary version tag to push (e.g. 1.2.3)
+        description: "Primary version tag to push (e.g. 1.2.3). Empty: the version in the ref, from a release/X.Y.Z branch (or a pull request from one) or an X.Y.Z or vX.Y.Z tag; any other ref fails"
         type: string
-        required: true
+        default: ""
+      tag_suffix:
+        description: Appended to the primary tag, e.g. -rc.4 for a release candidate
+        type: string
+        default: ""
       platforms:
         description: Comma-separated buildx platform list
         type: string
         default: "linux/amd64,linux/arm64"
       dockerfile:
-        description: Path to the Dockerfile (relative to context)
+        description: "Path to the Dockerfile, as docker build --file takes it: from the repository root, not from context. Empty: Dockerfile in context"
         type: string
         default: "Dockerfile"
       context:
@@ -30,6 +34,30 @@ on:
         description: Also push a :latest tag (set false when rebuilding old versions)
         type: boolean
         default: false
+      extra_tags:
+        description: More tags for the same image, separated by commas or line breaks
+        type: string
+        default: ""
+      tag_sha:
+        description: Also push sha-<first 7 characters of github.sha>
+        type: boolean
+        default: false
+      tag_branch:
+        description: Also push the branch name (a pull request's head branch), each character outside A-Z a-z 0-9 _ . - replaced by a hyphen
+        type: boolean
+        default: false
+      publish_ref_pattern:
+        description: "An extended regular expression matched against the whole of github.ref (e.g. refs/heads/main|refs/tags/.*). On any other ref the image is built and scanned and nothing is pushed. Empty: every ref pushes"
+        type: string
+        default: ""
+      push_on_pull_request:
+        description: "false: a pull_request or pull_request_target run builds, and scans with scan_before_push, and pushes nothing. The default true keeps the earlier behaviour"
+        type: boolean
+        default: true
+      dry_run:
+        description: Build, and scan with scan_before_push, but upload no image layout, log in to no registry and push nothing
+        type: boolean
+        default: false
       registry:
         description: Container registry host
         type: string
@@ -38,6 +66,10 @@ on:
         description: Registry login username (defaults to github.actor when empty)
         type: string
         default: ""
+      scan_before_push:
+        description: Run a Trivy vulnerability scan on every platform of the built image in the build job, before the registry login. A scan that fails, by a finding with fail_on_scan_findings or by an error, pushes nothing
+        type: boolean
+        default: false
       scan_after_build:
         description: Run a Trivy vulnerability scan on the pushed image
         type: boolean
@@ -47,7 +79,7 @@ on:
         type: string
         default: "CRITICAL,HIGH"
       fail_on_scan_findings:
-        description: Fail the job if Trivy finds vulnerabilities
+        description: Fail the job if Trivy finds vulnerabilities. With scan_before_push that is before the push; the scan after the push fails a run whose image is already in the registry
         type: boolean
         default: false
       fetch_depth:
@@ -72,8 +104,14 @@ on:
         description: SHA digest of the pushed image
         value: ${{ jobs.push.outputs.image_digest }}
       image_ref:
-        description: Full image reference (image_name:tag)
+        description: "Full image reference (image_name:tag). Empty when nothing was pushed"
         value: ${{ jobs.push.outputs.image_ref }}
+      tags:
+        description: Every tag of the run, comma-separated, the primary tag first
+        value: ${{ jobs.build.outputs.tags }}
+      pushed:
+        description: "`true` when this run pushed the image, else `false`."
+        value: ${{ jobs.push.outputs.pushed || 'false' }}
 
 # Opt into Node.js 24 early — Node 20 actions deprecated (removed Sep 2026)
 env:
@@ -91,6 +129,9 @@ jobs:
     outputs:
       artifact: ${{ steps.stage.outputs.artifact }}
       manifest: ${{ steps.stage.outputs.manifest }}
+      tag: ${{ steps.plan.outputs.tag }}
+      tags: ${{ steps.plan.outputs.tags }}
+      push: ${{ steps.plan.outputs.push }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7 @ 2026-08-24
         with:
@@ -153,6 +194,69 @@ jobs:
           set +xv
           case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
           exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 WF_SHA="$WF_SHA" RUNNER_TEMP="$RUNNER_TEMP" GITHUB_OUTPUT="$GITHUB_OUTPUT" /bin/bash --noprofile --norc .ci-helpers-scripts/scripts/lib_isolate.sh
+
+      # The tags and whether this run pushes, decided before the build: a tag
+      # that is not valid, or a ref with no version in it, fails here and
+      # not after an emulated build. Reads the inputs and the ref only.
+      - name: Plan the tags
+        id: plan
+        shell: sh
+        env:
+          LIB: ${{ steps.ci_lib.outputs.lib }}
+          LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
+          TAG: ${{ inputs.tag }}
+          TAG_SUFFIX: ${{ inputs.tag_suffix }}
+          PUSH_LATEST: ${{ inputs.push_latest }}
+          TAG_SHA: ${{ inputs.tag_sha }}
+          TAG_BRANCH: ${{ inputs.tag_branch }}
+          EXTRA_TAGS: ${{ inputs.extra_tags }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          PUBLISH_REF_PATTERN: ${{ inputs.publish_ref_pattern }}
+          PUSH_ON_PULL_REQUEST: ${{ inputs.push_on_pull_request }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          HEAD_REF: ${{ github.head_ref }}
+          SHA: ${{ github.sha }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 STEP_PATH="$PATH" LIB="$LIB" LIB_HASH="$LIB_HASH" TAG="$TAG" TAG_SUFFIX="$TAG_SUFFIX" PUSH_LATEST="$PUSH_LATEST" TAG_SHA="$TAG_SHA" TAG_BRANCH="$TAG_BRANCH" EXTRA_TAGS="$EXTRA_TAGS" DRY_RUN="$DRY_RUN" PUBLISH_REF_PATTERN="$PUBLISH_REF_PATTERN" PUSH_ON_PULL_REQUEST="$PUSH_ON_PULL_REQUEST" EVENT_NAME="$EVENT_NAME" REF="$REF" REF_NAME="$REF_NAME" REF_TYPE="$REF_TYPE" HEAD_REF="$HEAD_REF" SHA="$SHA" GITHUB_OUTPUT="$GITHUB_OUTPUT" GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_TOOL_CACHE="$RUNNER_TOOL_CACHE" CI="$CI" \
+            /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
+          [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
+          [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
+          run_lib="$(/usr/bin/mktemp -d "$LIB.run.XXXXXX")"
+          trap '/bin/chmod -R u+w "$run_lib"; /bin/rm -rf -- "$run_lib"' EXIT
+          /bin/cp -RP "$LIB/." "$run_lib/"
+          [[ -z "$(cd "$run_lib" && /usr/bin/find . ! -type f ! -type d -print)" ]] || { echo "::error::the library copy holds something other than files and directories."; exit 1; }
+          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
+          now="$(cd "$run_lib" && export LC_ALL=C && { /usr/bin/find . -type d -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 /usr/bin/printf 'd %s\n'; /usr/bin/find . -type f -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 "${h[@]}"; } | "${h[@]}" | /usr/bin/cut -d' ' -f1)"
+          [[ "$now" == "$LIB_HASH" ]] || { echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }
+          . "$run_lib/scripts/lib_path.sh"
+          /bin/bash "$run_lib/scripts/docker_publish_plan.sh"
+          CI_HELPERS_RUN
+          )"
 
       # QEMU user-mode emulators from the binfmt image pinned by digest in
       # the library's toolchain-pins.env; every platform, as before.
@@ -357,6 +461,108 @@ jobs:
           CI_HELPERS_RUN
           )"
 
+      # scan_before_push: the pinned Trivy binary (scanner-pins.env, checked
+      # against its sha256) and its database, then every platform image of
+      # the layout, read from disk. This job holds no registry token. A
+      # failing step here skips the upload below, and the push job, which
+      # needs this job, does not start: nothing reaches the registry.
+      - name: Install Trivy (before push)
+        if: ${{ inputs.scan_before_push }}
+        id: trivy_pre
+        shell: sh
+        env:
+          LIB: ${{ steps.ci_lib.outputs.lib }}
+          LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 STEP_PATH="$PATH" LIB="$LIB" LIB_HASH="$LIB_HASH" GITHUB_OUTPUT="$GITHUB_OUTPUT" GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_TOOL_CACHE="$RUNNER_TOOL_CACHE" CI="$CI" \
+            /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
+          [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
+          [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
+          run_lib="$(/usr/bin/mktemp -d "$LIB.run.XXXXXX")"
+          trap '/bin/chmod -R u+w "$run_lib"; /bin/rm -rf -- "$run_lib"' EXIT
+          /bin/cp -RP "$LIB/." "$run_lib/"
+          [[ -z "$(cd "$run_lib" && /usr/bin/find . ! -type f ! -type d -print)" ]] || { echo "::error::the library copy holds something other than files and directories."; exit 1; }
+          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
+          now="$(cd "$run_lib" && export LC_ALL=C && { /usr/bin/find . -type d -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 /usr/bin/printf 'd %s\n'; /usr/bin/find . -type f -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 "${h[@]}"; } | "${h[@]}" | /usr/bin/cut -d' ' -f1)"
+          [[ "$now" == "$LIB_HASH" ]] || { echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }
+          . "$run_lib/scripts/lib_path.sh"
+          /bin/bash "$run_lib/scripts/install_trivy.sh" --download-db
+          CI_HELPERS_RUN
+          )"
+
+      - name: Trivy scan (before push)
+        if: ${{ inputs.scan_before_push }}
+        id: scan_pre
+        shell: sh
+        env:
+          LIB: ${{ steps.ci_lib.outputs.lib }}
+          LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
+          TRIVY_PATH: ${{ steps.trivy_pre.outputs.trivy_bin }}
+          CACHE_DIR: ${{ steps.trivy_pre.outputs.cache_dir }}
+          SEVERITY: ${{ inputs.trivy_severity }}
+          FAIL_ON_FINDINGS: ${{ inputs.fail_on_scan_findings }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 STEP_PATH="$PATH" LIB="$LIB" LIB_HASH="$LIB_HASH" TRIVY_PATH="$TRIVY_PATH" CACHE_DIR="$CACHE_DIR" SEVERITY="$SEVERITY" FAIL_ON_FINDINGS="$FAIL_ON_FINDINGS" GITHUB_OUTPUT="$GITHUB_OUTPUT" GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_TOOL_CACHE="$RUNNER_TOOL_CACHE" CI="$CI" \
+            /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
+          [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
+          [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
+          run_lib="$(/usr/bin/mktemp -d "$LIB.run.XXXXXX")"
+          trap '/bin/chmod -R u+w "$run_lib"; /bin/rm -rf -- "$run_lib"' EXIT
+          /bin/cp -RP "$LIB/." "$run_lib/"
+          [[ -z "$(cd "$run_lib" && /usr/bin/find . ! -type f ! -type d -print)" ]] || { echo "::error::the library copy holds something other than files and directories."; exit 1; }
+          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
+          now="$(cd "$run_lib" && export LC_ALL=C && { /usr/bin/find . -type d -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 /usr/bin/printf 'd %s\n'; /usr/bin/find . -type f -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 "${h[@]}"; } | "${h[@]}" | /usr/bin/cut -d' ' -f1)"
+          [[ "$now" == "$LIB_HASH" ]] || { echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }
+          . "$run_lib/scripts/lib_path.sh"
+          export LAYOUT="$RUNNER_TEMP/docker-multiarch-out"
+          /bin/bash "$run_lib/scripts/docker_scan_oci.sh"
+          CI_HELPERS_RUN
+          )"
+
       # A blob over 60 MiB leaves as <digest>.split-NNN parts; the push job
       # joins them after checking the manifest.
       - name: Split and list the image layout
@@ -510,8 +716,10 @@ jobs:
           include_hidden_files: 'true'
           paths: ${{ runner.temp }}/docker-multiarch-out
 
+      # Only for a run that pushes: a dry run, or a ref outside
+      # publish_ref_pattern, stores the image nowhere.
       - name: Upload the image layout
-        if: ${{ (success()) && steps.ci_publication_check_1.outcome == 'success' }}
+        if: ${{ (success() && steps.plan.outputs.push == 'true') && steps.ci_publication_check_1.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 @ 2026-10-07
         with:
           include-hidden-files: true
@@ -557,13 +765,18 @@ jobs:
   # manifest and each blob against its digest first.
   push:
     needs: build
+    # No status function: a failed build job, a failed scan before the push
+    # among its steps, skips this job. dry_run and a ref outside
+    # publish_ref_pattern skip it too.
+    if: ${{ needs.build.outputs.push == 'true' }}
     runs-on: ${{ inputs.push_runner }}
     timeout-minutes: 60
     permissions:
       packages: write
     outputs:
       image_digest: ${{ steps.push.outputs.digest }}
-      image_ref: ${{ format('{0}:{1}', steps.push.outputs.image, inputs.tag) }}
+      image_ref: ${{ steps.push.outputs.image && format('{0}:{1}', steps.push.outputs.image, needs.build.outputs.tag) || '' }}
+      pushed: ${{ steps.push.outputs.digest != '' && 'true' || 'false' }}
     steps:
       # The library's scripts and pins at this workflow's commit: the layout
       # check, login, push and the Trivy installer. `./scripts`
@@ -746,7 +959,7 @@ jobs:
           LIB: ${{ steps.ci_lib.outputs.lib }}
           LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
           IMAGE: ${{ inputs.image_name }}
-          TAGS: ${{ inputs.push_latest && format('{0},latest', inputs.tag) || inputs.tag }}
+          TAGS: ${{ needs.build.outputs.tags }}
           BASH_ENV: ""
           ENV: ""
           SHELLOPTS: ""
@@ -843,7 +1056,7 @@ jobs:
         env:
           TRIVY_BIN: ${{ steps.trivy.outputs.trivy_bin }}
           CACHE_DIR: ${{ steps.trivy.outputs.cache_dir }}
-          IMAGE_REF: ${{ format('{0}:{1}', steps.push.outputs.image, inputs.tag) }}
+          IMAGE_REF: ${{ format('{0}:{1}', steps.push.outputs.image, needs.build.outputs.tag) }}
           DOCKER_CONFIG: ${{ steps.docker_config.outputs.dir }}
           SEVERITY: ${{ inputs.trivy_severity }}
           EXIT_CODE: ${{ inputs.fail_on_scan_findings && '1' || '0' }}

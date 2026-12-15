@@ -490,6 +490,38 @@ notes:
     and the URL blanked in a message that echoes it. What no test here
     reaches is a real Slack workspace or webhook endpoint, TLS to
     hooks.slack.com, and whether a Slack webhook honours `channel`.
+  docker-multiarch.yml: >-
+    Stays credential-bound: no leg calls it with a registry it can push to.
+    Its build job is driven through the two wrappers below, its scripts by
+    `docker-multiarch-builds-both-platforms` and
+    `docker-multiarch-logs-in-and-pushes-to-a-local-registry`, and the scan
+    before the push by `docker-scan-before-push-refuses-what-it-must` with
+    the pinned Trivy: a clean two-platform layout passes, and one whose
+    advisory is in the linux/arm64 image only fails, which a scan of the
+    first image would miss. `tests/docker_publish_scan_test.sh` checks the
+    order of the build job's steps, that no step publishes the layout after
+    a failed scan, and that the push job has no status function in its `if`.
+    What no test here reaches is the push job as a job: `skopeo` on a hosted
+    runner against a real registry, and a failed scan observed to leave the
+    push job skipped in a run, since a called workflow that fails cannot be
+    an expected result of a leg.
+  docker-hub-publish.yml: >-
+    Driven as a dry run on `tests/fixtures/docker-image-clean`: the tags
+    planned (`0.0.1` and the commit's `sha-` tag), the image built for
+    linux/amd64 and linux/arm64, both scanned at the defaults with the pinned
+    Trivy, the layout checked and not uploaded, and the outputs asserted (the
+    tags, nothing pushed, no digest). The push job is skipped there. What no
+    test here reaches is Docker Hub: a login with a real access token, a
+    push to docker.io, and `docker login docker.io` storing a credential
+    `skopeo` then finds for `docker.io/<namespace>/<name>`.
+  artifactory-docker-publish.yml: >-
+    Driven with `dry_run` off and a `publish_ref_pattern` no run's ref
+    matches: built, scanned and held back by the pattern, with the outputs
+    asserted (`0.0.1-rc.1,preview`, nothing pushed). A pattern that failed to
+    hold the push back would reach a login with no token and fail the leg.
+    What no test here reaches is an Artifactory instance: a login with a
+    real token, a push to its Docker registry API, the image name built with
+    an empty `repository`, and a registry host with a port.
   coverage-upload.yml: >-
     Driven twice. As a dry run on a report uploaded in the same run: the
     pinned Codecov CLI downloaded and checked against its sha256, the
