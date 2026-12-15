@@ -16,7 +16,8 @@
 #        npm_publish.sh publish, artifactory_publish.sh publish,
 #        vscode_publish.sh publish, browser_extension_publish.sh publish,
 #        facebook_instant_games.sh upload and push, notify_webhook.py
-#        send, codecov_upload.sh upload), and for the steps of
+#        send, codecov_upload.sh upload, docs_refresh.sh generate, check
+#        and push), and for the steps of
 #        coverage-upload.yml that hold none: they need no toolchain.
 #        PATH is then
 #        the links, /usr/bin and /bin only; the step's PATH is dropped.

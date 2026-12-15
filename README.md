@@ -1,4 +1,4 @@
-![ci-helpers - shared GitHub Actions workflows for CI/CD. 114 reusable workflows, 28 stack presets, 15 actions.](docs/assets/hero.svg)
+![ci-helpers - shared GitHub Actions workflows for CI/CD. 115 reusable workflows, 28 stack presets, 15 actions.](docs/assets/hero.svg)
 
 [![Latest Release](https://img.shields.io/github/v/release/nikolareljin/ci-helpers?style=flat-square&logo=github&color=2ea44f&label=release)](https://github.com/nikolareljin/ci-helpers/releases/latest)
 [![License](https://img.shields.io/github/license/nikolareljin/ci-helpers?style=flat-square)](LICENSE)
@@ -101,6 +101,7 @@ jobs:
 - `.github/workflows/notify.yml`: post a run's status to a Slack incoming webhook or a generic JSON webhook, with the URL as a secret; skipped with a notice when no webhook is passed (`status`, `format`, `channel`)
 - `.github/workflows/coverage-upload.yml`: upload coverage reports from an artifact to Codecov with a pinned Codecov CLI and no third-party action; skipped with a notice when no token is passed, as on a pull request from a fork (`artifact_name`, `files`, `flags`, `fail_on_error`, `dry_run`)
 - `.github/workflows/ci-coverage.yml`: the CI engine without dependency caches that a language preset calls with `coverage_upload: true`; it runs the same commands as `ci.yml` and saves the reports named by `coverage_files` as the artifact `coverage-upload.yml` sends (`coverage_files`)
+- `.github/workflows/docs-refresh.yml`: regenerate documentation with a pinned docforge after a merge and publish it as a pull request, a commit or to another repository; docforge runs with the provider key and no write token, and nothing is pushed when the docs did not change (`update_mode`, `source_dirs`, `output_dirs`, `target_repository`)
 - `.github/workflows/php-scan.yml`: reusable PHP scan workflow (unit, framework lint, WP-CLI scan)
 - `.github/workflows/python-scan.yml`: reusable Python scan workflow (lint + unit + Django)
 - `.github/workflows/go-scan.yml`: reusable Go scan workflow (lint + tests + gosec)

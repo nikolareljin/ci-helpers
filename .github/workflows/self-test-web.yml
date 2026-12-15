@@ -1915,6 +1915,8 @@ jobs:
       - php-audits-when-asked
       - trivy-sibling-from-presets-doc
       - node-refuses-what-it-must
+      - dependency-audit-clean
+      - dependency-audit-refuses-what-it-must
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

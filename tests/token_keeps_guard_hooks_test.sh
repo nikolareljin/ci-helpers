@@ -34,7 +34,7 @@ done < <(grep -n -E 'GIT_CONFIG_(KEY|VALUE)_[^=]*=.*extraheader' "$root"/.github
 
 # Clean-environment steps that push: the guard's entry crosses into the
 # clean bash, kept by name with the token (the token is never an argument).
-for wf in auto-tag.yml update-production.yml; do
+for wf in auto-tag.yml update-production.yml docs-refresh.yml; do
   f="$root/.github/workflows/$wf"
   n_envi="$(grep -c "ci-helpers-env '.* PUSH_TOKEN " "$f" || true)"
   n_pass="$(grep -c "ci-helpers-env '.* PUSH_TOKEN .*GUARD_COUNT GUARD_KEY GUARD_HOOKS GITLEAKS_BIN[ ']" "$f" || true)"

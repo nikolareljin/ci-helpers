@@ -1714,6 +1714,12 @@ jobs:
       - java-gradle-defaults-can-pass
       - java-defaults-can-pass
       - jvm-refuses-what-it-must
+      - matrix-ci-runs-each-version
+      - matrix-ci-ran-both-versions
+      - matrix-ci-node
+      - matrix-ci-python
+      - matrix-ci-java
+      - matrix-ci-go-custom-test
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
