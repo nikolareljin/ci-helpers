@@ -484,7 +484,7 @@ notes:
     test here reaches is Codecov: a real `codecov upload-process` (the token
     accepted, the report processed, the paths in it matched to the
     repository with an empty network list), an upload for a pull request,
-    and a `runner` that is macOS or arm64.
+    and a `runner` that is macOS.
   release-rc-pr.yml: >-
     Needs `GH_PAT` because the default token cannot open a pull request that
     triggers further workflows. A 403 used to log a warning while the job

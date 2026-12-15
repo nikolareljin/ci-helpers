@@ -120,6 +120,8 @@ check_settings() {
   count=0
   while IFS= read -r item; do
     case "$item" in
+      # The runner reads `::` after leading spaces as a workflow command.
+      *::*) fail "a path in files holds '::'; rename the report" ;;
       *[[:cntrl:]]*|*\\*) fail "a path in files holds a control character or a backslash" ;;
       /*) fail "files takes paths inside the artifact; '$item' is absolute" ;;
       -*) fail "a path in files starts with '-': '$item'" ;;

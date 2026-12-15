@@ -2372,7 +2372,7 @@ Inputs:
 - `name` (string, default `""`) - a name for the upload, shown in Codecov
 - `fail_on_error` (boolean, default `false`) - `true`: a failed upload fails the run. `false`: it writes a warning and the run passes
 - `dry_run` (boolean, default `false`) - install the CLI, download the artifact and check everything; the step with the secret is skipped and Codecov is not contacted. Needs no token
-- `runner` (string, default `ubuntu-latest`) - the `upload` job: Linux (x86_64, arm64) or macOS, with `curl` and `sha256sum` or `shasum`
+- `runner` (string, default `ubuntu-latest`) - the `upload` job: Linux x86_64 or macOS, with `curl` and `sha256sum` or `shasum`. Linux arm64 fails before a download: Codecov publishes no signed checksum for it
 - `timeout_minutes` (number, default `10`) - the `upload` job
 
 Secret, optional. Pass it by name, never with `secrets: inherit`:
@@ -2396,7 +2396,8 @@ and no install script from the vendor runs. A platform without a pin
 ### What the CLI is given
 
 `files` and `flags` are text. Each path is checked against the artifact: an
-absolute path, a `..` segment, a name that starts with `-`, a directory, an
+absolute path, a `..` segment, a `::` (read as a workflow command in the
+log), a name that starts with `-`, a directory, an
 empty file and a path that is not in the artifact are refused, and so is an
 artifact that holds a symlink. Each path and each flag reaches the CLI as
 one `--file=` or `--flag=` argument; nothing is run through a shell.

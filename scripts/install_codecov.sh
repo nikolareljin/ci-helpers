@@ -51,9 +51,10 @@ os="$(uname -s)"
 arch="$(uname -m)"
 case "$os:$arch" in
   Linux:x86_64|Linux:amd64)   asset="codecovcli_linux";       key="LINUX_X86_64" ;;
-  Linux:aarch64|Linux:arm64)  asset="codecovcli_linux_arm64"; key="LINUX_ARM64" ;;
   Darwin:x86_64|Darwin:arm64) asset="codecovcli_macos";       key="MACOS" ;;
-  *) refuse "unsupported runner '$os $arch'; the Codecov CLI is pinned for Linux (x86_64, arm64) and macOS." ;;
+  # Codecov publishes no signed checksum file for the Linux arm64 binary.
+  Linux:aarch64|Linux:arm64)  refuse "Linux $arch is not supported: Codecov publishes no signed checksum file for its arm64 binary. Use a Linux x86_64 or macOS runner." ;;
+  *) refuse "unsupported runner '$os $arch'; the Codecov CLI is pinned for Linux x86_64 and macOS." ;;
 esac
 
 expected="$(pin "CODECOV_CLI_SHA256_${key}")"

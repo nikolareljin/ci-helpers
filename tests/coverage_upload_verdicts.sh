@@ -42,7 +42,7 @@ fail=0
 bad() { echo "FAIL $*"; fail=1; }
 show() { sed 's/^/     | /' "$work/$1.log"; }
 out() { sed -n "s/^$2=//p" "$work/$1.out" | tail -n 1; }
-sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; }
 
 command -v python3 >/dev/null 2>&1 || { echo "FAIL premise: python3 is not installed" >&2; exit 1; }
 for f in "$script" "$installer" "$workflow"; do
@@ -182,12 +182,17 @@ if re.search(r"codecov/codecov-action|uploader\.codecov\.io|codecov\.io/bash", t
 pins = dict(l.split("=", 1) for l in open(f"{root}/toolchain-pins.env").read().splitlines() if l.startswith("CODECOV_CLI_"))
 if not re.fullmatch(r"\d+\.\d+\.\d+", pins.get("CODECOV_CLI_VERSION", "")):
     errs.append("toolchain-pins.env has no CODECOV_CLI_VERSION X.Y.Z")
-keys = ("LINUX_X86_64", "LINUX_ARM64", "MACOS")
+keys = ("LINUX_X86_64", "MACOS")
 for key in keys:
     if not re.fullmatch(r"[0-9a-f]{64}", pins.get(f"CODECOV_CLI_SHA256_{key}", "")):
         errs.append(f"toolchain-pins.env has no sha256 in CODECOV_CLI_SHA256_{key}")
-if len({pins.get(f"CODECOV_CLI_SHA256_{k}") for k in keys}) != 3:
-    errs.append("the three Codecov CLI digests are not three different values")
+if len({pins.get(f"CODECOV_CLI_SHA256_{k}") for k in keys}) != 2:
+    errs.append("the two Codecov CLI digests are not two different values")
+# Linux arm64 has no SHA256SUM signed by Codecov: no pin, and no claim of it.
+if "CODECOV_CLI_SHA256_LINUX_ARM64" in pins:
+    errs.append("toolchain-pins.env pins Linux arm64, which has no signed SHA256SUM")
+if re.search(r"arm64", text):
+    errs.append("coverage-upload.yml names arm64, which is not supported")
 inst = open(f"{root}/scripts/install_codecov.sh").read()
 up_sh = open(f"{root}/scripts/codecov_upload.sh").read()
 if re.search(r"SHA256SUM|releases/latest|cli\.codecov\.io|[0-9a-f]{64}", inst):
@@ -257,8 +262,8 @@ printf '#!/bin/sh\ncase "$1" in -s) echo "$STUB_OS" ;; -m) echo "$STUB_ARCH" ;; 
 chmod +x "$work/bin/curl" "$work/bin/uname"
 real_path="$work/bin:$PATH"
 write_pins() {  # write_pins <sha for every platform>
-  printf 'CODECOV_CLI_VERSION=9.9.9\nCODECOV_CLI_SHA256_LINUX_X86_64=%s\nCODECOV_CLI_SHA256_LINUX_ARM64=%s\nCODECOV_CLI_SHA256_MACOS=%s\n' \
-    "$1" "$1" "$1" > "$work/pins.env"
+  printf 'CODECOV_CLI_VERSION=9.9.9\nCODECOV_CLI_SHA256_LINUX_X86_64=%s\nCODECOV_CLI_SHA256_MACOS=%s\n' \
+    "$1" "$1" > "$work/pins.env"
 }
 install() {  # install <id> [NAME=value ...]; STUB_OS and STUB_ARCH from the caller
   local id="$1"; shift
@@ -296,13 +301,17 @@ if [[ "$rc" == 0 && "$cli" == "$work/rt/"*/bin/codecov && -x "$cli" && ! -L "$cl
   echo "ok   install: the pinned binary is installed in a private directory and reported"
 else bad "install of the pinned binary: exit $rc, codecov '$cli'"; show i3; fi
 
-STUB_ARCH=aarch64 install i4
-grep -q -x '.*/v9.9.9/codecovcli_linux_arm64' "$work/calls" && [[ "$rc" == 0 ]] || { bad "install on Linux arm64: exit $rc, $(tr '\n' ' ' < "$work/calls")"; show i4; }
+for arch in aarch64 arm64; do
+  STUB_ARCH="$arch" install i4
+  [[ "$rc" == 2 && ! -s "$work/calls" ]] && grep -q 'no signed checksum file' "$work/i4.log" \
+    || { bad "install on Linux $arch: exit $rc, downloads: $(tr '\n' ' ' < "$work/calls")"; show i4; }
+done
+echo "ok   install: Linux arm64 (no signed checksum file) is refused before any download"
 STUB_OS=Darwin STUB_ARCH=arm64 install i5
 grep -q -x '.*/v9.9.9/codecovcli_macos' "$work/calls" && [[ "$rc" == 0 ]] || { bad "install on macOS arm64: exit $rc, $(tr '\n' ' ' < "$work/calls")"; show i5; }
 STUB_OS=Darwin STUB_ARCH=x86_64 install i6
 grep -q -x '.*/v9.9.9/codecovcli_macos' "$work/calls" && [[ "$rc" == 0 ]] || { bad "install on macOS x86_64: exit $rc"; show i6; }
-echo "ok   install: Linux arm64 and macOS take their own asset"
+echo "ok   install: macOS takes its own asset"
 
 for pair in "MINGW64_NT-10.0 x86_64" "Linux riscv64" "FreeBSD x86_64"; do
   STUB_OS="${pair% *}" STUB_ARCH="${pair#* }" install i7
@@ -389,6 +398,12 @@ refused "a path that is shell text" "is not a file in the artifact" plan COVERAG
 [[ ! -e "$work/pwned" ]] || bad "a path in files was run as shell"
 refused "a directory" "is not a file in the artifact" plan COVERAGE_FILES="sub dir"
 refused "a path with a backslash" "control character or a backslash" plan COVERAGE_FILES='a\b'
+# A workflow command in a path: the runner reads "::" after leading spaces.
+printf x > "$work/cov/a::warning::x.xml"
+refused "a path that holds a workflow command" "holds '::'" plan COVERAGE_FILES='a::warning::x.xml'
+grep -q '^ *::warning::' "$work/r.log" && bad "a path in files was printed as a workflow command"
+refused "an artifact file that holds a workflow command" "holds '::'" plan
+fresh_cov
 : > "$work/cov/empty.xml"
 refused "an empty report" "is empty" plan COVERAGE_FILES="empty.xml"
 fresh_cov; ln -s /etc/passwd "$work/cov/link.xml"

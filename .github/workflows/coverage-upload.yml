@@ -72,7 +72,7 @@ on:
         type: boolean
         default: false
       # The upload job. It needs curl and sha256sum or shasum, on Linux
-      # (x86_64, arm64) or macOS.
+      # x86_64 or macOS only.
       runner:
         type: string
         default: ubuntu-latest
