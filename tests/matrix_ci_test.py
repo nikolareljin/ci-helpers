@@ -165,7 +165,7 @@ for name, preset in presets.items():
 # Every language job runs for real in a self-test suite, and one call passes
 # fail_fast: true so the boolean reaches strategy.fail-fast on a live run.
 calls = []
-for suite in ("self-test.yml", "self-test-web.yml", "self-test-compiled.yml"):
+for suite in ("self-test.yml", "self-test-web.yml", "self-test-compiled.yml", "self-test-matrix.yml"):
     for jname, job in yaml.safe_load((WF / suite).read_text())["jobs"].items():
         if job.get("uses") == "./.github/workflows/matrix-ci.yml":
             calls.append((suite, jname, job.get("with") or {}))

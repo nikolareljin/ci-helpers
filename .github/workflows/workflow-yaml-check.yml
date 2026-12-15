@@ -116,6 +116,11 @@ jobs:
         shell: bash
         run: python3 tests/self_test_assert_ran_test.py
 
+      # Past GitHub's limit a run ends in startup_failure with no annotation.
+      - name: No workflow loads more reusable workflow copies than GitHub accepts
+        shell: bash
+        run: python3 tests/workflow_object_size_test.py
+
       - name: Own pull request workflows have a concurrency group
         shell: bash
         run: python3 scripts/check_caller_workflows.py --concurrency error .github/workflows

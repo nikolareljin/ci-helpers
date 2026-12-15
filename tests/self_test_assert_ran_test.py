@@ -11,7 +11,7 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-FILES = ["self-test.yml", "self-test-compiled.yml", "self-test-web.yml"]
+FILES = ["self-test.yml", "self-test-compiled.yml", "self-test-matrix.yml", "self-test-web.yml"]
 
 
 def needs(jobs, name):

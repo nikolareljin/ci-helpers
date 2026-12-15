@@ -30,7 +30,7 @@ import sys
 
 import yaml
 
-SUITES = ("self-test.yml", "self-test-web.yml", "self-test-compiled.yml")
+SUITES = ("self-test.yml", "self-test-web.yml", "self-test-compiled.yml", "self-test-matrix.yml")
 CALL_RE = re.compile(r"uses: \./\.github/workflows/([a-z0-9-]+\.yml)")
 
 
