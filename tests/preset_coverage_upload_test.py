@@ -159,6 +159,28 @@ order = [n for n in names if n in COMMANDS]
 check(order == [n for n in ci_steps if n in COMMANDS] and len(order) == len(COMMANDS),
       "ci-coverage.yml: the command steps are not in ci.yml's order")
 
+
+# The whole run of steps from Install to Extra, compared as a block: a step
+# added to ci.yml between them, or one changed, is drift.
+def block(seq):
+    ns = [s.get("name") for s in seq]
+    if "Install" not in ns or "Extra" not in ns:
+        return None
+    return seq[ns.index("Install"):ns.index("Extra") + 1]
+
+
+ci_list = load("ci.yml")["jobs"]["ci"]["steps"]
+check(block(ci_list) is not None and block(ci_list) == block(steps),
+      "ci-coverage.yml: the steps from Install to Extra are not ci.yml's, step for step")
+# The checkout and Setup Rust are ci.yml's too.
+ci_checkout = [s for s in ci_list if str(s.get("uses", "")).startswith("actions/checkout@") and "with" in s
+               and "path" not in s["with"]]
+en_checkout = [s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@") and "with" in s
+               and "path" not in s["with"]]
+check(len(ci_checkout) == 1 and ci_checkout == en_checkout, "ci-coverage.yml: the checkout step is not ci.yml's")
+check(esteps.get("Setup Rust") == ci_steps.get("Setup Rust") and "Setup Rust" in ci_steps,
+      "ci-coverage.yml: step 'Setup Rust' is not ci.yml's")
+
 # Each preset forwards only inputs the engine declares, with ci.yml's defaults.
 ci_inputs = call(load("ci.yml"))["inputs"]
 for key, spec in ewc["inputs"].items():

@@ -2502,12 +2502,12 @@ would refuse costs no test run.
 
 After the last command it checks each report on disk. The commands wrote
 them, so nothing about them is trusted: a report that was not written, a
-symlink, a path that goes through a symlink, a directory, an empty file
-and a file that resolves outside `working_directory` fail the job, and so
-does a `working_directory` that resolves outside the checkout. Only the
-named files are copied, with `cp -P`, to a directory outside the checkout,
-which must hold regular files and directories only afterwards. That copy
-passes the publication check and is uploaded with `retention-days: 1`.
+symlink, a path that goes through a symlink, a directory, an empty file,
+a file over 100 MiB and a file that resolves outside `working_directory`
+fail the job, and so does a `working_directory` that resolves outside the
+checkout. Only the named files are copied, with `cp -P`, to a directory
+outside the checkout, which must hold regular files and directories only
+afterwards. That copy passes the publication check and is uploaded with `retention-days: 1`.
 
 Example (the engine and the upload called directly; a preset with
 `coverage_upload: true` does the same):

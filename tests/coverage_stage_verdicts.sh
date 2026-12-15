@@ -6,7 +6,7 @@
 #              read.
 #              stage: the named reports land at the same relative paths in
 #              a directory outside the checkout, and nothing else does; a
-#              report that is missing, empty, a directory, a symlink,
+#              report that is missing, empty, over 100 MiB, a directory, a symlink,
 #              reached through a symlink or outside working_directory is
 #              refused and names no artifact; a working_directory outside
 #              the checkout and an OUT_DIR inside it are refused, the
@@ -41,6 +41,7 @@ fresh() {
   printf '<coverage/>\n' > "$repo/app/coverage.xml"
   printf 'unnamed\n' > "$repo/app/other.xml"
   : > "$repo/app/empty.xml"
+  truncate -s 101M "$repo/app/huge.xml"
   printf 'runner file\n' > "$work/outside/secret.txt"
   ln -s "$work/outside/secret.txt" "$repo/app/link.xml"
   ln -s "$work/outside" "$repo/app/linkdir"
@@ -155,6 +156,7 @@ not written, after a good one|coverage.xml,missing.xml|was not written
 directory missing|nowhere/coverage.xml|was not written
 a directory|coverage|not a regular file
 empty report|empty.xml|is empty
+report over 100 MiB|huge.xml|larger than 100 MiB
 symlink to a runner file|link.xml|is a symlink
 through a symlink out of the checkout|linkdir/secret.txt|goes through a symlink
 through a symlink inside the checkout|inside-link/lcov.info|goes through a symlink

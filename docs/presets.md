@@ -177,8 +177,8 @@ What changes with it on:
   feeds one restores no cache (see [Cache Trust](SECURITY.md#cache-trust)).
   Dependencies are downloaded on every run.
 - A report that was not written fails the `ci` job, and so does a report
-  that is a symlink, is reached through one, is empty or resolves outside
-  `working_directory`.
+  that is a symlink, is reached through one, is empty, is over 100 MiB or
+  resolves outside `working_directory`.
 - The reports pass the publication check before they are uploaded as an
   artifact.
 

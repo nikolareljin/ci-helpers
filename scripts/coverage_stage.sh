@@ -25,10 +25,11 @@
 #              absolute, starts with `-` or holds `..` is refused.
 #              The caller's commands wrote the reports, so nothing about
 #              them is trusted: a report that is a symlink, a path with a
-#              symlink in it, a directory, an empty file and a file that
-#              resolves outside WORK_DIR are refused, and so is a WORK_DIR
-#              outside the checkout. The copy is `cp -P`, and OUT_DIR must
-#              hold regular files and directories only afterwards.
+#              symlink in it, a directory, an empty file, a file over
+#              100 MiB and a file that resolves outside WORK_DIR are
+#              refused, and so is a WORK_DIR outside the checkout. The
+#              copy is `cp -P`, and OUT_DIR must hold regular files and
+#              directories only afterwards.
 #
 #              Writes `artifact` (coverage-<run id>-<attempt>-<random>) and
 #              `files` to GITHUB_OUTPUT when it is set.
@@ -54,7 +55,7 @@ set +xv
 
 # This script's own variables first: one the caller exported under the same
 # name would stay exported, a `local` included, and reach every child.
-unset -v nl cr max_files files list item known dup count text root work out path part walk
+unset -v nl cr max_files max_kib files list item known dup count text root work out path part walk
 unset -v parent real found run attempt suffix artifact
 unset -v LC_ALL
 export LC_ALL=C
@@ -65,6 +66,9 @@ summary() { if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then printf '%s\n' "$@" >> "
 
 nl=$'\n'; cr=$'\r'
 max_files=50
+# Per report. Codecov's own limit is lower; this stops a runaway file
+# before it is copied, saved and downloaded again by the upload job.
+max_kib=$((100 * 1024))
 
 # split <text>: one item per line, from lines or commas, without the
 # spaces around each and without empty items.
@@ -165,6 +169,8 @@ stage() {
     real="$parent/$(basename "$path")"
     [[ "$real" == "$work"/* ]] || fail "'$item' resolves outside working_directory"
     [[ -s "$real" ]] || fail "'$item' is empty"
+    [[ -z "$(find "$real" -prune -size +"$max_kib"k -print)" ]] \
+      || fail "'$item' is larger than $((max_kib / 1024)) MiB; a coverage report is text, and this is not uploaded"
     mkdir -p -- "$(dirname "$out/$item")"
     cp -P -- "$real" "$out/$item"
   done
