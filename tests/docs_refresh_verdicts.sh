@@ -503,6 +503,24 @@ rm "$src/services/api/CHAIN.md" "$src/services/hop.md" "$src/secret.txt"; rm -r 
 cp "$src/.docforge.yml" "$work/real.yml"; rm "$src/.docforge.yml"; ln -s "$work/real.yml" "$src/.docforge.yml"
 refused_gen g18 "is not a regular file inside the checkout"
 rm "$src/.docforge.yml"; conf ok > "$src/.docforge.yml"
+# docforge drops 'vendor/docforge/' from a prompt path it cannot find, so
+# the check must see the path it reads, not only the one in the config.
+{ conf ok; printf 'prompts:\n  developer: .vendor/docforge/./outside.md\n'; } > "$src/.docforge.yml"
+refused_gen g22 "without '..'" ALLOW_CUSTOM_ENDPOINT=true
+{ conf ok; printf 'prompts:\n  enduser: vendor/docforge//etc/hostname\n'; } > "$src/.docforge.yml"
+refused_gen g23 "prompts.enduser 'vendor/docforge//etc/hostname'" ALLOW_CUSTOM_ENDPOINT=true
+# With no prompts key, docforge reads vendor/docforge/prompts/*.md of the checkout first.
+conf ok > "$src/.docforge.yml"; mkdir -p "$src/vendor/docforge/prompts"; ln -s /etc/passwd "$src/vendor/docforge/prompts/developer.md"
+refused_gen g24 "prompts.developer 'vendor/docforge/prompts/developer.md'" ALLOW_CUSTOM_ENDPOINT=true
+rm -r "$src/vendor"
+{ conf ok; printf 'ai:\n  provider: [github]\n'; } > "$src/.docforge.yml"
+refused_gen g25 "ai.provider in"
+conf ok > "$src/.docforge.yml"
+# No config at all: docforge still reads the default prompt paths.
+mkdir -p "$src/vendor/docforge/prompts"; ln -s /etc/passwd "$src/vendor/docforge/prompts/enduser.md"
+mkdir -p "$src/bare"; printf '# x\n' > "$src/bare/README.md"
+refused_gen g26 "prompts.enduser 'vendor/docforge/prompts/enduser.md'" SOURCE_DIRS=bare OUTPUT_DIRS=docs
+rm -r "$src/vendor" "$src/bare"
 echo "ok   generate: a config that sends the key to another host, a prompt outside the checkout, or a symlink to a directory or outside the source directory, stops before docforge starts unless allow_custom_endpoint is true (base_url only)"
 
 # ------------------------------------------------------------ apply and push

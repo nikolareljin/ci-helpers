@@ -13,7 +13,9 @@ the caller did not choose in the workflow file:
   github, groq, anthropic, together and openrouter (openai_compat and
   ollama take any URL), unless ALLOW_ENDPOINT is `true`.
 - a `prompts` path that is absolute, has a `..` segment, or resolves
-  outside ROOT: docforge sends the prompt file to the provider.
+  outside ROOT: docforge sends the prompt file to the provider. Both the
+  path and the one docforge tries with `vendor/docforge/` removed are
+  checked, and so are the default paths when `prompts` names none.
 - a symlink under SRC to a directory, or one that resolves outside SRC:
   docforge follows it and puts the file in the context it sends, such as
   /proc/self/environ or a file of the checkout outside SRC.
@@ -27,6 +29,11 @@ import sys
 import yaml
 
 CONFIG_NAMES = (".docforge.yml", ".docforge.yaml", "docforge.yml", "docforge.yaml")
+# docforge 0.1.0, generate.py _DEFAULT_CONFIG: used when `prompts` omits a key.
+DEFAULT_PROMPTS = {
+    "developer": "vendor/docforge/prompts/developer.md",
+    "enduser": "vendor/docforge/prompts/enduser.md",
+}
 # docforge 0.1.0, src/providers/__init__.py. anthropic takes no base_url.
 FIXED_HOSTS = {
     "github": "https://models.inference.ai.azure.com",
@@ -67,7 +74,8 @@ def check(root, src, config, allow):
                 path = os.path.join(src, name)
                 break
     if path is None:
-        return errs
+        # docforge runs on its defaults, which read the default prompt paths.
+        return errs + check_prompts(root, {}, "the default config")
     rel = os.path.relpath(path, root)
     if not inside(path, root) or not os.path.isfile(path):
         return errs + [f"the docforge config '{rel}' is not a regular file inside the checkout."]
@@ -89,7 +97,9 @@ def check(root, src, config, allow):
         ai = {}
     provider = ai.get("provider", "github")
     base_url = ai.get("base_url") or ""
-    if not allow:
+    if not isinstance(provider, str):
+        errs.append(f"ai.provider in '{rel}' is not a name.")
+    elif not allow:
         if provider not in FIXED_HOSTS:
             errs.append(
                 f"'{rel}' names ai.provider '{provider}', which sends the key to any base_url. "
@@ -101,22 +111,32 @@ def check(root, src, config, allow):
                 "Remove it, or set allow_custom_endpoint: true."
             )
 
-    prompts = cfg.get("prompts") or {}
+    return errs + check_prompts(root, cfg.get("prompts") or {}, rel)
+
+
+def check_prompts(root, prompts, rel):
+    errs = []
     if not isinstance(prompts, dict):
         errs.append(f"'prompts' in '{rel}' is not a mapping.")
         prompts = {}
-    for key, value in prompts.items():
+    for key, default in DEFAULT_PROMPTS.items():
+        value = prompts.get(key, default)
         if not isinstance(value, str):
             errs.append(f"prompts.{key} in '{rel}' is not a path.")
             continue
-        parts = value.replace("\\", "/").split("/")
-        if os.path.isabs(value) or ".." in parts:
-            errs.append(f"prompts.{key} '{value}' in '{rel}' must be relative to the checkout, without '..'.")
-            continue
-        # docforge opens it relative to its working directory, the checkout.
-        p = os.path.join(root, value)
-        if os.path.lexists(p) and (not inside(p, root) or not os.path.isfile(p)):
-            errs.append(f"prompts.{key} '{value}' in '{rel}' is not a regular file inside the checkout.")
+        # generator._load_prompt also tries the path with `vendor/docforge/`
+        # removed: `.vendor/docforge/./x` becomes `../x`, and
+        # `vendor/docforge//etc/x` becomes `/etc/x`.
+        for cand in dict.fromkeys((value, value.replace("vendor/docforge/", ""))):
+            parts = cand.replace("\\", "/").split("/")
+            if os.path.isabs(cand) or ".." in parts:
+                errs.append(f"prompts.{key} '{value}' in '{rel}' must be relative to the checkout, without '..'.")
+                break
+            # docforge opens it relative to its working directory, the checkout.
+            p = os.path.join(root, cand)
+            if os.path.lexists(p) and (not inside(p, root) or not os.path.isfile(p)):
+                errs.append(f"prompts.{key} '{value}' in '{rel}' is not a regular file inside the checkout.")
+                break
     return errs
 
 

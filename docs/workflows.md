@@ -2554,7 +2554,9 @@ directory is checked (`scripts/docforge/check_source.py`):
   `openai_compat`, `ollama` and any other host need
   `allow_custom_endpoint: true`.
 - a `prompts` path must be relative, without `..`, and a regular file
-  inside the checkout: docforge sends it to the provider.
+  inside the checkout: docforge sends it to the provider. The same holds
+  for the path with `vendor/docforge/` removed, which docforge also
+  tries, and for the default `vendor/docforge/prompts/*.md` paths.
 - no symlink under the source directory may point to a directory or
   resolve outside that source directory: docforge follows it and sends
   the file, `/proc/self/environ` and other files of the checkout included.
