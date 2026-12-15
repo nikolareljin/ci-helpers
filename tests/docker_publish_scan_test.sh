@@ -389,6 +389,29 @@ mk_layout noimg
 rc="$(run_scan "$work/noimg")"
 if [[ "$rc" == 1 && ! -s "$TRIVY_LOG" ]] && grep -q "no platform image" "$work/log"; then ok "scan: a layout with no platform image fails, it does not pass unscanned"
 else bad "scan: no platform image (rc=$rc)"; sed 's/^/     /' "$work/log"; fi
+as_index() {  # as_index <layout> attindex|imgindex: that entry's body becomes an index of an unlisted image
+  python3 - "$1" "$2" <<'PY'
+import hashlib, json, os, sys
+root, how = sys.argv[1], sys.argv[2]
+B = os.path.join(root, "blobs", "sha256")
+def rd(h): return json.load(open(os.path.join(B, h)))
+def wr(o):
+    b = json.dumps(o).encode(); h = hashlib.sha256(b).hexdigest()
+    open(os.path.join(B, h), "wb").write(b); return "sha256:" + h
+top = json.load(open(os.path.join(root, "index.json")))
+d = rd(top["manifests"][0]["digest"][7:])
+# The hidden image: a fresh manifest the index does not list.
+hid = {"mediaType": "application/vnd.oci.image.manifest.v1+json", "size": 1,
+       "digest": wr({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                     "config": {"digest": wr({"hidden": 1})}, "layers": []}),
+       "platform": {"os": "linux", "architecture": "amd64"}}
+e = d["manifests"][2 if how == "attindex" else 1]
+b = rd(e["digest"][7:]); b["mediaType"] = "application/vnd.oci.image.index.v1+json"; b["manifests"] = [hid]
+e["digest"] = wr(b)
+top["manifests"][0]["digest"] = wr(d)
+json.dump(top, open(os.path.join(root, "index.json"), "w"))
+PY
+}
 tamper() {  # tamper <how> -> rc of a scan of a tampered copy
   rm -rf "$work/t"; cp -R "$work/multi" "$work/t"
   case "$1" in
@@ -398,11 +421,14 @@ tamper() {  # tamper <how> -> rc of a scan of a tampered copy
     version) printf '{"imageLayoutVersion":"9"}' > "$work/t/oci-layout" ;;
     noindex) rm "$work/t/index.json" ;;
     noblobs) rm -rf "$work/t/blobs" ;;
+    # skopeo pushes a manifest as the type it reads: a body that is, or also
+    # is, an index would push the images it names, and none was scanned.
+    attindex|imgindex) as_index "$work/t" "$1" ;;
     type) python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["manifests"][0]["mediaType"]="text/plain"; json.dump(d,open(p,"w"))' "$work/t/index.json" ;;
   esac
   run_scan "$work/t"
 }
-for t in two badref missing version noindex noblobs type; do
+for t in two badref missing version noindex noblobs type attindex imgindex; do
   rc="$(tamper "$t")"
   if [[ "$rc" == 1 && ! -s "$TRIVY_LOG" ]]; then ok "scan: refuses a layout with: $t"; else bad "scan: accepted or misreported: $t (rc=$rc)"; sed 's/^/     /' "$work/log"; fi
 done

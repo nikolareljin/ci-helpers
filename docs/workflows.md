@@ -6901,8 +6901,11 @@ no layout and pushes nothing, and `pushed` is `false`.
 With `scan_before_push`, `build` installs the Trivy release pinned in
 `scanner-pins.env` and runs `scripts/docker_scan_oci.sh` on the layout
 before it is uploaded. Trivy reads the first image of a layout, so the
-script scans each platform image on its own and skips attestation
-manifests; the scan is for vulnerabilities, offline against the database
+script scans each platform image on its own and skips a buildx
+attestation manifest (in-toto layers only, referring to an image of the
+same index). A manifest whose body is not the type its descriptor names,
+an unknown/unknown manifest that is not such an attestation, or a nested
+index fails the scan: each would push an image never scanned. The scan is for vulnerabilities, offline against the database
 fetched in the install step, and reads no registry. A finding at
 `trivy_severity` with `fail_on_scan_findings`, a Trivy error, or a layout
 with no platform image fails `build`; the layout is not uploaded and `push`

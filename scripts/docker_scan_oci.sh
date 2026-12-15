@@ -8,8 +8,9 @@
 #              its own, an index.json naming that one manifest beside a link
 #              to the same blobs. An attestation manifest is skipped only
 #              when its layers are all in-toto statements and it refers to
-#              an image of the same index; else the layout is refused. The scan runs with --skip-db-update
-#              --offline-scan against the database install_trivy.sh
+#              an image of the same index; else the layout is refused, as
+#              it is when a manifest body is not the type its descriptor
+#              names. The scan runs with --skip-db-update --offline-scan against the database install_trivy.sh
 #              --download-db fetched, and reads no registry.
 # USAGE: LAYOUT=dir TRIVY_PATH=/path/trivy CACHE_DIR=dir bash scripts/docker_scan_oci.sh
 # ENVIRONMENT:
@@ -104,6 +105,18 @@ def blob(desc):
     except (OSError, ValueError) as e:
         sys.exit(f"{d} is unreadable: {e}")
 
+def manifest(desc, types):
+    # The body must be what the descriptor says: skopeo pushes a manifest as
+    # the type it reads, and an image body that also names manifests, or one
+    # whose own mediaType is an index, would push images never scanned.
+    body = blob(desc)
+    t = desc.get("mediaType")
+    if t not in types or not isinstance(body, dict) or body.get("mediaType", t) != t:
+        sys.exit(f"a manifest of type {t!r} does not hold what its descriptor says")
+    if t in IMAGE and "manifests" in body or t in INDEX and ("layers" in body or "config" in body):
+        sys.exit(f"a manifest of type {t!r} holds fields of another type")
+    return body
+
 def word(v):
     return v if isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,32}", v) else None
 
@@ -120,6 +133,8 @@ if not isinstance(m, list) or len(m) != 1 or not isinstance(m[0], dict):
     sys.exit("index.json does not name exactly one manifest")
 first = blob(m[0])
 kind = m[0].get("mediaType") or (first.get("mediaType") if isinstance(first, dict) else None)
+if kind in IMAGE + INDEX:
+    first = manifest(dict(m[0], mediaType=kind), IMAGE + INDEX)
 out = []
 atts = []
 if kind in IMAGE:
@@ -150,7 +165,7 @@ elif kind in INDEX:
         os_, arch, var = word(plat.get("os")), word(plat.get("architecture")), plat.get("variant")
         if not os_ or not arch or (var is not None and not word(var)):
             sys.exit("an image in the index has no usable platform")
-        blob(c)
+        manifest(c, IMAGE)
         out.append(("/".join(x for x in (os_, arch, var) if x), c))
 else:
     sys.exit(f"index.json names a manifest of type {kind!r}")
@@ -158,7 +173,7 @@ if not out:
     sys.exit("the layout holds no platform image to scan")
 scanned = {d.get("digest") for _, d in out}
 for c in atts:
-    body = blob(c)
+    body = manifest(c, IMAGE)
     layers = body.get("layers") if isinstance(body, dict) else None
     if not isinstance(layers, list) or not layers or not all(
             isinstance(l, dict) and isinstance(l.get("mediaType"), str)
