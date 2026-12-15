@@ -46,7 +46,8 @@ on:
       # Report paths inside the artifact, one per line or comma-separated,
       # such as coverage.xml or lcov.info: letters, digits, `.`, `_`, `/`
       # and `-`. Each is a path, not a glob and
-      # not shell: absolute paths, `..` and symlinks are refused. Empty:
+      # not shell: absolute paths, `..` and symlinks are refused, and a file
+      # named twice is sent once. Empty:
       # every file in the artifact, at most 50.
       files:
         type: string

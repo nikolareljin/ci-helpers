@@ -421,6 +421,12 @@ if [[ "$rc" == 0 ]] && grep -q '^::stop-commands::[0-9a-f]\{32\}$' "$work/p2.log
     && [[ "$(sed -n 's/^::stop-commands::\(.*\)$/::\1::/p' "$work/p2.log")" == "$(grep -x '::[0-9a-f]\{32\}::' "$work/p2.log")" ]]; then
   echo "ok   plan: the file listing is printed between stop-commands and its resume token"
 else bad "plan: the file listing is not wrapped in stop-commands"; show p2; fi
+# One report named twice, or as ./ and bare, is one file: Codecov would
+# otherwise receive it twice.
+run p3 plan COVERAGE_FILES="coverage.xml,./coverage.xml,sub_dir//lcov.info,sub_dir/lcov.info"
+if [[ "$rc" == 0 && "$(out p3 files)" == 2 ]]; then
+  echo "ok   plan: a report named twice is counted and sent once"
+else bad "plan: a report named twice: exit $rc, files '$(out p3 files)'"; show p3; fi
 : > "$work/cov/empty.xml"
 refused "an empty report" "is empty" plan COVERAGE_FILES="empty.xml"
 fresh_cov; ln -s /etc/passwd "$work/cov/link.xml"

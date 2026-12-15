@@ -72,7 +72,7 @@ set +xv
 # name would stay exported, a `local` included, and hand its value to every
 # child: `token` to the version check.
 unset -v nl cr token cleanup_dir cli_home cli_cwd codecov dir sha slug branch pr build build_url name
-unset -v files flags list item path real parent found got want tmp rc args max_files count text resume
+unset -v files flags list item path real parent found known dup got want tmp rc args max_files count text resume
 unset -v LC_ALL
 export LC_ALL=C
 
@@ -105,7 +105,7 @@ split() {
 files=()
 flags=()
 check_settings() {
-  local list item path parent real found count
+  local list item path parent real found count known dup
 
   dir="${COVERAGE_DIR:-}"
   [[ "$dir" == /* && -d "$dir" && ! -L "$dir" ]] || fail "COVERAGE_DIR is not a directory; the artifact was not downloaded"
@@ -143,6 +143,10 @@ check_settings() {
     real="$parent/$(basename "$path")"
     [[ "$real" == "$dir"/* ]] || fail "'$item' is outside the artifact"
     [[ -s "$real" ]] || fail "'$item' is empty"
+    # One report named twice (or as ./x and x) is sent once.
+    dup=0
+    for known in ${files[@]+"${files[@]}"}; do [[ "$known" != "$real" ]] || dup=1; done
+    [[ "$dup" == 0 ]] || continue
     files+=("$real")
     count=$((count + 1))
     [[ "$count" -le "$max_files" ]] || fail "more than $max_files coverage files; name the reports in files"
