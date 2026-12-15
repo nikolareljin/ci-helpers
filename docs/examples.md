@@ -398,3 +398,35 @@ jobs:
       versions: '["1.26", "1.27"]'
       concurrency_key: go-matrix
 ```
+
+## Coverage upload to Codecov
+
+```yaml
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: npm ci && npm test -- --coverage
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: coverage/lcov.info
+          retention-days: 1
+
+  coverage:
+    needs: test
+    permissions:
+      contents: read
+    uses: nikolareljin/ci-helpers/.github/workflows/coverage-upload.yml@production
+    with:
+      artifact_name: coverage
+      files: lcov.info
+    secrets:
+      codecov_token: ${{ secrets.CODECOV_TOKEN }}
+```
+
+Without the secret, as on a pull request from a fork, the run passes and
+uploads nothing. See [coverage-upload.yml](workflows.md#coverage-uploadyml).

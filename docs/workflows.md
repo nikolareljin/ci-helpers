@@ -2345,6 +2345,120 @@ jobs:
 pass it only from a job that ran, as the `if:` above does. For a generic
 endpoint, add `format: generic`.
 
+## coverage-upload.yml
+
+Workflow: `.github/workflows/coverage-upload.yml`
+
+Purpose: upload coverage reports to Codecov with the Codecov CLI. No
+third-party action runs: the CLI is one binary, pinned by version and
+sha256.
+
+The reports come from an artifact that a test job of the same run uploaded
+with `actions/upload-artifact`. The workflow checks out nothing of the
+caller's and runs none of its code.
+
+Two jobs:
+
+| Job | Holds | Does |
+|---|---|---|
+| `gate` | nothing | Checks `artifact_name`, and reads the token only as `secrets.codecov_token != ''`. With no token it writes a notice and the run passes |
+| `upload` | `contents: read`; one step is handed `codecov_token` | Runs only with a token or in a dry run. Installs the pinned CLI, downloads the artifact, checks every path, flag and setting, then runs `codecov upload-process` |
+
+Inputs:
+
+- `artifact_name` (string, required) - the artifact a test job of this run uploaded: letters, digits, `.`, `_` and `-`
+- `files` (string, default `""`) - report paths inside the artifact, one per line or comma-separated, such as `coverage.xml` or `lcov.info`. Each is a path, not a glob, of letters, digits, `.`, `_`, `/` and `-`. Empty: every file in the artifact, at most 50
+- `flags` (string, default `""`) - Codecov flags, comma-separated or one per line. Each is letters, digits, `_`, `.` and `-`, at most 45 characters
+- `name` (string, default `""`) - a name for the upload, shown in Codecov: letters, digits, `.`, `_`, `/` and `-`, at most 100
+- `fail_on_error` (boolean, default `false`) - `true`: a failed upload fails the run. `false`: it writes a warning and the run passes
+- `dry_run` (boolean, default `false`) - install the CLI, download the artifact and check everything; the step with the secret is skipped and Codecov is not contacted. Needs no token
+- `runner` (string, default `ubuntu-latest`) - the `upload` job: Linux x86_64 or macOS, with `curl` and `sha256sum` or `shasum`. Linux arm64 fails before a download: Codecov publishes no signed checksum for it
+- `timeout_minutes` (number, default `10`) - the `upload` job
+
+Secret, optional. Pass it by name, never with `secrets: inherit`:
+
+- `codecov_token` - the repository upload token from Codecov. Unset or empty: nothing is uploaded and the run passes. A pull request from a fork and a Dependabot run get no secrets, so they take this path
+
+Outputs: `uploaded` (`true` when Codecov took the upload, else `false`) and
+`files` (the number of coverage files checked; empty when the `upload` job
+was skipped).
+
+### The Codecov CLI is pinned
+
+`toolchain-pins.env` holds `CODECOV_CLI_VERSION` and one sha256 per
+platform. `scripts/install_codecov.sh` downloads the binary of that release
+from GitHub, checks it against the pinned sha256 and only then makes it
+executable, in a private directory. A download with another digest fails
+the job and leaves nothing. No checksums file is fetched beside the binary,
+and no install script from the vendor runs. A platform without a pin
+(Windows) is refused before any download.
+
+### What the CLI is given
+
+`files` and `flags` are text. Every name in the artifact, and each path, is
+letters, digits, `.`, `_`, `/` and `-` only, so no `::` or `##[` reaches the
+log as a workflow command; the listing is also printed between
+`::stop-commands::`. An absolute path, a `..` segment, a name that starts
+with `-`, a directory, an empty file and a path that is not in the artifact
+are refused, and so is an artifact that holds a symlink. Each path and each flag reaches the CLI as
+one `--file=` or `--flag=` argument; nothing is run through a shell.
+
+The CLI searches for no report (`--disable-search`), runs no plugin
+(`--plugin=noop`: no gcov, no coverage.py) and reads no `codecov.yml` on
+the runner. It starts in an empty directory, which is also its network
+root, with a private `HOME` that is removed afterwards. Codecov reads the
+repository's `codecov.yml` on its side. The upload carries no list of the
+repository's files: write reports with paths relative to the repository
+root, or map them with `fixes` in `codecov.yml`.
+
+The token reaches the CLI as `CODECOV_TOKEN` in its environment, in one
+step. It is never an argument and never printed.
+
+The commit is the pull request's head on `pull_request`, and `github.sha`
+otherwise; the branch, the pull request number and the run URL go with it.
+Call the workflow from the workflow that ran the tests: the artifact is
+looked up in the same run.
+
+Example (tests in one job, the upload in the next):
+
+```yaml
+name: CI
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: pytest --cov --cov-report=xml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: coverage.xml
+          retention-days: 1
+
+  coverage:
+    needs: test
+    permissions:
+      contents: read
+    uses: nikolareljin/ci-helpers/.github/workflows/coverage-upload.yml@production
+    with:
+      artifact_name: coverage
+      files: coverage.xml
+      flags: unit
+    secrets:
+      codecov_token: ${{ secrets.CODECOV_TOKEN }}
+```
+
+The language presets (`node.yml`, `python.yml` and the others) upload no
+artifact, so the tests that write the report run in a job of the caller's,
+as above.
+
 ## Release Build Overview
 
 Workflow: `.github/workflows/release-build.yml`
