@@ -444,3 +444,5 @@ each with its reason; an entry that passes is itself a finding.
 `unity.yml` activates the Unity licence for the caller's test run, so the
 licence and the caller's tests share a job; the licence is returned in an
 `always()` step after the tests.
+
+`docs-refresh.yml` runs docforge as the same user as the provider key, so any file docforge reads (such as `/proc/self/environ`) could hold it: `scripts/docforge/check_source.py` checks the config and the source directory before docforge starts for that reason.

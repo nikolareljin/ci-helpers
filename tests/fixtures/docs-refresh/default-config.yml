@@ -1,0 +1,31 @@
+# docforge 0.1.0, generate.py _DEFAULT_CONFIG, key for key.
+# tests/docs_refresh_real_docforge.sh fails when the pinned docforge's own
+# differs from this file.
+project:
+  name: Project
+  description: ""
+  language: ""
+ai:
+  provider: github
+  model: gpt-4o
+  max_tokens: 8192
+context:
+  max_context_kb: 128
+  sections:
+    - readme
+    - manifests
+    - routes
+    - cli
+    - config
+    - tests
+    - docker
+    - makefile
+    - scripts
+    - git_log
+output:
+  dir: docs
+  generate: both
+  notebooklm: true
+prompts:
+  developer: vendor/docforge/prompts/developer.md
+  enduser: vendor/docforge/prompts/enduser.md
