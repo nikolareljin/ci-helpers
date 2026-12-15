@@ -472,7 +472,10 @@ do_apply() {
         rest="${rest#*/}"
       done
     fi
-    while IFS= read -r f; do
+    # check_staged left only plainly named, regular .md files here, so the
+    # glob names every one of them.
+    for f in "$staged/$i"/*.md; do
+      [[ -f "$f" && ! -L "$f" ]] || fail "the staged documentation for root $i changed while it was applied."
       name="${f##*/}"
       if [[ "${outputs[$i]}" == "." ]]; then rel="$name"; else rel="${outputs[$i]}/$name"; fi
       if ! wanted "$rel"; then echo "left out: $rel"; continue; fi
@@ -484,7 +487,7 @@ do_apply() {
       plain_git -C "$target" add -- "$rel" \
         || fail "git cannot add '$rel'. A path the target repository ignores is not published."
       hit=$((hit + 1))
-    done < <(find "$staged/$i" -mindepth 1 -maxdepth 1 -type f -print | sort)
+    done
     i=$((i + 1))
   done
   [[ "$hit" -ge 1 ]] || fail "include and exclude leave none of the $total generated file(s) to publish."
