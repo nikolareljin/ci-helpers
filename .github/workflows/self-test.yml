@@ -736,6 +736,9 @@ jobs:
       - name: docker-multiarch pushes only the layout its build job made
         shell: bash
         run: bash tests/docker_multiarch_split_test.sh
+      - name: docker-multiarch scans before the push and a failed scan pushes nothing
+        shell: bash
+        run: bash tests/docker_publish_scan_test.sh
       - name: cloudflare-deploy deploys only the bundle its build job made
         shell: bash
         run: bash tests/cloudflare_deploy_split_test.sh
@@ -3460,6 +3463,185 @@ jobs:
           [[ -n "$BUILDX_NAME" ]] && bash scripts/setup_buildx.sh --remove
           docker rm -f self-test-registry > /dev/null 2>&1 || true
 
+  # The scan docker-multiarch.yml runs before a push, with the Trivy binary
+  # pinned in scanner-pins.env and its real database, on layouts built here
+  # for two platforms. docker-image-vuln holds its advisory in the
+  # linux/arm64 image only, and Trivy reads the first image of a layout, so
+  # the leg fails unless every platform is scanned. Both fixtures are FROM
+  # scratch: no pull, no emulation, and no base image whose CVE state moves.
+  docker-scan-before-push-refuses-what-it-must:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+
+      - name: Set up a builder
+        id: buildx
+        shell: bash
+        run: bash scripts/setup_buildx.sh
+
+      - name: Build both fixtures for two platforms into OCI layouts
+        shell: bash
+        env:
+          PLATFORMS: linux/amd64,linux/arm64
+          BUILDER: ${{ steps.buildx.outputs.name }}
+          PUSH: "false"
+        run: |
+          set -euo pipefail
+          for f in clean vuln; do
+            CONTEXT="tests/fixtures/docker-image-$f" OUTPUTS="type=oci,dest=$RUNNER_TEMP/layout-$f,tar=false" \
+              bash scripts/docker_build.sh
+          done
+
+      - name: Install the pinned Trivy and its database
+        id: trivy
+        shell: bash
+        run: bash scripts/install_trivy.sh --download-db
+
+      - name: The clean image passes on both platforms
+        shell: bash
+        env:
+          TRIVY_PATH: ${{ steps.trivy.outputs.trivy_bin }}
+          CACHE_DIR: ${{ steps.trivy.outputs.cache_dir }}
+          LAYOUT: ${{ runner.temp }}/layout-clean
+        run: |
+          set -euo pipefail
+          bash scripts/docker_scan_oci.sh > "$RUNNER_TEMP/clean.log" 2>&1 || { tail -n 40 "$RUNNER_TEMP/clean.log"; exit 1; }
+          grep -qx "Scanned 2 platform image(s); findings: false" "$RUNNER_TEMP/clean.log" || {
+            echo "::error::the clean fixture was not scanned on two platforms with no finding"; tail -n 40 "$RUNNER_TEMP/clean.log"; exit 1
+          }
+          echo "two platforms scanned, nothing found"
+
+      - name: An advisory in the second platform fails the scan
+        shell: bash
+        env:
+          TRIVY_PATH: ${{ steps.trivy.outputs.trivy_bin }}
+          CACHE_DIR: ${{ steps.trivy.outputs.cache_dir }}
+          LAYOUT: ${{ runner.temp }}/layout-vuln
+        run: |
+          set -uo pipefail
+          rc=0
+          bash scripts/docker_scan_oci.sh > "$RUNNER_TEMP/vuln.log" 2>&1 || rc=$?
+          if [[ "$rc" -ne 1 ]]; then
+            echo "::error::the scan of the vulnerable fixture exited $rc, expected 1"; tail -n 40 "$RUNNER_TEMP/vuln.log"; exit 1
+          fi
+          grep -q "CVE-2021-33503" "$RUNNER_TEMP/vuln.log" || {
+            echo "::error::it failed, but not on the advisory the fixture is pinned to"; tail -n 40 "$RUNNER_TEMP/vuln.log"; exit 1
+          }
+          if ! grep -qx "Findings in linux/arm64." "$RUNNER_TEMP/vuln.log" || grep -qx "Findings in linux/amd64." "$RUNNER_TEMP/vuln.log"; then
+            echo "::error::the finding was not reported for linux/arm64 alone"; tail -n 40 "$RUNNER_TEMP/vuln.log"; exit 1
+          fi
+          grep -q "nothing is pushed" "$RUNNER_TEMP/vuln.log" || { echo "::error::no refusal line"; exit 1; }
+          echo "refused: the advisory is in linux/arm64, which a scan of the first image misses"
+
+      - name: The same image passes with a warning when findings do not fail
+        shell: bash
+        env:
+          TRIVY_PATH: ${{ steps.trivy.outputs.trivy_bin }}
+          CACHE_DIR: ${{ steps.trivy.outputs.cache_dir }}
+          LAYOUT: ${{ runner.temp }}/layout-vuln
+          FAIL_ON_FINDINGS: "false"
+        run: |
+          set -euo pipefail
+          bash scripts/docker_scan_oci.sh > "$RUNNER_TEMP/warn.log" 2>&1 || { tail -n 40 "$RUNNER_TEMP/warn.log"; exit 1; }
+          grep -q "^::warning::the image has CRITICAL,HIGH findings" "$RUNNER_TEMP/warn.log" || {
+            echo "::error::it passed without the warning"; tail -n 20 "$RUNNER_TEMP/warn.log"; exit 1
+          }
+          echo "passed with a warning"
+
+      - name: A severity the advisory does not have finds nothing
+        shell: bash
+        env:
+          TRIVY_PATH: ${{ steps.trivy.outputs.trivy_bin }}
+          CACHE_DIR: ${{ steps.trivy.outputs.cache_dir }}
+          LAYOUT: ${{ runner.temp }}/layout-vuln
+          SEVERITY: CRITICAL
+        run: |
+          set -euo pipefail
+          bash scripts/docker_scan_oci.sh > "$RUNNER_TEMP/critical.log" 2>&1 || { tail -n 40 "$RUNNER_TEMP/critical.log"; exit 1; }
+          grep -qx "Scanned 2 platform image(s); findings: false" "$RUNNER_TEMP/critical.log" || {
+            echo "::error::a CRITICAL-only scan reported a finding or did not scan two platforms"; tail -n 40 "$RUNNER_TEMP/critical.log"; exit 1
+          }
+          echo "nothing at CRITICAL"
+
+      - name: Remove the builder
+        if: ${{ always() && steps.buildx.outputs.name != '' }}
+        shell: bash
+        env:
+          BUILDX_NAME: ${{ steps.buildx.outputs.name }}
+        run: bash scripts/setup_buildx.sh --remove
+
+  # docker-hub-publish.yml end to end as far as a run without a Docker Hub
+  # account goes: the tags planned, the clean fixture built for both
+  # platforms, every platform scanned with the pinned Trivy at the defaults
+  # (a finding would fail), the layout checked. dry_run skips the upload
+  # and the job that logs in and pushes; no secret is passed.
+  docker-hub-publish-dry-run-pushes-nothing:
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker-hub-publish.yml
+    with:
+      image_name: ci-helpers-selftest/clean
+      context: tests/fixtures/docker-image-clean
+      tag: 0.0.1
+      tag_sha: true
+      dry_run: true
+
+  # artifactory-docker-publish.yml the same way, through the other gate:
+  # dry_run stays false and publish_ref_pattern names a ref no run is on.
+  # A pattern that did not hold the push back would reach a login with no
+  # token, which fails.
+  artifactory-docker-publish-holds-back-an-unlisted-ref:
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/artifactory-docker-publish.yml
+    with:
+      registry: artifactory.example.com
+      repository: docker-local
+      image_name: ci-helpers-selftest/clean
+      context: tests/fixtures/docker-image-clean
+      tag: 0.0.1
+      tag_suffix: -rc.1
+      extra_tags: preview
+      publish_ref_pattern: refs/heads/ci-helpers-self-test-never-pushed
+
+  # What the two legs above reported. A run that planned nothing would be
+  # green too.
+  docker-publish-wrappers-report-nothing-pushed:
+    needs:
+      - docker-hub-publish-dry-run-pushes-nothing
+      - artifactory-docker-publish-holds-back-an-unlisted-ref
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: The planned tags, and no push, digest or image reference
+        shell: bash
+        env:
+          SHA: ${{ github.sha }}
+          HUB_TAGS: ${{ needs.docker-hub-publish-dry-run-pushes-nothing.outputs.tags }}
+          HUB_PUSHED: ${{ needs.docker-hub-publish-dry-run-pushes-nothing.outputs.pushed }}
+          HUB_DIGEST: ${{ needs.docker-hub-publish-dry-run-pushes-nothing.outputs.image_digest }}
+          HUB_REF: ${{ needs.docker-hub-publish-dry-run-pushes-nothing.outputs.image_ref }}
+          ART_TAGS: ${{ needs.artifactory-docker-publish-holds-back-an-unlisted-ref.outputs.tags }}
+          ART_PUSHED: ${{ needs.artifactory-docker-publish-holds-back-an-unlisted-ref.outputs.pushed }}
+          ART_DIGEST: ${{ needs.artifactory-docker-publish-holds-back-an-unlisted-ref.outputs.image_digest }}
+          ART_REF: ${{ needs.artifactory-docker-publish-holds-back-an-unlisted-ref.outputs.image_ref }}
+        run: |
+          set -euo pipefail
+          if [[ "$HUB_TAGS" != "0.0.1,sha-${SHA:0:7}" || "$HUB_PUSHED" != "false" || -n "$HUB_DIGEST" || -n "$HUB_REF" ]]; then
+            echo "::error::docker-hub-publish outputs: tags '${HUB_TAGS}', pushed '${HUB_PUSHED}', digest '${HUB_DIGEST}', ref '${HUB_REF}'"
+            exit 1
+          fi
+          if [[ "$ART_TAGS" != "0.0.1-rc.1,preview" || "$ART_PUSHED" != "false" || -n "$ART_DIGEST" || -n "$ART_REF" ]]; then
+            echo "::error::artifactory-docker-publish outputs: tags '${ART_TAGS}', pushed '${ART_PUSHED}', digest '${ART_DIGEST}', ref '${ART_REF}'"
+            exit 1
+          fi
+          echo "both wrappers built, scanned and planned their tags; nothing was pushed"
+
   # ssh-deploy end to end as far as a run without a host goes: PHP set up
   # from the library copy, the build command run with it, the payload packed
   # without its excludes, the artifact handed to the deploy job, the manifest
@@ -4177,6 +4359,10 @@ jobs:
       - docker-refuses-what-it-must
       - docker-multiarch-builds-both-platforms
       - docker-multiarch-logs-in-and-pushes-to-a-local-registry
+      - docker-scan-before-push-refuses-what-it-must
+      - docker-hub-publish-dry-run-pushes-nothing
+      - artifactory-docker-publish-holds-back-an-unlisted-ref
+      - docker-publish-wrappers-report-nothing-pushed
       - ssh-deploy-dry-run-sends-nothing
       - ssh-deploy-reports-the-dry-run
       - ssh-deploy-real-verdicts

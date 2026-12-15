@@ -400,7 +400,9 @@ with no CLI),
 `ppa-deb.yml` (`build`, then `ppa` with the GPG and Launchpad keys) and
 `manifest-version.yml` (`version`, then `tag-and-dispatch` with the write
 token), `docker-multiarch.yml` (`build` to an OCI layout, then `push`
-with the registry token, which checks each blob against its digest),
+with the registry token, which checks each blob against its digest;
+`docker-hub-publish.yml` and `artifactory-docker-publish.yml` call it and
+scan the layout in `build`, before the job with the token starts),
 `tauri-release.yml` (`build-macos` and `build-windows` unsigned, then
 `sign-macos` and `sign-windows` with the Apple, Windows and updater keys,
 which run the `tauri-cli` that `build-signer-macos` and

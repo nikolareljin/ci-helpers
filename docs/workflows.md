@@ -6749,7 +6749,11 @@ Workflow: `.github/workflows/docker-multiarch.yml`
 
 Purpose: Build and push a multi-architecture Docker image (`linux/amd64` +
 `linux/arm64` by default) using QEMU + buildx. Optionally runs a Trivy
-vulnerability scan on the pushed image.
+vulnerability scan on the image before the push (`scan_before_push`), on the
+pushed image (`scan_after_build`), or both.
+[`docker-hub-publish.yml`](#docker-hub-publishyml) and
+[`artifactory-docker-publish.yml`](#artifactory-docker-publishyml) call this
+workflow with the scan before the push on.
 
 Two jobs. `build` (`contents: read`, no secret, on `runner`) builds the
 caller's Dockerfile into an OCI image layout (`--output
@@ -6768,6 +6772,30 @@ needs `skopeo` in `/usr/bin` or `/bin` (on GitHub's Ubuntu images). The
 login is kept in a 0700 directory under `RUNNER_TEMP`, removed when the job
 ends. `image_name` is lowered, then must be a `registry/name`; `image_ref`
 holds the lowered name. `tag` must be a valid image tag.
+
+The first step of `build` plans the tags (`scripts/docker_publish_plan.sh`),
+so a tag that is not valid fails before the build. The primary tag is `tag`,
+or with `tag` empty the version in the ref: a `release/X.Y.Z` branch, a pull
+request from one, or an `X.Y.Z` or `vX.Y.Z` tag; any other ref fails.
+`tag_suffix` is appended to it. `push_latest`, `tag_sha`, `tag_branch` and
+`extra_tags` add tags for the same image. `push` starts only when `build`
+passed and planned a push: `dry_run`, or a `github.ref` that
+`publish_ref_pattern` does not match as a whole, builds and scans, uploads
+no layout and pushes nothing, and `pushed` is `false`.
+
+With `scan_before_push`, `build` installs the Trivy release pinned in
+`scanner-pins.env` and runs `scripts/docker_scan_oci.sh` on the layout
+before it is uploaded. Trivy reads the first image of a layout, so the
+script scans each platform image on its own and skips attestation
+manifests; the scan is for vulnerabilities, offline against the database
+fetched in the install step, and reads no registry. A finding at
+`trivy_severity` with `fail_on_scan_findings`, a Trivy error, or a layout
+with no platform image fails `build`; the layout is not uploaded and `push`
+does not start, so nothing reaches the registry. Without
+`fail_on_scan_findings` a finding is printed with a warning and the image
+is pushed. `scan_after_build` scans the tag in the registry, after the push:
+with `fail_on_scan_findings` it fails a run whose image is already
+published.
 
 Every step runs the docker CLI the runner ships, through scripts the job
 checks out from this library at the workflow's own commit; no third-party
@@ -6796,17 +6824,24 @@ Inputs:
 | Input | Required | Default | Description |
 |-------|----------|---------|-------------|
 | `image_name` | yes | — | Full image name, e.g. `ghcr.io/org/app` |
-| `tag` | yes | — | Image tag |
+| `tag` | no | `""` | Primary image tag. Empty: the version in a `release/X.Y.Z` branch or an `X.Y.Z` or `vX.Y.Z` tag ref |
+| `tag_suffix` | no | `""` | Appended to the primary tag, e.g. `-rc.4` |
 | `platforms` | no | `linux/amd64,linux/arm64` | Comma-separated platform list |
 | `dockerfile` | no | `Dockerfile` | Path to Dockerfile |
 | `context` | no | `"."` | Build context |
 | `build_args` | no | `""` | Newline-separated `KEY=VALUE` build args |
 | `push_latest` | no | `false` | Also tag and push `:latest` |
+| `extra_tags` | no | `""` | More tags, separated by commas or line breaks |
+| `tag_sha` | no | `false` | Also push `sha-<first 7 characters of github.sha>` |
+| `tag_branch` | no | `false` | Also push the branch name, each character outside `A-Z a-z 0-9 _ . -` replaced by a hyphen |
+| `publish_ref_pattern` | no | `""` | Extended regular expression matched against the whole of `github.ref`; on any other ref nothing is pushed. Empty: every ref pushes |
+| `dry_run` | no | `false` | Build, and scan with `scan_before_push`; no layout upload, no login and no push |
 | `registry` | no | `ghcr.io` | Container registry host |
 | `registry_username` | no | `""` (falls back to `github.actor`) | Registry login username |
+| `scan_before_push` | no | `false` | Scan every platform of the built image in `build`; a failed scan pushes nothing |
 | `scan_after_build` | no | `true` | Run Trivy scan after push |
 | `trivy_severity` | no | `CRITICAL,HIGH` | Severities that trigger scan output |
-| `fail_on_scan_findings` | no | `false` | Fail the workflow on Trivy findings |
+| `fail_on_scan_findings` | no | `false` | Fail the workflow on Trivy findings: before the push with `scan_before_push`, after it with `scan_after_build` |
 | `fetch_depth` | no | `0` | Checkout depth |
 | `runner` | no | `ubuntu-latest` | Runner for the `build` job |
 | `push_runner` | no | `ubuntu-latest` | Runner for the `push` job, which holds the token; needs `skopeo` |
@@ -6816,7 +6851,9 @@ Secrets:
 
 Outputs:
 - `image_digest` — SHA digest of the pushed manifest
-- `image_ref` — `image_name:tag`
+- `image_ref` - `image_name:tag`; empty when nothing was pushed
+- `tags` - every tag of the run, comma-separated, the primary tag first
+- `pushed` - `true` when the run pushed the image, else `false`
 
 Example:
 
@@ -6832,6 +6869,221 @@ jobs:
     secrets:
       registry_token: ${{ secrets.GITHUB_TOKEN }}
 ```
+
+## docker-hub-publish.yml
+
+Workflow: `.github/workflows/docker-hub-publish.yml`
+
+Purpose: build a multi-architecture image, scan it, and push it to Docker
+Hub only when the scan passes. One job that calls
+[`docker-multiarch.yml`](#docker-multiarchyml) with the registry fixed to
+`docker.io`, `scan_before_push` on and `scan_after_build` off; the build, the
+scan, the login and the push are that workflow's, described there.
+
+| Job of `docker-multiarch.yml` | Holds | Does |
+|---|---|---|
+| `build` | `contents: read`, no secret | Plans the tags, builds the image into an OCI layout, scans every platform in it with the pinned Trivy, and uploads the layout for a run that pushes |
+| `push` | `packages: write`; one step is handed `registry_token` | Starts only when `build` passed and planned a push. Checks out nothing of the caller's. Logs in with `docker login --password-stdin` and pushes the layout under every tag |
+
+A finding at `scan_severity`, or a scan that cannot run, fails `build`
+before the layout is uploaded, and `push` does not start: nothing reaches
+the registry. `fail_on_scan_findings: false` prints the findings with a
+warning and pushes.
+
+The workflow has no trigger of its own. The caller's `on:` decides which
+branches and tags run it; `publish_ref_pattern` decides which of those runs
+push, and the others build and scan only. The calling job grants `contents:
+read` and `packages: write`: the `push` job declares `packages: write`, and
+GitHub refuses a caller that grants less, whatever the registry.
+
+Inputs:
+
+- `image_name` (string, required) - the Docker Hub repository, `namespace/name`, with no tag. A leading `docker.io/` is accepted. Lowered before the push
+- `tag` (string, default `""`) - the primary tag, such as `1.2.3`. Empty: the version in the ref, from a `release/X.Y.Z` branch (or a pull request from one) or an `X.Y.Z` or `vX.Y.Z` tag. Any other ref fails the `build` job before the build; pass the tag there
+- `tag_suffix` (string, default `""`) - appended to the primary tag: `-rc.4` pushes `1.2.3-rc.4`
+- `push_latest` (boolean, default `false`) - also push `latest`
+- `tag_sha` (boolean, default `false`) - also push `sha-<first 7 characters of github.sha>`
+- `tag_branch` (boolean, default `false`) - also push the branch name (a pull request's head branch), each character outside `A-Z a-z 0-9 _ . -` replaced by a hyphen
+- `extra_tags` (string, default `""`) - more tags for the same image, separated by commas or line breaks
+- `publish_ref_pattern` (string, default `""`) - an extended regular expression matched against the whole of `github.ref`, such as `refs/heads/main|refs/tags/.*`. On any other ref the image is built and scanned and nothing is pushed. Empty: every ref pushes
+- `dry_run` (boolean, default `false`) - build and scan; no image layout uploaded, no registry login and no push
+- `dockerfile` (string, default `Dockerfile`) - relative to `context`
+- `context` (string, default `.`)
+- `build_args` (string, default `""`) - newline-delimited `ARG=VALUE` pairs. Not for secrets: on a public repository the provenance attestation publishes every value
+- `platforms` (string, default `linux/amd64,linux/arm64`)
+- `registry_username` (string, default `""`) - the login user. Not a secret; a repository variable works. A push needs it
+- `scan_severity` (string, default `CRITICAL,HIGH`) - the Trivy severities the scan reports: a comma-separated list of `UNKNOWN`, `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`
+- `fail_on_scan_findings` (boolean, default `true`) - `true`: a finding at `scan_severity` fails the run and nothing is pushed. `false`: the findings are printed with a warning and the image is pushed. A scan that cannot run fails the run either way
+- `fetch_depth` (number, default `0`)
+- `runner` (string, default `ubuntu-latest`) - the job that builds and scans, with no registry token
+- `push_runner` (string, default `ubuntu-latest`) - the job that holds the token and pushes; needs `skopeo`
+
+Secret. Pass it by name, never with `secrets: inherit`:
+
+- `registry_token` - a Docker Hub access token with write access to the repository, for `registry_username`. Not read when nothing is pushed, so a dry run needs none
+
+Outputs:
+
+- `image_digest` - the sha256 digest of the pushed image index. Empty when nothing was pushed
+- `image_ref` - `<image>:<primary tag>`, the image name lowered. Empty when nothing was pushed
+- `tags` - every tag of the run, comma-separated, the primary tag first
+- `pushed` - `true` when this run pushed the image, else `false`
+
+### Release branches and tags
+
+A push to `release/1.2.3` publishes a release candidate, and the merge of
+that branch publishes `1.2.3`. The version comes from the branch name on the
+release branch and from `auto-tag.yml` on the default branch, so no step
+reads a file:
+
+```yaml
+name: Image
+on:
+  push:
+    branches: [ main, "release/*" ]
+
+jobs:
+  # release/1.2.3 -> 1.2.3-rc.<run number> and sha-<commit>
+  candidate:
+    if: ${{ startsWith(github.ref, 'refs/heads/release/') }}
+    permissions:
+      contents: read
+      packages: write
+    uses: nikolareljin/ci-helpers/.github/workflows/docker-hub-publish.yml@production
+    with:
+      image_name: myorg/app
+      registry_username: ${{ vars.DOCKERHUB_USERNAME }}
+      tag_suffix: -rc.${{ github.run_number }}
+      tag_sha: true
+    secrets:
+      registry_token: ${{ secrets.DOCKERHUB_TOKEN }}
+
+  # main: tag the merged release/1.2.3, then publish 1.2.3 and latest
+  tag:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    permissions:
+      contents: write
+      pull-requests: read
+    uses: nikolareljin/ci-helpers/.github/workflows/auto-tag.yml@production
+
+  release:
+    needs: tag
+    if: ${{ needs.tag.outputs.version != '' }}
+    permissions:
+      contents: read
+      packages: write
+    uses: nikolareljin/ci-helpers/.github/workflows/docker-hub-publish.yml@production
+    with:
+      image_name: myorg/app
+      registry_username: ${{ vars.DOCKERHUB_USERNAME }}
+      tag: ${{ needs.tag.outputs.version }}
+      push_latest: ${{ needs.tag.outputs.is_prerelease != 'true' }}
+    secrets:
+      registry_token: ${{ secrets.DOCKERHUB_TOKEN }}
+```
+
+`release` takes the version from `auto-tag.yml` and not from a `push: tags:`
+trigger: a tag pushed with the default `GITHUB_TOKEN` starts no workflow. A
+repository that pushes its tags another way can run the workflow on `push:
+tags:` with `tag` empty; `1.2.3` and `v1.2.3` both give `1.2.3`.
+
+Example (build and scan on every pull request, push on `main` only):
+
+```yaml
+name: Image
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+
+jobs:
+  image:
+    permissions:
+      contents: read
+      packages: write
+    uses: nikolareljin/ci-helpers/.github/workflows/docker-hub-publish.yml@production
+    with:
+      image_name: myorg/app
+      registry_username: ${{ vars.DOCKERHUB_USERNAME }}
+      tag: edge
+      tag_sha: true
+      publish_ref_pattern: refs/heads/main
+      scan_severity: CRITICAL,HIGH,MEDIUM
+    secrets:
+      registry_token: ${{ secrets.DOCKERHUB_TOKEN }}
+```
+
+What no test here reaches is Docker Hub itself: a login with a real access
+token and a push to `docker.io`. The login and the push are driven against a
+registry on `127.0.0.1`, and the scan against the pinned Trivy.
+
+## artifactory-docker-publish.yml
+
+Workflow: `.github/workflows/artifactory-docker-publish.yml`
+
+Purpose: build a multi-architecture image, scan it, and push it to a Docker
+repository in JFrog Artifactory only when the scan passes. The same single
+job as [`docker-hub-publish.yml`](#docker-hub-publishyml), with the registry
+taken from the inputs: the jobs, the scan, the tags, the secret, the outputs
+and the permissions are the ones described there, so a repository moves
+between the two by changing `uses:` and these inputs.
+
+The image is `<registry>/<repository>/<image_name>`, or
+`<registry>/<image_name>` with `repository` empty, for an Artifactory that
+names the repository in the host. No URL, repository or credential layout is
+assumed. [`artifactory-publish.yml`](#artifactory-publishyml) uploads files
+through the REST API; this workflow pushes an image through the Docker
+registry API.
+
+Inputs of its own:
+
+- `registry` (string, required) - the Docker registry host of the Artifactory instance, with a port when it has one and no scheme: `example.jfrog.io`
+- `repository` (string, default `""`) - the Docker repository key and any folder under it, such as `docker-local` or `docker-local/team`. Empty when the host already names the repository
+- `image_name` (string, required) - the image name under the repository, with no tag: `app` or `team/app`. Lowered before the push
+
+Inputs shared with `docker-hub-publish.yml`, same types, defaults and
+meaning: `tag`, `tag_suffix`, `push_latest`, `tag_sha`, `tag_branch`,
+`extra_tags`, `publish_ref_pattern`, `dry_run`, `dockerfile`, `context`,
+`build_args`, `platforms`, `registry_username`, `scan_severity`,
+`fail_on_scan_findings`, `fetch_depth`, `runner`, `push_runner`.
+
+Secret. Pass it by name, never with `secrets: inherit`:
+
+- `registry_token` - an Artifactory access token, identity token or password for `registry_username`, with deploy permission on the repository. Not read when nothing is pushed
+
+Outputs: `image_digest`, `image_ref`, `tags` and `pushed`, as
+`docker-hub-publish.yml` reports them.
+
+Example (release candidates from `release/X.Y.Z`, with the branch as a tag):
+
+```yaml
+name: Image
+on:
+  push:
+    branches: [ "release/*" ]
+  workflow_dispatch:
+
+jobs:
+  image:
+    permissions:
+      contents: read
+      packages: write
+    uses: nikolareljin/ci-helpers/.github/workflows/artifactory-docker-publish.yml@production
+    with:
+      registry: example.jfrog.io
+      repository: docker-local
+      image_name: team/app
+      registry_username: ${{ vars.ARTIFACTORY_USER }}
+      tag_suffix: -rc.${{ github.run_number }}
+      tag_branch: true
+      fail_on_scan_findings: true
+    secrets:
+      registry_token: ${{ secrets.ARTIFACTORY_TOKEN }}
+```
+
+What no test here reaches is an Artifactory instance: a login with a real
+token, a push to its Docker registry API, and a repository path with more
+than one folder.
 
 ## manifest-version.yml
 

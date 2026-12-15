@@ -1,0 +1,176 @@
+name: artifactory-docker-publish
+# Build a multi-architecture image, scan it, and push it to a Docker
+# repository in JFrog Artifactory only when the scan passes. A wrapper around
+# docker-multiarch.yml with the scan before the push on and the scan after
+# the push off.
+#
+# The image is built into an OCI layout and every platform in it is scanned
+# with the pinned Trivy binary in a job that holds no registry token. A
+# finding at `scan_severity` (with `fail_on_scan_findings`, the default) or a
+# scan that cannot run fails that job, and the job that logs in and pushes
+# does not start.
+#
+# The image is `<registry>/<repository>/<image_name>`, or
+# `<registry>/<image_name>` with `repository` empty, for an Artifactory that
+# names the repository in the host. No URL, repository or credential layout
+# is assumed. docker-hub-publish.yml takes the same inputs, secret and
+# outputs, without `registry` and `repository`.
+#
+# artifactory-publish.yml uploads files through the REST API; this workflow
+# pushes an image through the Docker registry API.
+#
+# The calling job grants `contents: read` and `packages: write`. This
+# workflow has no trigger of its own: the caller decides which branches and
+# tags run it, and `publish_ref_pattern` which of those runs push.
+on:
+  workflow_call:
+    inputs:
+      # The Docker registry host of the Artifactory instance, with a port
+      # when it has one and no scheme: `example.jfrog.io`.
+      registry:
+        type: string
+        required: true
+      # The Docker repository key and any folder under it, such as
+      # `docker-local` or `docker-local/team`. Empty when the host already
+      # names the repository (`docker-local.example.com`).
+      repository:
+        type: string
+        default: ""
+      # The image name under the repository, with no tag: `app` or
+      # `team/app`. Lowered before the push.
+      image_name:
+        type: string
+        required: true
+      # The primary tag, e.g. 1.2.3. Empty: the version in the ref, from a
+      # release/X.Y.Z branch (or a pull request from one) or an X.Y.Z or
+      # vX.Y.Z tag. Any other ref fails; pass the tag there.
+      tag:
+        type: string
+        default: ""
+      # Appended to the primary tag: `-rc.4` pushes 1.2.3-rc.4.
+      tag_suffix:
+        type: string
+        default: ""
+      # Also push `latest`.
+      push_latest:
+        type: boolean
+        default: false
+      # Also push sha-<first 7 characters of github.sha>.
+      tag_sha:
+        type: boolean
+        default: false
+      # Also push the branch name (a pull request's head branch), each
+      # character outside A-Z a-z 0-9 _ . - replaced by a hyphen.
+      tag_branch:
+        type: boolean
+        default: false
+      # More tags for the same image, separated by commas or line breaks.
+      extra_tags:
+        type: string
+        default: ""
+      # An extended regular expression matched against the whole of
+      # github.ref, e.g. `refs/heads/main|refs/tags/.*`. On any other ref the
+      # image is built and scanned and nothing is pushed. Empty: every ref
+      # pushes.
+      publish_ref_pattern:
+        type: string
+        default: ""
+      # true: build and scan; no image layout uploaded, no registry login
+      # and no push.
+      dry_run:
+        type: boolean
+        default: false
+      dockerfile:
+        type: string
+        default: "Dockerfile"
+      context:
+        type: string
+        default: "."
+      # Newline-delimited ARG=VALUE pairs. Not for secrets: on a public
+      # repository the provenance attestation publishes every value.
+      build_args:
+        type: string
+        default: ""
+      platforms:
+        type: string
+        default: "linux/amd64,linux/arm64"
+      # The login user. Not a secret; a repository variable works
+      # (`vars.<NAME>`). A push needs it.
+      registry_username:
+        type: string
+        default: ""
+      # Trivy severities the scan before the push reports.
+      scan_severity:
+        type: string
+        default: "CRITICAL,HIGH"
+      # true: a finding at scan_severity fails the run and nothing is
+      # pushed. false: the findings are printed with a warning and the image
+      # is pushed. A scan that cannot run fails the run either way.
+      fail_on_scan_findings:
+        type: boolean
+        default: true
+      fetch_depth:
+        type: number
+        default: 0
+      # The job that builds and scans, with no registry token.
+      runner:
+        type: string
+        default: ubuntu-latest
+      # The job that holds the token and pushes. It needs skopeo (on
+      # GitHub's Ubuntu images).
+      push_runner:
+        type: string
+        default: ubuntu-latest
+    secrets:
+      registry_token:
+        description: An Artifactory access token, identity token or password for registry_username, with deploy permission on the repository. Not read by a dry run.
+        required: false
+    outputs:
+      image_digest:
+        description: The sha256 digest of the pushed image index. Empty when nothing was pushed.
+        value: ${{ jobs.publish.outputs.image_digest }}
+      image_ref:
+        description: "`<image>:<primary tag>`, the image name lowered. Empty when nothing was pushed."
+        value: ${{ jobs.publish.outputs.image_ref }}
+      tags:
+        description: Every tag of the run, comma-separated, the primary tag first.
+        value: ${{ jobs.publish.outputs.tags }}
+      pushed:
+        description: "`true` when this run pushed the image, else `false`."
+        value: ${{ jobs.publish.outputs.pushed }}
+
+jobs:
+  # docker-multiarch.yml does the work: its build job builds and scans with
+  # no registry token, and its push job starts only after that job passed.
+  # packages: write is what its push job declares; GitHub refuses a caller
+  # that grants less, whatever the registry.
+  publish:
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker-multiarch.yml
+    with:
+      image_name: ${{ inputs.repository != '' && format('{0}/{1}/{2}', inputs.registry, inputs.repository, inputs.image_name) || format('{0}/{1}', inputs.registry, inputs.image_name) }}
+      registry: ${{ inputs.registry }}
+      registry_username: ${{ inputs.registry_username }}
+      tag: ${{ inputs.tag }}
+      tag_suffix: ${{ inputs.tag_suffix }}
+      push_latest: ${{ inputs.push_latest }}
+      tag_sha: ${{ inputs.tag_sha }}
+      tag_branch: ${{ inputs.tag_branch }}
+      extra_tags: ${{ inputs.extra_tags }}
+      publish_ref_pattern: ${{ inputs.publish_ref_pattern }}
+      dry_run: ${{ inputs.dry_run }}
+      dockerfile: ${{ inputs.dockerfile }}
+      context: ${{ inputs.context }}
+      build_args: ${{ inputs.build_args }}
+      platforms: ${{ inputs.platforms }}
+      scan_before_push: true
+      scan_after_build: false
+      trivy_severity: ${{ inputs.scan_severity }}
+      fail_on_scan_findings: ${{ inputs.fail_on_scan_findings }}
+      fetch_depth: ${{ inputs.fetch_depth }}
+      runner: ${{ inputs.runner }}
+      push_runner: ${{ inputs.push_runner }}
+    secrets:
+      registry_token: ${{ secrets.registry_token }}
