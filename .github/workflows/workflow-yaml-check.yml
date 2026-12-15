@@ -112,6 +112,10 @@ jobs:
         shell: bash
         run: python3 tests/self_test_concurrency_test.py
 
+      - name: assert-ran waits on every self-test job
+        shell: bash
+        run: python3 tests/self_test_assert_ran_test.py
+
       - name: Own pull request workflows have a concurrency group
         shell: bash
         run: python3 scripts/check_caller_workflows.py --concurrency error .github/workflows
@@ -201,6 +205,10 @@ jobs:
       - name: No hard-coded repositories
         shell: bash
         run: bash scripts/check_no_hardcoded_repos.sh
+
+      - name: The hard-coded repository check reports what it must
+        shell: bash
+        run: bash tests/check_no_hardcoded_repos_test.sh
 
       # A workflow that calls the library's own action by @production runs
       # today's production even for a caller pinned to a SHA.

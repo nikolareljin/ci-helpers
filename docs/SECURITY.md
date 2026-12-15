@@ -166,7 +166,7 @@ that holds a token, password or licence (`github_release.sh`,
 `alicloud_deploy.sh`, `render_deploy.sh`, `railway_deploy.sh`,
 `npm_publish.sh`, `artifactory_publish.sh`, `vscode_publish.sh`,
 `browser_extension_publish.sh`, `amazon_appstore.sh`,
-`notify_webhook.py`, `codecov_upload.sh`) sources
+`notify_webhook.py`, `codecov_upload.sh`, `docs_refresh.sh`) sources
 `lib_path.sh secret` instead:
 its `PATH` is the links, `/usr/bin` and `/bin` only, and the step's `PATH`
 is dropped.
@@ -381,6 +381,10 @@ and runs nothing of the caller's, with the webhook URL in one step),
 `coverage-upload.yml` (`gate` with no permissions, then `upload`, which
 checks out and runs nothing of the caller's, with the Codecov token in one
 step and the pinned CLI),
+`docs-refresh.yml` (`gate`, then `generate` with `contents: read` and the
+provider key in the one step that starts docforge, then `publish`, which
+runs no docforge code and hands the write token to the target checkout,
+the push step and the pull request step),
 `npm-publish.yml` (`pack`, then `publish` with `id-token: write` and the
 optional npm token in one step, which publishes the packed tarball with
 `--ignore-scripts` after a sha256 check),

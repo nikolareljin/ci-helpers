@@ -2459,6 +2459,217 @@ The language presets (`node.yml`, `python.yml` and the others) upload no
 artifact, so the tests that write the report run in a job of the caller's,
 as above.
 
+## docs-refresh.yml
+
+Workflow: `.github/workflows/docs-refresh.yml`
+
+Purpose: after a merge, regenerate a repository's documentation with
+[docforge](https://github.com/nikolareljin/docforge) and publish the
+result: as a pull request (the default), as a commit on the branch, or to
+another repository. When the generated files equal what the branch holds,
+nothing is committed, pushed or opened.
+
+Three jobs:
+
+| Job | Holds | Does |
+|---|---|---|
+| `gate` | `contents: read`, no secret | Checks every input and the event. Checks out nothing of the caller's |
+| `generate` | `contents: read`; one step is handed `docforge_api_key` | Checks out the caller without a credential, installs the pinned docforge and runs it once per line of `source_dirs`. No token that can write to a repository is in this job |
+| `publish` | `contents: write`, `pull-requests: write`; `target_token` or the job's token | Runs no docforge code. Checks the generated files, commits them to a fresh checkout of the target, pushes and, in `pr` mode, opens the pull request |
+
+Inputs:
+
+- `docforge_ref` (string, default `""`) - empty: the docforge release pinned in `toolchain-pins.env`. Otherwise a full commit id of the docforge repository, 40 lower-case hex digits. A tag, a branch name and a short id are refused
+- `checkout_ref` (string, default `""`) - the commit, branch or tag of the calling repository to document. Empty: the commit of the event
+- `fetch_depth` (number, default `50`) - history for the checkout; docforge reads the last 30 commit subjects
+- `source_dirs` (string, default `.`) - directories to document, one per line, relative to the repository root. docforge runs once per line
+- `output_dirs` (string, default `docs`) - where the generated files go in the target repository, one directory per line. Line N belongs to line N of `source_dirs`; `.` is the repository root
+- `config` (string, default `""`) - the docforge config file, relative to each source directory. Empty: docforge reads `.docforge.yml` there, and its defaults without one
+- `only` (string, default `""`) - `developer`, `user` or `both`. Empty: `output.generate` of the config
+- `allow_custom_endpoint` (boolean, default `false`) - `true` lets the config name any `ai.provider` and `ai.base_url`, so whoever can change the config chooses where the provider key goes
+- `include` (string, default `""`) - glob patterns, one per line, matched against `<output dir>/<file>`; `*` also matches `/`. Empty: every generated file
+- `exclude` (string, default `""`) - glob patterns for generated files to leave out
+- `update_mode` (string, default `pr`) - `pr`: commit on `pr_branch` and open a pull request. `commit`: commit on the branch itself and push it
+- `target_repository` (string, default `""`) - `owner/repo` that receives the files. Empty: the calling repository. Another repository needs `target_token`
+- `target_branch` (string, default `""`) - the branch that receives the commit or the pull request. Empty: the default branch
+- `pr_branch` (string, default `docs/docforge-refresh`) - `pr` mode: the branch the pull request comes from. Each run replaces it, so keep nothing else on it. It is replaced only when its head is an earlier commit of this workflow; the default branch is never replaced
+- `pr_title` (string, default `docs: refresh generated documentation`) - the pull request title
+- `pr_body` (string, default `""`) - the pull request text. Empty: one line naming docforge and the commit it read
+- `commit_message` (string, default `docs: refresh generated documentation`) - the commit message
+- `commit_user_name` (string, default `github-actions[bot]`) - author and committer name
+- `commit_user_email` (string, default `41898282+github-actions[bot]@users.noreply.github.com`) - author and committer email
+- `dry_run` (boolean, default `false`) - generate, check and commit in the runner's checkout; nothing is pushed and no pull request is opened
+- `runner` (string, default `ubuntu-latest`) - the `gate` and `generate` jobs
+- `publish_runner` (string, default `ubuntu-latest`) - the job that holds the write token
+- `timeout_minutes` (number, default `20`) - applied to the `generate` and `publish` jobs
+
+Secrets, both optional. Pass them by name, never with `secrets: inherit`:
+
+- `docforge_api_key` - the key of the provider `.docforge.yml` names in `ai.provider`. docforge gets it as `DOCFORGE_API_KEY`
+- `target_token` - a token with contents write (and pull requests write, for `pr` mode) on the target repository. Required when `target_repository` is another repository. Without it the job's own token is used
+
+Outputs: `skipped`, `changed`, `files`, `pushed`, `sha` and
+`pull_request_url`.
+
+### The docforge contract
+
+docforge is fetched with git at the commit pinned in `toolchain-pins.env`
+(`DOCFORGE_COMMIT`), and its Python packages are installed from
+`scripts/docforge/requirements.txt`, each checked against its sha256,
+wheels only (`scripts/install_docforge.sh`). A commit named in
+`docforge_ref` is fetched the same way, runs with the same pinned
+packages, and is the caller's to vouch for: GitHub also serves a commit
+that exists only in a fork of the repository.
+
+For each line of `source_dirs` the workflow runs, from the repository
+root:
+
+```text
+generate.py --repo-path <source dir> --output-dir <a directory outside the checkout> [--config <config>] [--only <only>]
+```
+
+docforge reads its settings from the config file: the provider and the
+model (`ai`), the context sections it collects (`context.sections`) and
+which documents it writes (`output.generate`, `output.notebooklm`). It
+writes `DEVELOPER.md`, `USER_GUIDE.md` and `NOTEBOOKLM.md`. It has no
+option to include or exclude source paths: `include` and `exclude` choose
+which generated files are published.
+
+The provider key is the one credential docforge gets. It starts with
+`PATH`, a private `HOME`, `LANG`, `GITHUB_ACTION_PATH` and
+`DOCFORGE_API_KEY` in its environment, and nothing else of the job's.
+docforge falls back to `DOCFORGE_API_KEY` for `github`, `groq`,
+`anthropic`, `together`, `openrouter` and `openai_compat`. For `github`
+(its default provider, GitHub Models) pass a token with `models: read`.
+Two docforge features do not work here: the `bedrock` provider, which
+reads AWS credentials this workflow does not pass, and the NotebookLM
+upload, whose packages are not installed.
+
+The config file is part of the tree docforge reads, and its `ai.base_url`
+decides which host receives the key. Before docforge starts, each source
+directory is checked (`scripts/docforge/check_source.py`):
+
+- `ai.provider` must be `github`, `groq`, `anthropic`, `together` or
+  `openrouter`, and `ai.base_url` empty or that provider's own host.
+  `openai_compat`, `ollama` and any other host need
+  `allow_custom_endpoint: true`.
+- a `prompts` path must be relative, without `..`, and a regular file
+  inside the checkout: docforge sends it to the provider. The same holds
+  for the path with `vendor/docforge/` removed, which docforge also
+  tries, and for the default `vendor/docforge/prompts/*.md` paths.
+- no symlink under the source directory may point to a directory or
+  resolve outside that source directory: docforge follows it and sends
+  the file, `/proc/self/environ` and other files of the checkout included.
+
+Document only a ref whose content is trusted: the default, the pushed
+commit, is; a `checkout_ref` that names a pull request head is not. The
+generated text is model output: `pr` mode puts a review between it and the
+branch, `commit` mode does not.
+
+### What is published, and with which token
+
+The sha256 manifest guards the artifact between jobs only: docforge runs
+in the `generate` job and could rewrite the tarball and the manifest
+alike. The `publish` job trusts neither for content and takes only regular
+`.md` files with plain names from docforge's output directory, at most 20 per root and 5 MiB each; anything
+else docforge wrote fails the run. Each file is copied to
+`<output dir>/<name>` in a fresh checkout of the target branch. A symlink
+in that path, or at the file, is refused, and so is a path the target
+repository ignores. Files are added or overwritten; a file docforge no
+longer writes stays in the target until it is removed by hand.
+
+The token is `target_token` when it is passed, else the job's own token.
+With the job's own token the calling job must grant `contents: write` and
+`pull-requests: write`, and `pr` mode needs the repository setting "Allow
+GitHub Actions to create and approve pull requests". A push or a pull
+request made with the job's own token starts no workflow run, so required
+checks do not run on that pull request; pass a `target_token` of an app
+or a user when they must.
+
+The push goes through the library's outbound publication guard
+(`.github/actions/publication-guard`), like every other push of this
+library.
+
+### Failure modes
+
+| What is wrong | Where it stops |
+|---|---|
+| The run is a `pull_request`, `pull_request_target`, `workflow_run` or any event other than `push`, `workflow_dispatch` and `schedule` | `gate`, before docforge is fetched |
+| `docforge_ref` is a tag, a branch or a short id | `gate` |
+| A path with `..`, an absolute path, a `.git` segment, or a pattern with characters other than letters, digits, `.`, `_`, `-`, `/`, `*` and `?` | `gate` |
+| `source_dirs` and `output_dirs` have different line counts, or two lines of `output_dirs` are equal | `gate` |
+| No `docforge_api_key`, a key the provider refuses, or a provider the runner cannot reach | `generate`, in docforge, with its message |
+| A `config` that is not in the source directory | `generate`, before docforge starts |
+| A config that sends the key to another host, a `prompts` path outside the checkout, or a symlink to a directory or out of the source directory | `generate`, before docforge starts |
+| docforge writes nothing, or something that is not a plain `.md` file | `generate` |
+| `target_repository` is another repository and `target_token` is not passed | `publish`, before any checkout |
+| `include` and `exclude` leave no file to publish | `publish` |
+| The token cannot push, or a ruleset requires a pull request in `commit` mode | `publish`, at the push; nothing is published |
+| `pr_branch` is the default branch of the target, or exists with a head commit that is not this workflow's (another author email or first line than `commit_user_email` and `commit_message`) | `publish`, at the push; the branch is left as it is |
+| The token cannot open a pull request | `publish`, after the push: the branch is on the remote and the message names the setting |
+
+In `commit` mode a branch that moved during the run gets the commit
+replayed on top, up to three attempts; a change to the same file on the
+branch fails the run.
+
+### The run after a refresh
+
+A push made with `target_token` starts the calling workflow again, and so
+does merging the pull request. The `gate` job skips that run (`skipped` is
+`true`) when the pushed head commit is the documentation commit: its
+first line is the first line of `commit_message` or is `pr_title`, with
+or without a ` (#N)` suffix, or it is the merge commit of `pr_branch`.
+Add `paths-ignore` for the output directories as well, as in the example:
+with it, the run is not started at all.
+
+Example (a pull request with refreshed docs after each merge to `main`):
+
+```yaml
+name: Docs
+on:
+  push:
+    branches: [ main ]
+    paths-ignore:
+      - "docs/DEVELOPER.md"
+      - "docs/USER_GUIDE.md"
+      - "docs/NOTEBOOKLM.md"
+
+jobs:
+  refresh:
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: nikolareljin/ci-helpers/.github/workflows/docs-refresh.yml@production
+    secrets:
+      docforge_api_key: ${{ secrets.DOCFORGE_API_KEY }}
+```
+
+Example (two roots, committed straight to a separate documentation
+repository):
+
+```yaml
+jobs:
+  refresh:
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: nikolareljin/ci-helpers/.github/workflows/docs-refresh.yml@production
+    with:
+      source_dirs: |
+        .
+        services/api
+      output_dirs: |
+        app
+        app/api
+      exclude: "*/NOTEBOOKLM.md"
+      update_mode: commit
+      target_repository: owner/docs
+      target_branch: main
+    secrets:
+      docforge_api_key: ${{ secrets.DOCFORGE_API_KEY }}
+      target_token: ${{ secrets.DOCS_REPO_TOKEN }}
+```
+
 ## Release Build Overview
 
 Workflow: `.github/workflows/release-build.yml`
