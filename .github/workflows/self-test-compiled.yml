@@ -382,10 +382,20 @@ jobs:
           resolve() {
             local out="${RUNNER_TEMP}/resolve-out"
             : > "$out"
-            MODULES="$1" WORKDIR="${2:-.}" GITHUB_OUTPUT="$out" \
-              bash "$script" >/dev/null 2>&1 || return 1
+            MODULES="$1" WORKDIR="${2:-.}" COVERAGE_UPLOAD="${3:-false}" \
+              GITHUB_OUTPUT="$out" bash "$script" >/dev/null 2>&1 || return 1
             sed -n 's/^modules=//p' "$out"
           }
+
+          # coverage_upload with modules is refused, for a value that resolves
+          # without it. The first call fails this step if the resolver stops
+          # for any other reason, such as a variable the step no longer sets.
+          test "$(resolve '["api"]' . false)" = '["api"]' || {
+            echo "::error::resolver refused [\"api\"] with coverage_upload off"; exit 1
+          }
+          if resolve '["api"]' . true >/dev/null 2>&1; then
+            echo "::error::resolver accepted modules with coverage_upload"; exit 1
+          fi
 
           # Each of these must fail loudly. A value that resolved to nothing
           # would expand to a zero-leg matrix, which reports as a skipped job,

@@ -10,7 +10,7 @@
 
 ### Fixed
 
-- **`self-test-compiled.yml` starts again**: since `coverage_upload`, each preset call loads `ci-coverage.yml` and `coverage-upload.yml` as well as `ci.yml`, and the file's 23 calls passed GitHub's limit ("Maximum object size exceeded", a `startup_failure` with no job). Four `matrix-ci.yml` legs move to the new `self-test-matrix.yml`, and `tests/workflow_object_size_test.py`, run by `workflow-yaml-check.yml`, fails when a workflow that starts a run loads more than its budget. `docs/workflows.md` gives the limit for `matrix-ci.yml` callers.
+- **`self-test-compiled.yml` starts again**: since `coverage_upload`, each preset call loads `ci-coverage.yml` and `coverage-upload.yml` as well as `ci.yml`, and the file's 23 calls passed GitHub's limit ("Maximum object size exceeded", a `startup_failure` with no job). Four `matrix-ci.yml` legs move to the new `self-test-matrix.yml`, and `tests/workflow_object_size_test.py`, run by `workflow-yaml-check.yml`, fails when a workflow that starts a run loads more than its budget. `docs/workflows.md` gives the limit for `matrix-ci.yml` callers. The `go-modules-resolver-refuses-bad-input` leg sets `COVERAGE_UPLOAD`, which the `go.yml` resolver reads since `coverage_upload`, and checks that `modules` with `coverage_upload` is refused.
 
 ## 2026-12-15 — v1.4.0
 
