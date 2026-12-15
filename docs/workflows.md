@@ -2555,7 +2555,7 @@ Three jobs:
 
 Inputs:
 
-- `docforge_ref` (string, default `""`) - empty: the docforge release pinned in `toolchain-pins.env`. Otherwise a full commit id of the docforge repository, 40 lower-case hex digits. A tag, a branch name and a short id are refused
+- `docforge_ref` (string, default `""`) - empty: the docforge release pinned in `toolchain-pins.env`. Otherwise a full commit id of the docforge repository, 40 lower-case hex digits. A tag, a branch name and a short id are refused, and so is a commit in the history of no tag and not of the default branch of that repository
 - `checkout_ref` (string, default `""`) - the commit, branch or tag of the calling repository to document. Empty: the commit of the event
 - `fetch_depth` (number, default `50`) - history for the checkout; docforge reads the last 30 commit subjects
 - `source_dirs` (string, default `.`) - directories to document, one per line, relative to the repository root. docforge runs once per line

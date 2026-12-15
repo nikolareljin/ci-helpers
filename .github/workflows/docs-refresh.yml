@@ -66,7 +66,8 @@ on:
       # Empty: the docforge release pinned in the library's
       # toolchain-pins.env. Otherwise a full commit id of the docforge
       # repository, 40 lower-case hex digits. A tag or a branch name is
-      # refused.
+      # refused, and so is a commit in the history of no tag and not of
+      # the default branch of that repository (one of a fork).
       docforge_ref:
         type: string
         default: ""
