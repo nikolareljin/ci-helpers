@@ -471,8 +471,9 @@ notes:
     pinned docforge with its hash-checked packages and runs it against a
     stand-in provider on 127.0.0.1. What no test here reaches is a real
     provider (GitHub Models, a key that is refused, a slow answer), the
-    quality or size of real generated text, the pull request step (the API
-    call, an existing pull request, the 403 message), actions/checkout of
+    quality or size of real generated text, the pull request step against
+    the real API (its script runs under node with the API stood in),
+    actions/checkout of
     a private target with `target_token`, a push refused by a ruleset, the
     job's own token against the "Allow GitHub Actions to create pull
     requests" setting, the publication check on the artifact, a second
