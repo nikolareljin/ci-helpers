@@ -26,6 +26,7 @@ groups:
     workflows:
       - cloudflare-deploy.yml
       - docker-multiarch.yml
+      - docs-refresh.yml
       - flutter-release.yml
       - go-deploy.yml
       - homebrew-package.yml
@@ -458,6 +459,25 @@ notes:
     through, a private registry credential, TLS to api.render.com from the
     system Python of a macOS runner, the `environment` input with a real
     GitHub Environment, and a `runner` that is macOS or arm64.
+  docs-refresh.yml: >-
+    Not driven whole: generating needs a provider key and publishing pushes
+    to a repository. `tests/docs_refresh_verdicts.sh` runs the gate,
+    generate, list, check, commit and push steps as written, and
+    `scripts/docs_refresh.sh` and `scripts/install_docforge.sh`, with a
+    stand-in docforge, a stand-in Python for the install and a bare
+    repository as the remote: the refusals, docforge's arguments and
+    environment, pr and commit mode, the no-op and the publication guard's
+    hook on the push. `tests/docs_refresh_real_docforge.sh` installs the
+    pinned docforge with its hash-checked packages and runs it against a
+    stand-in provider on 127.0.0.1. What no test here reaches is a real
+    provider (GitHub Models, a key that is refused, a slow answer), the
+    quality or size of real generated text, the pull request step (the API
+    call, an existing pull request, the 403 message), actions/checkout of
+    a private target with `target_token`, a push refused by a ruleset, the
+    job's own token against the "Allow GitHub Actions to create pull
+    requests" setting, the publication check on the artifact, a second
+    run queued by the concurrency group, and a `runner` or `publish_runner`
+    that is macOS or self-hosted.
   notify.yml: >-
     Driven with no webhook: the gate writes a notice, the notify job is
     skipped and `sent` is false. `tests/notify_webhook_verdicts.sh` runs the

@@ -202,6 +202,10 @@ jobs:
         shell: bash
         run: bash scripts/check_no_hardcoded_repos.sh
 
+      - name: The hard-coded repository check reports what it must
+        shell: bash
+        run: bash tests/check_no_hardcoded_repos_test.sh
+
       # A workflow that calls the library's own action by @production runs
       # today's production even for a caller pinned to a SHA.
       - name: The self-reference check reports what it must

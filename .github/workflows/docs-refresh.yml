@@ -1,0 +1,1186 @@
+name: docs-refresh
+# Regenerate a repository's documentation with docforge after a merge and
+# publish the result: as a pull request (the default), as a commit on the
+# branch, or to another repository.
+#
+#   on:
+#     push:
+#       branches: [main]
+#       paths-ignore: ["docs/**"]
+#   jobs:
+#     docs:
+#       permissions:
+#         contents: write
+#         pull-requests: write
+#       uses: nikolareljin/ci-helpers/.github/workflows/docs-refresh.yml@production
+#       secrets:
+#         docforge_api_key: ${{ secrets.DOCFORGE_API_KEY }}
+#
+# Jobs:
+#   gate      `contents: read`, no secret. Checks every setting and the
+#             event (push, workflow_dispatch or schedule; a pull request
+#             run is refused). A push whose head commit is this workflow's
+#             own documentation commit skips the two jobs below.
+#   generate  `contents: read`. Checks out the caller, fetches docforge at
+#             the commit pinned in the library's toolchain-pins.env
+#             (scripts/install_docforge.sh; packages by sha256), and runs
+#             it once per line of `source_dirs`. The provider key reaches
+#             that one step. docforge writes outside the checkout; the
+#             .md files leave as a tarball with a sha256 manifest.
+#   publish   `contents: write`, `pull-requests: write`. Runs no docforge
+#             code. Checks the tarball against the manifest, checks every
+#             file, copies them into a fresh checkout of the target and
+#             commits. Nothing differs: it stops there. Otherwise one step
+#             pushes with the token and, in pr mode, one opens the pull
+#             request.
+#
+# docforge's contract, as this workflow uses it: `generate.py --repo-path
+# <source dir> --output-dir <dir> [--config <file>] [--only developer|user|
+# both]`, the settings in `.docforge.yml` of the source directory, and the
+# provider key in DOCFORGE_API_KEY. It writes DEVELOPER.md, USER_GUIDE.md
+# and NOTEBOOKLM.md. It has no include or exclude option: `include` and
+# `exclude` here choose which generated files are published.
+#
+# The token: `target_token` when it is passed, else the job's own token,
+# which needs both write permissions above from the caller and, for pr
+# mode, the repository setting that lets Actions create pull requests.
+# Another repository as the target always needs `target_token`. Pass
+# secrets by name, never with `secrets: inherit`.
+on:
+  workflow_call:
+    inputs:
+      # The gate and generate jobs. It needs git and tar.
+      runner:
+        type: string
+        default: ubuntu-latest
+      # The job that holds the write token. A fresh hosted runner by
+      # default. It needs git, tar and /usr/bin/python3 3.9 or later, on
+      # Linux or macOS.
+      publish_runner:
+        type: string
+        default: ubuntu-latest
+      # Empty: the docforge release pinned in the library's
+      # toolchain-pins.env. Otherwise a full commit id of the docforge
+      # repository, 40 lower-case hex digits. A tag or a branch name is
+      # refused.
+      docforge_ref:
+        type: string
+        default: ""
+      # The commit, branch or tag of the calling repository to document.
+      # Empty: the commit of the event.
+      checkout_ref:
+        type: string
+        default: ""
+      # docforge reads the last 30 commit subjects.
+      fetch_depth:
+        type: number
+        default: 50
+      # Directories to document, one per line, relative to the repository
+      # root. docforge runs once per line.
+      source_dirs:
+        type: string
+        default: "."
+      # Where the generated files go in the target repository, one
+      # directory per line: line N belongs to line N of source_dirs.
+      output_dirs:
+        type: string
+        default: "docs"
+      # The docforge config file, relative to each source directory.
+      # Empty: docforge looks for .docforge.yml there and falls back to
+      # its defaults.
+      config:
+        type: string
+        default: ""
+      # developer, user or both. Empty: `output.generate` of the config.
+      only:
+        type: string
+        default: ""
+      # Glob patterns, one per line, matched against <output dir>/<file>;
+      # `*` also matches `/`. Empty include: every generated file.
+      include:
+        type: string
+        default: ""
+      exclude:
+        type: string
+        default: ""
+      # pr: commit on pr_branch and open a pull request. commit: commit on
+      # the branch itself and push it.
+      update_mode:
+        type: string
+        default: pr
+      # owner/repo that receives the files. Empty: the calling repository.
+      # Another repository needs the target_token secret.
+      target_repository:
+        type: string
+        default: ""
+      # The branch that receives the commit or the pull request. Empty:
+      # the default branch.
+      target_branch:
+        type: string
+        default: ""
+      # pr mode: the branch the pull request comes from. Each run replaces
+      # it, and only when its head is an earlier commit of this workflow:
+      # the default branch and a branch of somebody else's are left alone.
+      pr_branch:
+        type: string
+        default: docs/docforge-refresh
+      pr_title:
+        type: string
+        default: "docs: refresh generated documentation"
+      # Empty: a line naming docforge and the commit it read.
+      pr_body:
+        type: string
+        default: ""
+      commit_message:
+        type: string
+        default: "docs: refresh generated documentation"
+      commit_user_name:
+        type: string
+        default: "github-actions[bot]"
+      commit_user_email:
+        type: string
+        default: "41898282+github-actions[bot]@users.noreply.github.com"
+      # true: generate, check and commit in the runner's checkout; nothing
+      # is pushed and no pull request is opened.
+      dry_run:
+        type: boolean
+        default: false
+      # Applied to the generate and publish jobs.
+      timeout_minutes:
+        type: number
+        default: 20
+    secrets:
+      docforge_api_key:
+        description: >
+          The key of the provider `.docforge.yml` names (`ai.provider`):
+          a GitHub token with `models: read` for `github`, the provider's
+          own key for `groq`, `anthropic`, `together`, `openrouter` and
+          `openai_compat`. docforge gets it as DOCFORGE_API_KEY. Not marked
+          required so a missing value fails in docforge with its message,
+          not as a parse error.
+        required: false
+      target_token:
+        description: >
+          A token with contents write (and, for pr mode, pull requests
+          write) on the target repository. Required when target_repository
+          is another repository; otherwise the job's own token is used
+          when this is not passed.
+        required: false
+    outputs:
+      skipped:
+        description: "`true` when the run was this workflow's own documentation commit and nothing was generated."
+        value: ${{ jobs.gate.outputs.run == 'false' && 'true' || 'false' }}
+      changed:
+        description: "`true` when the generated files differ from the target branch, else `false`."
+        value: ${{ jobs.publish.outputs.changed || 'false' }}
+      files:
+        description: The number of files the commit changes.
+        value: ${{ jobs.publish.outputs.files || '0' }}
+      pushed:
+        description: "`true` when this run pushed a commit, else `false`."
+        value: ${{ jobs.publish.outputs.pushed || 'false' }}
+      sha:
+        description: The commit this run pushed. Empty when nothing was pushed.
+        value: ${{ jobs.publish.outputs.sha }}
+      pull_request_url:
+        description: The pull request this run opened or updated. Empty in commit mode and when nothing changed.
+        value: ${{ jobs.publish.outputs.pull_request_url }}
+
+# One refresh per target branch at a time, never cancelled: a second run
+# waits for the first, and a third replaces the second in the queue.
+concurrency:
+  group: >-
+    ci-helpers-docs-refresh-${{ inputs.target_repository || github.repository }}-${{
+    inputs.target_branch || 'default' }}
+  cancel-in-progress: false
+
+# Node 24 for JavaScript actions: Node 20 is deprecated.
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  # No secret and nothing of the caller's: the settings and the event are
+  # checked here, before docforge is fetched and before any job that holds
+  # a key or a token starts.
+  gate:
+    permissions:
+      contents: read
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+    steps:
+      # The library's scripts, at this workflow's commit, before anything
+      # else is in the workspace.
+      - name: Check out ci-helpers scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-helpers-scripts
+          sparse-checkout: |
+            scripts
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Isolate ci-helpers scripts
+        id: ci_lib
+        shell: sh
+        env:
+          WF_SHA: ${{ job.workflow_sha }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 WF_SHA="$WF_SHA" RUNNER_TEMP="$RUNNER_TEMP" GITHUB_OUTPUT="$GITHUB_OUTPUT" /bin/bash --noprofile --norc .ci-helpers-scripts/scripts/lib_isolate.sh
+
+      # Every setting, and the event: push, workflow_dispatch or schedule.
+      # A pull_request, pull_request_target or workflow_run run stops here.
+      # The pushed commit being this workflow's own documentation commit
+      # writes run=false, and the two jobs below are skipped.
+      - name: Check the request
+        id: plan
+        shell: sh
+        env:
+          LIB: ${{ steps.ci_lib.outputs.lib }}
+          LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
+          REFRESH_EVENT: ${{ github.event_name }}
+          REFRESH_HEAD_MESSAGE: ${{ github.event.head_commit.message }}
+          REFRESH_REPOSITORY: ${{ github.repository }}
+          DOCFORGE_REF: ${{ inputs.docforge_ref }}
+          SOURCE_DIRS: ${{ inputs.source_dirs }}
+          OUTPUT_DIRS: ${{ inputs.output_dirs }}
+          DOCFORGE_CONFIG: ${{ inputs.config }}
+          DOCFORGE_ONLY: ${{ inputs.only }}
+          INCLUDE_PATHS: ${{ inputs.include }}
+          EXCLUDE_PATHS: ${{ inputs.exclude }}
+          UPDATE_MODE: ${{ inputs.update_mode }}
+          TARGET_REPOSITORY: ${{ inputs.target_repository }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          PR_BRANCH: ${{ inputs.pr_branch }}
+          PR_TITLE: ${{ inputs.pr_title }}
+          COMMIT_MESSAGE: ${{ inputs.commit_message }}
+          COMMIT_USER_NAME: ${{ inputs.commit_user_name }}
+          COMMIT_USER_EMAIL: ${{ inputs.commit_user_email }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 STEP_PATH="$PATH" LIB="$LIB" LIB_HASH="$LIB_HASH" REFRESH_EVENT="$REFRESH_EVENT" REFRESH_HEAD_MESSAGE="$REFRESH_HEAD_MESSAGE" REFRESH_REPOSITORY="$REFRESH_REPOSITORY" DOCFORGE_REF="$DOCFORGE_REF" SOURCE_DIRS="$SOURCE_DIRS" OUTPUT_DIRS="$OUTPUT_DIRS" DOCFORGE_CONFIG="$DOCFORGE_CONFIG" DOCFORGE_ONLY="$DOCFORGE_ONLY" INCLUDE_PATHS="$INCLUDE_PATHS" EXCLUDE_PATHS="$EXCLUDE_PATHS" UPDATE_MODE="$UPDATE_MODE" TARGET_REPOSITORY="$TARGET_REPOSITORY" TARGET_BRANCH="$TARGET_BRANCH" PR_BRANCH="$PR_BRANCH" PR_TITLE="$PR_TITLE" COMMIT_MESSAGE="$COMMIT_MESSAGE" COMMIT_USER_NAME="$COMMIT_USER_NAME" COMMIT_USER_EMAIL="$COMMIT_USER_EMAIL" GITHUB_OUTPUT="$GITHUB_OUTPUT" GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_TOOL_CACHE="$RUNNER_TOOL_CACHE" CI="$CI" \
+            /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
+          [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
+          [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
+          run_lib="$(/usr/bin/mktemp -d "$LIB.run.XXXXXX")"
+          trap '/bin/chmod -R u+w "$run_lib"; /bin/rm -rf -- "$run_lib"' EXIT
+          /bin/cp -RP "$LIB/." "$run_lib/"
+          [[ -z "$(cd "$run_lib" && /usr/bin/find . ! -type f ! -type d -print)" ]] || { echo "::error::the library copy holds something other than files and directories."; exit 1; }
+          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
+          now="$(cd "$run_lib" && export LC_ALL=C && { /usr/bin/find . -type d -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 /usr/bin/printf 'd %s\n'; /usr/bin/find . -type f -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 "${h[@]}"; } | "${h[@]}" | /usr/bin/cut -d' ' -f1)"
+          [[ "$now" == "$LIB_HASH" ]] || { echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }
+          . "$run_lib/scripts/lib_path.sh"
+          /bin/bash "$run_lib/scripts/docs_refresh.sh" plan
+          CI_HELPERS_RUN
+          )"
+
+      # The copies are read-only; a self-hosted runner clears its _temp
+      # between jobs and needs them writable again.
+      - name: Release ci-helpers library copy
+        if: ${{ always() }}
+        shell: sh
+        env:
+          LIB_0: ${{ steps.ci_lib.outputs.lib }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          for d in "$LIB_0" "$LIB_1"; do
+            if [ -n "$d" ] && [ -d "$d" ]; then /bin/chmod -R u+w "$d"; /bin/rm -rf -- "$d"; fi
+          done
+
+  # Reads the caller's tree and runs docforge on it. `contents: read`, the
+  # checkout keeps no credential, and the one secret here is the provider
+  # key, handed to the one step that starts docforge. No token that can
+  # write to a repository is in this job.
+  generate:
+    needs: gate
+    if: ${{ needs.gate.outputs.run == 'true' }}
+    permissions:
+      contents: read
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    outputs:
+      artifact: ${{ steps.stage.outputs.artifact }}
+      manifest: ${{ steps.stage.outputs.manifest }}
+      docforge_commit: ${{ steps.docforge.outputs.commit }}
+      docforge_version: ${{ steps.docforge.outputs.version }}
+    steps:
+      # The library's scripts, at this workflow's commit, before anything
+      # else is in the workspace.
+      - name: Check out ci-helpers scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-helpers-scripts
+          sparse-checkout: |
+            scripts
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Isolate ci-helpers scripts
+        id: ci_lib
+        shell: sh
+        env:
+          WF_SHA: ${{ job.workflow_sha }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 WF_SHA="$WF_SHA" RUNNER_TEMP="$RUNNER_TEMP" GITHUB_OUTPUT="$GITHUB_OUTPUT" /bin/bash --noprofile --norc .ci-helpers-scripts/scripts/lib_isolate.sh
+
+      - name: Check out the repository to document
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          ref: ${{ inputs.checkout_ref }}
+          fetch-depth: ${{ inputs.fetch_depth }}
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0 @ 2026-10-22
+        with:
+          python-version: "3.12"
+          # Every cache off by name: the publish job ships what this job
+          # writes (scripts/check_cache_trust.py).
+          cache: ""
+
+      # No secret here. docforge at the commit pinned in the library's
+      # toolchain-pins.env, or at docforge_ref when it is a full commit id;
+      # its Python packages from scripts/docforge/requirements.txt, each
+      # checked against its sha256 (scripts/install_docforge.sh).
+      - name: Install docforge
+        id: docforge
+        shell: sh
+        env:
+          LIB: ${{ steps.ci_lib.outputs.lib }}
+          LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
+          DOCFORGE_REF: ${{ inputs.docforge_ref }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 STEP_PATH="$PATH" LIB="$LIB" LIB_HASH="$LIB_HASH" DOCFORGE_REF="$DOCFORGE_REF" GITHUB_OUTPUT="$GITHUB_OUTPUT" GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_TOOL_CACHE="$RUNNER_TOOL_CACHE" CI="$CI" \
+            /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
+          [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
+          [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
+          run_lib="$(/usr/bin/mktemp -d "$LIB.run.XXXXXX")"
+          trap '/bin/chmod -R u+w "$run_lib"; /bin/rm -rf -- "$run_lib"' EXIT
+          /bin/cp -RP "$LIB/." "$run_lib/"
+          [[ -z "$(cd "$run_lib" && /usr/bin/find . ! -type f ! -type d -print)" ]] || { echo "::error::the library copy holds something other than files and directories."; exit 1; }
+          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
+          now="$(cd "$run_lib" && export LC_ALL=C && { /usr/bin/find . -type d -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 /usr/bin/printf 'd %s\n'; /usr/bin/find . -type f -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 "${h[@]}"; } | "${h[@]}" | /usr/bin/cut -d' ' -f1)"
+          [[ "$now" == "$LIB_HASH" ]] || { echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }
+          . "$run_lib/scripts/lib_path.sh"
+          export TOOLCHAIN_PINS="$run_lib/toolchain-pins.env"
+          /bin/bash "$run_lib/scripts/install_docforge.sh"
+          CI_HELPERS_RUN
+          )"
+
+      # The provider key reaches this step only, as environment, and docforge
+      # only: scripts/docs_refresh.sh starts it with PATH, a private HOME and
+      # that key. docforge writes into a directory outside the checkout,
+      # and what it wrote leaves as one tarball.
+      - name: Generate the documentation
+        id: generate
+        shell: sh
+        env:
+          LIB: ${{ steps.ci_lib.outputs.lib }}
+          LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
+          DOCFORGE_DIR: ${{ steps.docforge.outputs.docforge }}
+          DOCFORGE_PYTHON: ${{ steps.docforge.outputs.python }}
+          DOCFORGE_API_KEY: ${{ secrets.docforge_api_key }}
+          DOCFORGE_REF: ${{ inputs.docforge_ref }}
+          SOURCE_DIRS: ${{ inputs.source_dirs }}
+          OUTPUT_DIRS: ${{ inputs.output_dirs }}
+          DOCFORGE_CONFIG: ${{ inputs.config }}
+          DOCFORGE_ONLY: ${{ inputs.only }}
+          INCLUDE_PATHS: ${{ inputs.include }}
+          EXCLUDE_PATHS: ${{ inputs.exclude }}
+          UPDATE_MODE: ${{ inputs.update_mode }}
+          TARGET_REPOSITORY: ${{ inputs.target_repository }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          PR_BRANCH: ${{ inputs.pr_branch }}
+          PR_TITLE: ${{ inputs.pr_title }}
+          COMMIT_MESSAGE: ${{ inputs.commit_message }}
+          COMMIT_USER_NAME: ${{ inputs.commit_user_name }}
+          COMMIT_USER_EMAIL: ${{ inputs.commit_user_email }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 -u LD_PRELOAD -u LD_LIBRARY_PATH -u LD_AUDIT -u DYLD_INSERT_LIBRARIES -u DYLD_LIBRARY_PATH /bin/bash --noprofile --norc -c 'set +xv -f +o posix; export STEP_PATH="$PATH"; keep=($1); shift; u=(); ok=0; seen=0; bad=0; m="CI_HELPERS_ENV_END.$$.$RANDOM.$RANDOM.$RANDOM"; while IFS= read -r -d "" e; do if [[ "$ok" == 1 ]]; then bad=1; elif [[ "$e" == "$m" ]]; then ok=1; elif [[ "$e" != *=* || "$e" == =* ]]; then bad=1; else n="${e%%=*}"; [[ "$n" != PATH ]] || seen=1; k=0; for a in "${keep[@]}"; do [[ "$n" != "$a" ]] || k=1; done; [[ "$k" == 1 ]] || u+=(-u "$n"); fi; done < <(/usr/bin/env -0 && printf "%s\0" "$m"); [[ "$ok" == 1 && "$seen" == 1 && "$bad" == 0 ]] || { echo "::error::could not list the environment, or it holds an entry env -u cannot remove; nothing runs."; exit 1; }; exec /usr/bin/env "${u[@]}" PATH=/usr/bin:/bin LANG=C.UTF-8 "$@"' ci-helpers-env 'HOME STEP_PATH LIB LIB_HASH DOCFORGE_DIR DOCFORGE_PYTHON DOCFORGE_API_KEY DOCFORGE_REF SOURCE_DIRS OUTPUT_DIRS DOCFORGE_CONFIG DOCFORGE_ONLY INCLUDE_PATHS EXCLUDE_PATHS UPDATE_MODE TARGET_REPOSITORY TARGET_BRANCH PR_BRANCH PR_TITLE COMMIT_MESSAGE COMMIT_USER_NAME COMMIT_USER_EMAIL GITHUB_OUTPUT GITHUB_STEP_SUMMARY GITHUB_WORKSPACE GITHUB_ACTIONS RUNNER_TEMP CI' \
+            /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
+          [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
+          [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
+          run_lib="$(/usr/bin/mktemp -d "$LIB.run.XXXXXX")"
+          trap '/bin/chmod -R u+w "$run_lib"; /bin/rm -rf -- "$run_lib"' EXIT
+          /bin/cp -RP "$LIB/." "$run_lib/"
+          [[ -z "$(cd "$run_lib" && /usr/bin/find . ! -type f ! -type d -print)" ]] || { echo "::error::the library copy holds something other than files and directories."; exit 1; }
+          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
+          now="$(cd "$run_lib" && export LC_ALL=C && { /usr/bin/find . -type d -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 /usr/bin/printf 'd %s\n'; /usr/bin/find . -type f -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 "${h[@]}"; } | "${h[@]}" | /usr/bin/cut -d' ' -f1)"
+          [[ "$now" == "$LIB_HASH" ]] || { echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }
+          . "$run_lib/scripts/lib_path.sh" secret
+          out="$RUNNER_TEMP/docs-refresh-out"
+          /bin/rm -rf -- "$out"
+          /bin/mkdir -p "$out"
+          SOURCE_ROOT="$GITHUB_WORKSPACE" OUT_DIR="$out" /bin/bash "$run_lib/scripts/docs_refresh.sh" generate
+          CI_HELPERS_RUN
+          )"
+
+      # No secret here. The sha256 of the tarball, as a job output: the
+      # publish job checks the artifact against it.
+      - name: List the generated files
+        id: stage
+        shell: sh
+        env:
+          LIB: ${{ steps.ci_lib.outputs.lib }}
+          LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 STEP_PATH="$PATH" LIB="$LIB" LIB_HASH="$LIB_HASH" RUN_ID="$RUN_ID" RUN_ATTEMPT="$RUN_ATTEMPT" GITHUB_OUTPUT="$GITHUB_OUTPUT" GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_TOOL_CACHE="$RUNNER_TOOL_CACHE" CI="$CI" \
+            /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
+          [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
+          [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
+          run_lib="$(/usr/bin/mktemp -d "$LIB.run.XXXXXX")"
+          trap '/bin/chmod -R u+w "$run_lib"; /bin/rm -rf -- "$run_lib"' EXIT
+          /bin/cp -RP "$LIB/." "$run_lib/"
+          [[ -z "$(cd "$run_lib" && /usr/bin/find . ! -type f ! -type d -print)" ]] || { echo "::error::the library copy holds something other than files and directories."; exit 1; }
+          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
+          now="$(cd "$run_lib" && export LC_ALL=C && { /usr/bin/find . -type d -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 /usr/bin/printf 'd %s\n'; /usr/bin/find . -type f -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 "${h[@]}"; } | "${h[@]}" | /usr/bin/cut -d' ' -f1)"
+          [[ "$now" == "$LIB_HASH" ]] || { echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }
+          . "$run_lib/scripts/lib_path.sh"
+          out="$RUNNER_TEMP/docs-refresh-out"
+          list="$RUNNER_TEMP/docs-refresh-manifest.sha256"
+          /bin/bash "$run_lib/scripts/artifact_parts.sh" split "$out"
+          (cd "$out" && /usr/bin/find . -type f | /usr/bin/sort | while IFS= read -r f; do "${h[@]}" -- "$f"; done) > "$list"
+          delim="EOF_$(/usr/bin/od -An -N8 -tx1 /dev/urandom | /usr/bin/tr -d ' \n')"
+          {
+            echo "artifact=docs-refresh-${RUN_ID}-${RUN_ATTEMPT}-${delim#EOF_}"
+            echo "manifest<<$delim"
+            /bin/cat "$list"
+            echo "$delim"
+          } >> "$GITHUB_OUTPUT"
+          CI_HELPERS_RUN
+          )"
+
+      - name: Reserve trusted publication action directory
+        id: ci_publication_prepare
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -e .ci-helpers-publication || -L .ci-helpers-publication ]]; then
+            echo "Security checks failed. Run repository checks locally first. https://nikolareljin.github.io/leak-lock/"
+            exit 1
+          fi
+
+      - name: Check out trusted publication action
+        id: ci_publication_checkout
+        if: ${{ always() && steps.ci_publication_prepare.outcome == 'success' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-helpers-publication
+          sparse-checkout: |
+            .github/actions/publication-check
+            vendor/script-helpers
+          persist-credentials: false
+
+      - name: Verify publication action revision
+        id: ci_publication_verify
+        if: ${{ always() && steps.ci_publication_checkout.outcome == 'success' }}
+        shell: bash
+        env:
+          TRUSTED_SHA: ${{ job.workflow_sha }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+        run: |
+          set -euo pipefail
+          git=; for g in /usr/bin/git /mingw64/bin/git.exe /clangarm64/bin/git.exe /cmd/git.exe; do if [[ -x "$g" ]]; then git="$g"; break; fi; done; [[ -n "$git" ]] || { echo "::error::no git at a fixed path"; exit 1; }
+          genv=(/usr/bin/env -i PATH=/usr/bin:/bin); [[ ! -x /usr/bin/cygpath ]] || genv=(/usr/bin/env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_COMMON_DIR -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_EXEC_PATH)
+          [[ "$TRUSTED_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$("${genv[@]}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$git" -c core.fsmonitor= -c core.hooksPath=/dev/null -C .ci-helpers-publication rev-parse HEAD)" == "$TRUSTED_SHA" ]] || exit 1
+          if [[ -L .git || ( -e .git && ! -d .git ) ]]; then
+            echo "::warning::.git is not a plain directory; not adding the publication checkout to its exclude file"
+          elif [[ -d .git ]]; then
+            gd="$(pwd -P)/.git"; exclude=$("${genv[@]}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$git" -c core.fsmonitor= -c core.hooksPath=/dev/null rev-parse --git-path info/exclude) || { echo "::error::git cannot read .git; refusing to edit its exclude file"; exit 1; }
+            [[ "$exclude" == ".git/info/exclude" && ! -L "$gd/info" && ! -L "$gd/info/exclude" ]] || { echo "::error::.git/info/exclude resolves outside .git or through a symlink; refusing to edit it"; exit 1; }
+            exclude="$gd/info/exclude"
+            [[ -d "$gd/info" ]] || /bin/mkdir "$gd/info" || { echo "::error::cannot create .git/info; refusing to edit its exclude file"; exit 1; }
+            [[ ! -e "$exclude" || ( -f "$exclude" && -z "$(/usr/bin/find "$exclude" -prune -links +1)" ) ]] || { echo "::error::.git/info/exclude is not a plain file with one link; refusing to edit it"; exit 1; }
+            printf '\n/.ci-helpers-publication/\n' >> "$exclude"
+          fi
+
+      - name: Check publication files
+        id: ci_publication_check_1
+        if: ${{ (success()) && steps.ci_publication_verify.outcome == 'success' }}
+        uses: ./.ci-helpers-publication/.github/actions/publication-check
+        env:
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+        with:
+          metadata: |
+            name: ${{ steps.stage.outputs.artifact }}
+          mode: artifact
+          include_hidden_files: 'true'
+          paths: ${{ runner.temp }}/docs-refresh-out
+
+      - name: Upload the generated files
+        if: ${{ (success()) && steps.ci_publication_check_1.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 @ 2026-10-07
+        with:
+          include-hidden-files: true
+          name: ${{ steps.stage.outputs.artifact }}
+          path: ${{ steps.ci_publication_check_1.outputs.paths }}
+          if-no-files-found: error
+          retention-days: 1
+
+      # The copies are read-only; a self-hosted runner clears its _temp
+      # between jobs and needs them writable again.
+      - name: Release ci-helpers library copy
+        if: ${{ always() }}
+        shell: sh
+        env:
+          LIB_0: ${{ steps.ci_lib.outputs.lib }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          for d in "$LIB_0" "$LIB_1"; do
+            if [ -n "$d" ] && [ -d "$d" ]; then /bin/chmod -R u+w "$d"; /bin/rm -rf -- "$d"; fi
+          done
+
+  # Holds the token that writes to the target repository. It runs no
+  # docforge code and checks out nothing of the tree docforge read: it
+  # takes the .md files the generate job packed, checked against the
+  # manifest, and commits them to a fresh checkout of the target.
+  publish:
+    needs: [gate, generate]
+    if: ${{ needs.gate.outputs.run == 'true' }}
+    permissions:
+      contents: write
+      pull-requests: write
+    runs-on: ${{ inputs.publish_runner }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    outputs:
+      changed: ${{ steps.apply.outputs.changed }}
+      files: ${{ steps.apply.outputs.files }}
+      pushed: ${{ steps.push.outputs.pushed }}
+      sha: ${{ steps.push.outputs.sha }}
+      pull_request_url: ${{ steps.pr.outputs.url }}
+    steps:
+      - name: Check out trusted outbound guard
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-helpers-security
+          sparse-checkout: |
+            .github/actions/publication-guard
+            vendor/script-helpers
+          persist-credentials: false
+
+      - name: Verify outbound guard revision
+        shell: bash
+        env:
+          TRUSTED_SHA: ${{ job.workflow_sha }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+        run: |
+          set -euo pipefail
+          git=; for g in /usr/bin/git /mingw64/bin/git.exe /clangarm64/bin/git.exe /cmd/git.exe; do if [[ -x "$g" ]]; then git="$g"; break; fi; done; [[ -n "$git" ]] || { echo "::error::no git at a fixed path"; exit 1; }
+          genv=(/usr/bin/env -i PATH=/usr/bin:/bin); [[ ! -x /usr/bin/cygpath ]] || genv=(/usr/bin/env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_COMMON_DIR -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_EXEC_PATH)
+          [[ "$TRUSTED_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$("${genv[@]}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$git" -c core.fsmonitor= -c core.hooksPath=/dev/null -C .ci-helpers-security rev-parse HEAD)" == "$TRUSTED_SHA" ]] || exit 1
+
+      - name: Guard outbound Git writes
+        uses: ./.ci-helpers-security/.github/actions/publication-guard
+        env:
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+
+      - name: Check out ci-helpers scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-helpers-scripts
+          sparse-checkout: |
+            scripts
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Isolate ci-helpers scripts
+        id: ci_lib
+        shell: sh
+        env:
+          WF_SHA: ${{ job.workflow_sha }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 WF_SHA="$WF_SHA" RUNNER_TEMP="$RUNNER_TEMP" GITHUB_OUTPUT="$GITHUB_OUTPUT" /bin/bash --noprofile --norc .ci-helpers-scripts/scripts/lib_isolate.sh
+
+      - name: Download the generated files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2 @ 2026-10-16
+        with:
+          name: ${{ needs.generate.outputs.artifact }}
+          path: ${{ runner.temp }}/docs-refresh-in
+
+      # No token here, only whether target_token is set. The tarball against the manifest the generate job
+      # wrote, unpacked by scripts/safe_untar.py, then every file: a regular
+      # .md file with a plain name, nothing else. Another repository as the
+      # target without target_token is refused here, before any checkout.
+      - name: Check the generated files and the settings
+        id: plan
+        shell: sh
+        env:
+          LIB: ${{ steps.ci_lib.outputs.lib }}
+          LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
+          MANIFEST: ${{ needs.generate.outputs.manifest }}
+          REFRESH_REPOSITORY: ${{ github.repository }}
+          TARGET_TOKEN_SET: ${{ secrets.target_token != '' }}
+          DOCFORGE_REF: ${{ inputs.docforge_ref }}
+          SOURCE_DIRS: ${{ inputs.source_dirs }}
+          OUTPUT_DIRS: ${{ inputs.output_dirs }}
+          DOCFORGE_CONFIG: ${{ inputs.config }}
+          DOCFORGE_ONLY: ${{ inputs.only }}
+          INCLUDE_PATHS: ${{ inputs.include }}
+          EXCLUDE_PATHS: ${{ inputs.exclude }}
+          UPDATE_MODE: ${{ inputs.update_mode }}
+          TARGET_REPOSITORY: ${{ inputs.target_repository }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          PR_BRANCH: ${{ inputs.pr_branch }}
+          PR_TITLE: ${{ inputs.pr_title }}
+          COMMIT_MESSAGE: ${{ inputs.commit_message }}
+          COMMIT_USER_NAME: ${{ inputs.commit_user_name }}
+          COMMIT_USER_EMAIL: ${{ inputs.commit_user_email }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 -u LD_PRELOAD -u LD_LIBRARY_PATH -u LD_AUDIT -u DYLD_INSERT_LIBRARIES -u DYLD_LIBRARY_PATH /bin/bash --noprofile --norc -c 'set +xv -f +o posix; export STEP_PATH="$PATH"; keep=($1); shift; u=(); ok=0; seen=0; bad=0; m="CI_HELPERS_ENV_END.$$.$RANDOM.$RANDOM.$RANDOM"; while IFS= read -r -d "" e; do if [[ "$ok" == 1 ]]; then bad=1; elif [[ "$e" == "$m" ]]; then ok=1; elif [[ "$e" != *=* || "$e" == =* ]]; then bad=1; else n="${e%%=*}"; [[ "$n" != PATH ]] || seen=1; k=0; for a in "${keep[@]}"; do [[ "$n" != "$a" ]] || k=1; done; [[ "$k" == 1 ]] || u+=(-u "$n"); fi; done < <(/usr/bin/env -0 && printf "%s\0" "$m"); [[ "$ok" == 1 && "$seen" == 1 && "$bad" == 0 ]] || { echo "::error::could not list the environment, or it holds an entry env -u cannot remove; nothing runs."; exit 1; }; exec /usr/bin/env "${u[@]}" PATH=/usr/bin:/bin LANG=C.UTF-8 "$@"' ci-helpers-env 'HOME STEP_PATH LIB LIB_HASH MANIFEST REFRESH_REPOSITORY TARGET_TOKEN_SET DOCFORGE_REF SOURCE_DIRS OUTPUT_DIRS DOCFORGE_CONFIG DOCFORGE_ONLY INCLUDE_PATHS EXCLUDE_PATHS UPDATE_MODE TARGET_REPOSITORY TARGET_BRANCH PR_BRANCH PR_TITLE COMMIT_MESSAGE COMMIT_USER_NAME COMMIT_USER_EMAIL GITHUB_OUTPUT GITHUB_STEP_SUMMARY GITHUB_WORKSPACE GITHUB_ACTIONS RUNNER_TEMP CI' \
+            /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
+          [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
+          [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
+          run_lib="$(/usr/bin/mktemp -d "$LIB.run.XXXXXX")"
+          trap '/bin/chmod -R u+w "$run_lib"; /bin/rm -rf -- "$run_lib"' EXIT
+          /bin/cp -RP "$LIB/." "$run_lib/"
+          [[ -z "$(cd "$run_lib" && /usr/bin/find . ! -type f ! -type d -print)" ]] || { echo "::error::the library copy holds something other than files and directories."; exit 1; }
+          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
+          now="$(cd "$run_lib" && export LC_ALL=C && { /usr/bin/find . -type d -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 /usr/bin/printf 'd %s\n'; /usr/bin/find . -type f -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 "${h[@]}"; } | "${h[@]}" | /usr/bin/cut -d' ' -f1)"
+          [[ "$now" == "$LIB_HASH" ]] || { echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }
+          . "$run_lib/scripts/lib_path.sh" secret
+          in="$RUNNER_TEMP/docs-refresh-in"
+          list="$RUNNER_TEMP/docs-refresh-manifest.sha256"
+          dest="$RUNNER_TEMP/docs-refresh-staged"
+          /usr/bin/printf '%s\n' "$MANIFEST" > "$list"
+          /bin/bash "$run_lib/scripts/artifact_parts.sh" verify "$in" "$list" 'docs\.tar\.gz'
+          [[ -f "$in/docs.tar.gz" ]] || { echo "::error::the artifact has no docs.tar.gz."; exit 1; }
+          /bin/rm -rf -- "$dest"
+          /bin/mkdir -p "$dest"
+          /usr/bin/python3 -I "$run_lib/scripts/safe_untar.py" "$in/docs.tar.gz" "$dest" 'docs' > /dev/null
+          STAGED_DIR="$dest/docs" /bin/bash "$run_lib/scripts/docs_refresh.sh" check
+          CI_HELPERS_RUN
+          )"
+
+      # The branch that receives the documentation, fresh from the remote.
+      # The token is used for this clone and is not kept in its .git.
+      - name: Check out the target repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          repository: ${{ inputs.target_repository || github.repository }}
+          ref: ${{ inputs.target_branch || (inputs.target_repository == '' && github.event.repository.default_branch) || '' }}
+          token: ${{ secrets.target_token || github.token }}
+          path: target
+          fetch-depth: 1
+          persist-credentials: false
+
+      # No token here. The files that pass include and exclude are copied
+      # into the checkout and committed. Nothing differs: changed=false, and
+      # the steps below are skipped.
+      - name: Commit the documentation
+        id: apply
+        shell: sh
+        env:
+          LIB: ${{ steps.ci_lib.outputs.lib }}
+          LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
+          DOCFORGE_REF: ${{ inputs.docforge_ref }}
+          SOURCE_DIRS: ${{ inputs.source_dirs }}
+          OUTPUT_DIRS: ${{ inputs.output_dirs }}
+          DOCFORGE_CONFIG: ${{ inputs.config }}
+          DOCFORGE_ONLY: ${{ inputs.only }}
+          INCLUDE_PATHS: ${{ inputs.include }}
+          EXCLUDE_PATHS: ${{ inputs.exclude }}
+          UPDATE_MODE: ${{ inputs.update_mode }}
+          TARGET_REPOSITORY: ${{ inputs.target_repository }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          PR_BRANCH: ${{ inputs.pr_branch }}
+          PR_TITLE: ${{ inputs.pr_title }}
+          COMMIT_MESSAGE: ${{ inputs.commit_message }}
+          COMMIT_USER_NAME: ${{ inputs.commit_user_name }}
+          COMMIT_USER_EMAIL: ${{ inputs.commit_user_email }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 STEP_PATH="$PATH" LIB="$LIB" LIB_HASH="$LIB_HASH" DOCFORGE_REF="$DOCFORGE_REF" SOURCE_DIRS="$SOURCE_DIRS" OUTPUT_DIRS="$OUTPUT_DIRS" DOCFORGE_CONFIG="$DOCFORGE_CONFIG" DOCFORGE_ONLY="$DOCFORGE_ONLY" INCLUDE_PATHS="$INCLUDE_PATHS" EXCLUDE_PATHS="$EXCLUDE_PATHS" UPDATE_MODE="$UPDATE_MODE" TARGET_REPOSITORY="$TARGET_REPOSITORY" TARGET_BRANCH="$TARGET_BRANCH" PR_BRANCH="$PR_BRANCH" PR_TITLE="$PR_TITLE" COMMIT_MESSAGE="$COMMIT_MESSAGE" COMMIT_USER_NAME="$COMMIT_USER_NAME" COMMIT_USER_EMAIL="$COMMIT_USER_EMAIL" GITHUB_OUTPUT="$GITHUB_OUTPUT" GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_TOOL_CACHE="$RUNNER_TOOL_CACHE" CI="$CI" \
+            /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
+          [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
+          [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
+          run_lib="$(/usr/bin/mktemp -d "$LIB.run.XXXXXX")"
+          trap '/bin/chmod -R u+w "$run_lib"; /bin/rm -rf -- "$run_lib"' EXIT
+          /bin/cp -RP "$LIB/." "$run_lib/"
+          [[ -z "$(cd "$run_lib" && /usr/bin/find . ! -type f ! -type d -print)" ]] || { echo "::error::the library copy holds something other than files and directories."; exit 1; }
+          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
+          now="$(cd "$run_lib" && export LC_ALL=C && { /usr/bin/find . -type d -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 /usr/bin/printf 'd %s\n'; /usr/bin/find . -type f -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 "${h[@]}"; } | "${h[@]}" | /usr/bin/cut -d' ' -f1)"
+          [[ "$now" == "$LIB_HASH" ]] || { echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }
+          . "$run_lib/scripts/lib_path.sh"
+          STAGED_DIR="$RUNNER_TEMP/docs-refresh-staged/docs" TARGET_DIR="$GITHUB_WORKSPACE/target" /bin/bash "$run_lib/scripts/docs_refresh.sh" apply
+          CI_HELPERS_RUN
+          )"
+
+      # The token reaches this step and the pull request step only. git gets
+      # it as configuration in its environment, after the publication
+      # guard's hooks: it is never an argument and never on disk.
+      - name: Push the documentation
+        id: push
+        if: ${{ !inputs.dry_run && steps.apply.outputs.changed == 'true' }}
+        shell: sh
+        env:
+          LIB: ${{ steps.ci_lib.outputs.lib }}
+          LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
+          PUSH_TOKEN: ${{ secrets.target_token || github.token }}
+          DOCFORGE_REF: ${{ inputs.docforge_ref }}
+          SOURCE_DIRS: ${{ inputs.source_dirs }}
+          OUTPUT_DIRS: ${{ inputs.output_dirs }}
+          DOCFORGE_CONFIG: ${{ inputs.config }}
+          DOCFORGE_ONLY: ${{ inputs.only }}
+          INCLUDE_PATHS: ${{ inputs.include }}
+          EXCLUDE_PATHS: ${{ inputs.exclude }}
+          UPDATE_MODE: ${{ inputs.update_mode }}
+          TARGET_REPOSITORY: ${{ inputs.target_repository }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          PR_BRANCH: ${{ inputs.pr_branch }}
+          PR_TITLE: ${{ inputs.pr_title }}
+          COMMIT_MESSAGE: ${{ inputs.commit_message }}
+          COMMIT_USER_NAME: ${{ inputs.commit_user_name }}
+          COMMIT_USER_EMAIL: ${{ inputs.commit_user_email }}
+          # The publication guard's core.hooksPath entry, for the clean environment.
+          GUARD_COUNT: ${{ env.GIT_CONFIG_COUNT }}
+          GUARD_KEY: ${{ env.GIT_CONFIG_KEY_0 }}
+          GUARD_HOOKS: ${{ env.GIT_CONFIG_VALUE_0 }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 -u LD_PRELOAD -u LD_LIBRARY_PATH -u LD_AUDIT -u DYLD_INSERT_LIBRARIES -u DYLD_LIBRARY_PATH /bin/bash --noprofile --norc -c 'set +xv -f +o posix; export STEP_PATH="$PATH"; keep=($1); shift; u=(); ok=0; seen=0; bad=0; m="CI_HELPERS_ENV_END.$$.$RANDOM.$RANDOM.$RANDOM"; while IFS= read -r -d "" e; do if [[ "$ok" == 1 ]]; then bad=1; elif [[ "$e" == "$m" ]]; then ok=1; elif [[ "$e" != *=* || "$e" == =* ]]; then bad=1; else n="${e%%=*}"; [[ "$n" != PATH ]] || seen=1; k=0; for a in "${keep[@]}"; do [[ "$n" != "$a" ]] || k=1; done; [[ "$k" == 1 ]] || u+=(-u "$n"); fi; done < <(/usr/bin/env -0 && printf "%s\0" "$m"); [[ "$ok" == 1 && "$seen" == 1 && "$bad" == 0 ]] || { echo "::error::could not list the environment, or it holds an entry env -u cannot remove; nothing runs."; exit 1; }; exec /usr/bin/env "${u[@]}" PATH=/usr/bin:/bin LANG=C.UTF-8 "$@"' ci-helpers-env 'HOME STEP_PATH LIB LIB_HASH PUSH_TOKEN DOCFORGE_REF SOURCE_DIRS OUTPUT_DIRS DOCFORGE_CONFIG DOCFORGE_ONLY INCLUDE_PATHS EXCLUDE_PATHS UPDATE_MODE TARGET_REPOSITORY TARGET_BRANCH PR_BRANCH PR_TITLE COMMIT_MESSAGE COMMIT_USER_NAME COMMIT_USER_EMAIL GUARD_COUNT GUARD_KEY GUARD_HOOKS GITLEAKS_BIN GITHUB_OUTPUT GITHUB_STEP_SUMMARY GITHUB_WORKSPACE GITHUB_SERVER_URL GITHUB_ACTIONS RUNNER_TEMP CI' \
+            /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
+          [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
+          [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
+          run_lib="$(/usr/bin/mktemp -d "$LIB.run.XXXXXX")"
+          trap '/bin/chmod -R u+w "$run_lib"; /bin/rm -rf -- "$run_lib"' EXIT
+          /bin/cp -RP "$LIB/." "$run_lib/"
+          [[ -z "$(cd "$run_lib" && /usr/bin/find . ! -type f ! -type d -print)" ]] || { echo "::error::the library copy holds something other than files and directories."; exit 1; }
+          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
+          now="$(cd "$run_lib" && export LC_ALL=C && { /usr/bin/find . -type d -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 /usr/bin/printf 'd %s\n'; /usr/bin/find . -type f -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 "${h[@]}"; } | "${h[@]}" | /usr/bin/cut -d' ' -f1)"
+          [[ "$now" == "$LIB_HASH" ]] || { echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }
+          . "$run_lib/scripts/lib_path.sh" secret
+          # The publication guard's hooks, by name: git config does not cross env -i.
+          [[ "$GUARD_COUNT" == 1 && "$GUARD_KEY" == core.hooksPath && "$GUARD_HOOKS" == "$RUNNER_TEMP"/publication-hooks-*/hooks && "$GUARD_HOOKS" != *..* && -f "$GUARD_HOOKS/pre-push" && -x "$GITLEAKS_BIN" ]] || { echo "::error::the outbound guard is not configured; nothing is pushed."; exit 1; }
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0="$GUARD_HOOKS" GITLEAKS_BIN
+          # The checkout keeps no token on disk; hand it to git for this step only.
+          auth="$(printf 'x-access-token:%s' "$PUSH_TOKEN" | /usr/bin/base64 | /usr/bin/tr -d '\n')"
+          echo "::add-mask::${auth}"
+          # Appended after the publication guard's core.hooksPath entry, never over it.
+          gc_n="${GIT_CONFIG_COUNT:-0}"; [[ "$gc_n" =~ ^[0-9]+$ ]] || { echo "::error::GIT_CONFIG_COUNT is not a number."; exit 1; }
+          export GIT_CONFIG_COUNT="$((gc_n + 1))" "GIT_CONFIG_KEY_${gc_n}=http.${GITHUB_SERVER_URL}/.extraheader" "GIT_CONFIG_VALUE_${gc_n}=AUTHORIZATION: basic ${auth}"
+          TARGET_DIR="$GITHUB_WORKSPACE/target" /bin/bash "$run_lib/scripts/docs_refresh.sh" push
+          CI_HELPERS_RUN
+          )"
+
+      # The pull request from pr_branch, opened once: a later run pushes to
+      # the same branch and the open pull request shows the new commit.
+      - name: Open the pull request
+        id: pr
+        if: ${{ !inputs.dry_run && inputs.update_mode == 'pr' && steps.push.outputs.pushed == 'true' }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0 @ 2026-09-10
+        env:
+          TARGET_REPOSITORY: ${{ inputs.target_repository || github.repository }}
+          HEAD_BRANCH: ${{ inputs.pr_branch }}
+          BASE_BRANCH: ${{ steps.apply.outputs.base }}
+          PR_TITLE: ${{ inputs.pr_title }}
+          PR_BODY: ${{ inputs.pr_body }}
+          DOCFORGE_VERSION: ${{ needs.generate.outputs.docforge_version }}
+          DOCFORGE_COMMIT: ${{ needs.generate.outputs.docforge_commit }}
+          SOURCE_REPOSITORY: ${{ github.repository }}
+          SOURCE_SHA: ${{ inputs.checkout_ref || github.sha }}
+        with:
+          github-token: ${{ secrets.target_token || github.token }}
+          script: |
+            const [owner, repo] = process.env.TARGET_REPOSITORY.split('/');
+            const head = process.env.HEAD_BRANCH;
+            const base = process.env.BASE_BRANCH;
+            if (!owner || !repo || !head || !base) {
+              core.setFailed('No target repository, pull request branch or base branch to open a pull request with.');
+              return;
+            }
+            const existing = await github.rest.pulls.list({
+              owner, repo, state: 'open', head: `${owner}:${head}`, base,
+            });
+            if (existing.data.length > 0) {
+              core.info(`The pull request for ${head} -> ${base} is already open: ${existing.data[0].html_url}`);
+              core.setOutput('url', existing.data[0].html_url);
+              return;
+            }
+            const title = process.env.PR_TITLE;
+            const body = process.env.PR_BODY ||
+              `Generated by docforge ${process.env.DOCFORGE_VERSION} (${process.env.DOCFORGE_COMMIT}) ` +
+              `from ${process.env.SOURCE_REPOSITORY} at ${process.env.SOURCE_SHA}.`;
+            try {
+              const created = await github.rest.pulls.create({ owner, repo, head, base, title, body });
+              core.info(`Opened ${created.data.html_url}`);
+              core.setOutput('url', created.data.html_url);
+            } catch (err) {
+              const status = typeof err === 'object' && err !== null && 'status' in err ? Number(err.status) : NaN;
+              if (status === 403) {
+                core.setFailed(
+                  `Could not open the pull request ${head} -> ${base} (403). The branch is pushed. ` +
+                  'Either enable "Allow GitHub Actions to create and approve pull requests" ' +
+                  '(Settings, Actions, General) and grant the calling job pull-requests: write, ' +
+                  'or pass a target_token that may open pull requests.'
+                );
+                return;
+              }
+              throw err;
+            }
+
+      # The copies are read-only; a self-hosted runner clears its _temp
+      # between jobs and needs them writable again.
+      - name: Release ci-helpers library copy
+        if: ${{ always() }}
+        shell: sh
+        env:
+          LIB_0: ${{ steps.ci_lib.outputs.lib }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          for d in "$LIB_0" "$LIB_1"; do
+            if [ -n "$d" ] && [ -d "$d" ]; then /bin/chmod -R u+w "$d"; /bin/rm -rf -- "$d"; fi
+          done

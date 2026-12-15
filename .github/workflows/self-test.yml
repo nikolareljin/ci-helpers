@@ -3209,6 +3209,33 @@ jobs:
         shell: bash
         run: bash tests/notify_webhook_verdicts.sh
 
+  # docs-refresh.yml cannot run here whole: it needs a provider key and
+  # pushes to a repository. The wiring, the workflow's own steps and both
+  # scripts with a stand-in docforge and a bare repository as the remote;
+  # then the pinned docforge for real, against a stand-in provider on
+  # 127.0.0.1.
+  docs-refresh-verdicts:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          persist-credentials: false
+      - name: The wiring, the refusals, the commit and the push to a stand-in remote
+        shell: bash
+        run: bash tests/docs_refresh_verdicts.sh
+      # The Python docs-refresh.yml sets up, so the install runs on the
+      # same interpreter the workflow gives it.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0 @ 2026-10-22
+        with:
+          python-version: "3.12"
+          cache: ""
+      - name: The pinned docforge installs and generates against a stand-in provider
+        shell: bash
+        run: bash tests/docs_refresh_real_docforge.sh
+
   # docker-multiarch's build path, without a registry: the binfmt image
   # pinned in toolchain-pins.env, a docker-container builder on the pinned
   # BuildKit, and docker_build.sh for linux/amd64 and linux/arm64 with the
@@ -4233,6 +4260,7 @@ jobs:
       - fly-deploy-dry-run-contacts-nothing
       - fly-deploy-reports-the-dry-run
       - fly-deploy-verdicts
+      - docs-refresh-verdicts
       - vercel-deploy-dry-run-contacts-nothing
       - vercel-deploy-reports-the-dry-run
       - vercel-deploy-verdicts

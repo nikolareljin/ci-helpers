@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # SCRIPT: check_no_hardcoded_repos.sh
 # DESCRIPTION: Fail when workflows, actions, scripts or docs name a repository of
-#              this library's owner other than script-helpers (vendored) and
-#              ci-helpers (itself). The library must run for any repository, so
-#              a tap, an app or a project of the owner is always a caller input.
+#              this library's owner other than script-helpers (vendored),
+#              ci-helpers (itself) and docforge (the generator docs-refresh.yml
+#              runs, pinned by commit in toolchain-pins.env). The library must
+#              run for any repository, so a tap, an app or a project of the
+#              owner is always a caller input.
 #              The owner is read from GITHUB_REPOSITORY or the origin remote,
 #              never written here. Pages URLs (<owner>.github.io/...) are links,
 #              not repository references, and pass.
@@ -13,7 +15,7 @@
 #   path ...        Files or directories to scan (default: .github scripts docs).
 #   -h, --help      Show this help message.
 # EXIT CODES:
-#   0  No repository of the owner is named outside the allowed two.
+#   0  No repository of the owner is named outside the allowed three.
 #   1  One or more are named; each is listed.
 #   2  Usage error, or the owner could not be determined.
 # ----------------------------------------------------
@@ -73,12 +75,12 @@ excludes=(':!docs/about.md')
 # One match per line of output (-o), so a line naming an allowed repository
 # next to another one still reports the other.
 hits="$(git grep -n -o -i -E "(^|[^A-Za-z0-9.-])${owner}/[A-Za-z0-9._-]+" -- "${paths[@]}" "${excludes[@]}" 2>/dev/null \
-  | grep -v -i -E "${owner}/(script-helpers|ci-helpers)(\.git)?[.]*$" || true)"
+  | grep -v -i -E "${owner}/(script-helpers|ci-helpers|docforge)(\.git)?[.]*$" || true)"
 
 if [[ -n "$hits" ]]; then
-  echo "Repositories of '${owner}' named in the library (only script-helpers and ci-helpers may be):" >&2
+  echo "Repositories of '${owner}' named in the library (only script-helpers, ci-helpers and docforge may be):" >&2
   printf '%s\n' "$hits" >&2
   echo "Take the repository as a caller input, use owner/repo in examples, or link a Pages site." >&2
   exit 1
 fi
-echo "No repository of '${owner}' is named besides script-helpers and ci-helpers."
+echo "No repository of '${owner}' is named besides script-helpers, ci-helpers and docforge."

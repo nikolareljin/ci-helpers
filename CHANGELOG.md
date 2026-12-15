@@ -1,3 +1,9 @@
+## Unreleased
+
+### Added
+
+- **`docs-refresh.yml`**: regenerates a repository's documentation with docforge after a merge and publishes it (https://github.com/nikolareljin/ci-helpers/issues/15). `update_mode` is `pr` (default: a commit on `pr_branch` and a pull request) or `commit` (a push to the branch); `target_repository` with the `target_token` secret publishes to another repository; `source_dirs` and `output_dirs` take one documentation root per line, `include` and `exclude` choose which generated files are published, and `commit_user_name`, `commit_user_email`, `commit_message`, `pr_title` and `pr_body` set the commit and the pull request. Nothing is committed or pushed when the generated files equal the branch. docforge is fetched at the commit pinned in `toolchain-pins.env` (release 0.1.0) and its Python packages are installed by sha256 (`scripts/install_docforge.sh`, `scripts/docforge/requirements.txt`); `docforge_ref` takes a full 40-digit commit id and refuses a tag or a branch. The `generate` job holds `contents: read` and the `docforge_api_key` secret in one step, and docforge starts with that key and no GitHub token; the `publish` job holds the write token and runs no docforge code. Only `push`, `workflow_dispatch` and `schedule` runs are accepted, and a push of the workflow's own documentation commit is skipped. `scripts/check_no_hardcoded_repos.sh` allows the docforge repository to be named.
+
 ## 2026-12-15 — v1.4.0
 
 ### Added
