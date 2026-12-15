@@ -66,8 +66,12 @@ def check(root, src, config, allow):
     rel = os.path.relpath(path, root)
     if not inside(path, root) or not os.path.isfile(path):
         return errs + [f"the docforge config '{rel}' is not a regular file inside the checkout."]
+    # Read through the resolved path, under ROOT, and through no other.
+    real = os.path.realpath(path)
+    if os.path.commonpath([real, root]) != root:
+        return errs + [f"the docforge config '{rel}' is not inside the checkout."]
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(os.path.join(root, os.path.relpath(real, root)), encoding="utf-8") as f:
             cfg = yaml.safe_load(f) or {}
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         return errs + [f"cannot read the docforge config '{rel}': {exc}"]
