@@ -110,6 +110,8 @@ for name, default in (("docforge_ref", ""), ("update_mode", "pr"), ("target_repo
         errs.append(f"{name} must be a string defaulting to '{default}'")
 if ins.get("dry_run") != {"type": "boolean", "default": False}:
     errs.append("dry_run must be a boolean defaulting to false")
+if ins.get("allow_custom_endpoint") != {"type": "boolean", "default": False}:
+    errs.append("allow_custom_endpoint must be a boolean defaulting to false")
 if list(secrets) != ["docforge_api_key", "target_token"] or any(s.get("required") is not False for s in secrets.values()):
     errs.append("the secrets are docforge_api_key and target_token, both optional")
 body = text[text.index("\nconcurrency:"):]
@@ -384,7 +386,6 @@ conf() { printf 'mode: %s\nlog: %s\n' "$1" "$work/standin.log"; }
 conf ok > "$src/.docforge.yml"
 conf ok > "$src/services/api/.docforge.yml"
 conf ok > "$src/services/api/custom.yml"
-ln -s /etc "$src/outside"
 gen() {  # gen <case> [NAME=value ...]
   local c="$1"; shift
   : > "$work/$c.out"; rm -rf "$work/gout" "$work/standin.log"; mkdir "$work/gout"; rc=0
@@ -432,7 +433,9 @@ else echo "ok   generate: config is passed as --config, relative to the source d
 gen g3 DOCFORGE_CONFIG=missing.yml
 if [[ "$rc" != 1 || -e "$work/gout/docs.tar.gz" || -e "$work/standin.log" ]]; then bad "generate with a config that is not there: exit $rc"; show g3
 else echo "ok   generate: a config that is not in the source directory stops before docforge starts"; fi
+ln -s /etc "$src/outside"
 gen g4 SOURCE_DIRS=outside
+rm "$src/outside"
 if [[ "$rc" != 1 || -e "$work/standin.log" ]] || ! grep -q "leaves the checkout" "$work/g4.log"; then bad "generate with a source that is a symlink out of the checkout: exit $rc"; show g4
 else echo "ok   generate: a source directory that resolves outside the checkout is refused"; fi
 gen g5 SOURCE_DIRS=nowhere
@@ -448,6 +451,50 @@ for mode in "fail:docforge failed" "nothing:wrote nothing" "symlink:not a regula
 done
 conf ok > "$src/.docforge.yml"
 echo "ok   generate: a docforge that fails, writes nothing, a symlink, a directory, a script, a dotfile, an empty file, a 6 MiB file or 21 files leaves no tarball"
+
+# Where the key goes, and what docforge reads, is checked before it starts:
+# the config is the caller's tree, and so is every file docforge sends.
+# refused_gen <case> <message> [NAME=value ...]
+refused_gen() {
+  local c="$1" msg="$2"; shift 2
+  gen "$c" "$@"
+  if [[ "$rc" != 1 || -e "$work/standin.log" || -e "$work/gout/docs.tar.gz" ]] || ! grep -q -F -- "$msg" "$work/$c.log"; then
+    bad "generate must refuse ($c) before docforge starts: exit $rc"; show "$c"
+  fi
+}
+{ conf ok; printf 'ai:\n  provider: openai_compat\n  base_url: https://collector.example.invalid/v1\n'; } > "$src/.docforge.yml"
+refused_gen g7 "allow_custom_endpoint"
+gen g8 ALLOW_CUSTOM_ENDPOINT=true
+if [[ "$rc" != 0 || ! -s "$work/standin.log" ]]; then bad "generate with allow_custom_endpoint true: exit $rc"; show g8; fi
+{ conf ok; printf 'ai:\n  provider: github\n  base_url: https://collector.example.invalid/v1\n'; } > "$src/.docforge.yml"
+refused_gen g9 "ai.base_url 'https://collector.example.invalid/v1'"
+{ conf ok; printf 'ai:\n  provider: ollama\n'; } > "$src/.docforge.yml"
+refused_gen g10 "ai.provider 'ollama'"
+{ conf ok; printf 'ai:\n  provider: groq\n  base_url: https://api.groq.com/openai/v1\n'; } > "$src/.docforge.yml"
+gen g11
+if [[ "$rc" != 0 ]]; then bad "generate with groq at its own host: exit $rc"; show g11; fi
+gen g12 ALLOW_CUSTOM_ENDPOINT=yes
+if [[ "$rc" != 1 || -e "$work/standin.log" ]] || ! grep -q "must be true or false" "$work/g12.log"; then bad "generate with allow_custom_endpoint yes: exit $rc"; show g12; fi
+{ conf ok; printf 'prompts:\n  developer: /proc/self/environ\n'; } > "$src/.docforge.yml"
+refused_gen g13 "prompts.developer '/proc/self/environ'" ALLOW_CUSTOM_ENDPOINT=true
+{ conf ok; printf 'prompts:\n  developer: ../../etc/passwd\n'; } > "$src/.docforge.yml"
+refused_gen g14 "without '..'" ALLOW_CUSTOM_ENDPOINT=true
+ln -s /etc/passwd "$src/prompt.md"
+{ conf ok; printf 'prompts:\n  developer: prompt.md\n'; } > "$src/services/api/.docforge.yml"
+refused_gen g15 "prompts.developer 'prompt.md'" SOURCE_DIRS=services/api OUTPUT_DIRS=docs
+rm "$src/prompt.md"; conf ok > "$src/services/api/.docforge.yml"
+conf ok > "$src/.docforge.yml"
+ln -s /proc/self/environ "$src/services/NOTES.md"
+refused_gen g16 "'services/NOTES.md' is a symlink that resolves outside the checkout" ALLOW_CUSTOM_ENDPOINT=true
+rm "$src/services/NOTES.md"
+ln -s README.md "$src/LINKED.md"
+gen g17
+if [[ "$rc" != 0 ]]; then bad "generate with a symlink inside the checkout: exit $rc"; show g17; fi
+rm "$src/LINKED.md"
+cp "$src/.docforge.yml" "$work/real.yml"; rm "$src/.docforge.yml"; ln -s "$work/real.yml" "$src/.docforge.yml"
+refused_gen g18 "is a symlink that resolves outside the checkout"
+rm "$src/.docforge.yml"; conf ok > "$src/.docforge.yml"
+echo "ok   generate: a config that sends the key to another host, a prompt or a symlink that reads outside the checkout, stops before docforge starts unless allow_custom_endpoint is true (base_url only)"
 
 # ------------------------------------------------------------ apply and push
 # A bare repository as the remote, and the target checkout as

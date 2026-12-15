@@ -56,6 +56,8 @@
 #   OUT_DIR               generate: an existing empty directory
 #   DOCFORGE_API_KEY      generate: the key of the provider the docforge
 #                         config names
+#   ALLOW_CUSTOM_ENDPOINT generate: true lets the config send the key to any
+#                         ai.base_url (docforge/check_source.py). Default false
 #   TARGET_TOKEN_SET      check: true when the target_token secret is passed
 #   STAGED_DIR            check, apply: the unpacked docs/ directory
 #   TARGET_DIR            apply, push: the checkout of the target repository
@@ -100,7 +102,7 @@ unset -v here nl cr key cleanup_dir items sources outputs includes excludes mode
 unset -v target_repo target_branch pr_branch pr_title message user_name user_email ref
 unset -v line v seg rest what allow_dot a b pos i f d rel name size count total subject same
 unset -v root src docforge python out work stage home args staged target base cur dest part
-unset -v keep hit pat try pushed sha genv tool max_bytes max_files max_roots list head_ref old got
+unset -v keep hit pat try pushed sha genv tool max_bytes max_files max_roots list head_ref old got allow
 unset -v LC_ALL
 export LC_ALL=C
 
@@ -356,6 +358,8 @@ do_generate() {
   docforge="$(cd "$docforge" && pwd -P)"
   [[ "$python" == /* && -x "$python" && ! -d "$python" ]] || fail "DOCFORGE_PYTHON is not an executable given by absolute path."
   [[ -n "$out" && -d "$out" && ! -L "$out" ]] || fail "OUT_DIR is not a directory."
+  allow="${ALLOW_CUSTOM_ENDPOINT:-false}"
+  [[ "$allow" == true || "$allow" == false ]] || fail "allow_custom_endpoint must be true or false."
   [[ -z "$(find "$out" -mindepth 1 -print | head -n 1)" ]] || fail "OUT_DIR is not empty."
   out="$(cd "$out" && pwd -P)"
   for tool in tar find; do
@@ -387,6 +391,10 @@ do_generate() {
       args+=(--config "$config")
     fi
     if [[ -n "$only" ]]; then args+=(--only "$only"); fi
+    # The config picks the host that gets the key, and docforge sends every
+    # file it reads to that host: both are checked before it starts.
+    "$python" -I "$here/docforge/check_source.py" "$root" "$src" "$config" "$allow" \
+      || fail "the source directory '${sources[$i]}' is refused; docforge is not started."
     echo "docforge: ${sources[$i]} -> ${outputs[$i]}"
     # From the checkout root, as docforge's own action runs it: a prompt
     # path in the config is relative to it. The key is exported in the

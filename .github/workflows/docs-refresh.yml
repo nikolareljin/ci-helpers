@@ -26,7 +26,10 @@ name: docs-refresh
 #             (scripts/install_docforge.sh; packages by sha256), and runs
 #             it once per line of `source_dirs`. The provider key reaches
 #             that one step. docforge writes outside the checkout; the
-#             .md files leave as a tarball with a sha256 manifest.
+#             .md files leave as a tarball with a sha256 manifest. The
+#             manifest covers transport only: docforge runs in this job and
+#             could rewrite tarball and manifest alike, so publish trusts
+#             neither and checks every file itself.
 #   publish   `contents: write`, `pull-requests: write`. Runs no docforge
 #             code. Checks the tarball against the manifest, checks every
 #             file, copies them into a fresh checkout of the target and
@@ -91,6 +94,13 @@ on:
       config:
         type: string
         default: ""
+      # false: the config may name only github, groq, anthropic, together
+      # or openrouter as ai.provider, with no ai.base_url but that
+      # provider's own host. true: any provider and base_url, so whoever
+      # can change the config chooses where the provider key goes.
+      allow_custom_endpoint:
+        type: boolean
+        default: false
       # developer, user or both. Empty: `output.generate` of the config.
       only:
         type: string
@@ -491,6 +501,7 @@ jobs:
           DOCFORGE_DIR: ${{ steps.docforge.outputs.docforge }}
           DOCFORGE_PYTHON: ${{ steps.docforge.outputs.python }}
           DOCFORGE_API_KEY: ${{ secrets.docforge_api_key }}
+          ALLOW_CUSTOM_ENDPOINT: ${{ inputs.allow_custom_endpoint }}
           DOCFORGE_REF: ${{ inputs.docforge_ref }}
           SOURCE_DIRS: ${{ inputs.source_dirs }}
           OUTPUT_DIRS: ${{ inputs.output_dirs }}
@@ -529,7 +540,7 @@ jobs:
         run: |
           set +xv
           case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
-          exec /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 -u LD_PRELOAD -u LD_LIBRARY_PATH -u LD_AUDIT -u DYLD_INSERT_LIBRARIES -u DYLD_LIBRARY_PATH /bin/bash --noprofile --norc -c 'set +xv -f +o posix; export STEP_PATH="$PATH"; keep=($1); shift; u=(); ok=0; seen=0; bad=0; m="CI_HELPERS_ENV_END.$$.$RANDOM.$RANDOM.$RANDOM"; while IFS= read -r -d "" e; do if [[ "$ok" == 1 ]]; then bad=1; elif [[ "$e" == "$m" ]]; then ok=1; elif [[ "$e" != *=* || "$e" == =* ]]; then bad=1; else n="${e%%=*}"; [[ "$n" != PATH ]] || seen=1; k=0; for a in "${keep[@]}"; do [[ "$n" != "$a" ]] || k=1; done; [[ "$k" == 1 ]] || u+=(-u "$n"); fi; done < <(/usr/bin/env -0 && printf "%s\0" "$m"); [[ "$ok" == 1 && "$seen" == 1 && "$bad" == 0 ]] || { echo "::error::could not list the environment, or it holds an entry env -u cannot remove; nothing runs."; exit 1; }; exec /usr/bin/env "${u[@]}" PATH=/usr/bin:/bin LANG=C.UTF-8 "$@"' ci-helpers-env 'HOME STEP_PATH LIB LIB_HASH DOCFORGE_DIR DOCFORGE_PYTHON DOCFORGE_API_KEY DOCFORGE_REF SOURCE_DIRS OUTPUT_DIRS DOCFORGE_CONFIG DOCFORGE_ONLY INCLUDE_PATHS EXCLUDE_PATHS UPDATE_MODE TARGET_REPOSITORY TARGET_BRANCH PR_BRANCH PR_TITLE COMMIT_MESSAGE COMMIT_USER_NAME COMMIT_USER_EMAIL GITHUB_OUTPUT GITHUB_STEP_SUMMARY GITHUB_WORKSPACE GITHUB_ACTIONS RUNNER_TEMP CI' \
+          exec /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 -u LD_PRELOAD -u LD_LIBRARY_PATH -u LD_AUDIT -u DYLD_INSERT_LIBRARIES -u DYLD_LIBRARY_PATH /bin/bash --noprofile --norc -c 'set +xv -f +o posix; export STEP_PATH="$PATH"; keep=($1); shift; u=(); ok=0; seen=0; bad=0; m="CI_HELPERS_ENV_END.$$.$RANDOM.$RANDOM.$RANDOM"; while IFS= read -r -d "" e; do if [[ "$ok" == 1 ]]; then bad=1; elif [[ "$e" == "$m" ]]; then ok=1; elif [[ "$e" != *=* || "$e" == =* ]]; then bad=1; else n="${e%%=*}"; [[ "$n" != PATH ]] || seen=1; k=0; for a in "${keep[@]}"; do [[ "$n" != "$a" ]] || k=1; done; [[ "$k" == 1 ]] || u+=(-u "$n"); fi; done < <(/usr/bin/env -0 && printf "%s\0" "$m"); [[ "$ok" == 1 && "$seen" == 1 && "$bad" == 0 ]] || { echo "::error::could not list the environment, or it holds an entry env -u cannot remove; nothing runs."; exit 1; }; exec /usr/bin/env "${u[@]}" PATH=/usr/bin:/bin LANG=C.UTF-8 "$@"' ci-helpers-env 'HOME STEP_PATH LIB LIB_HASH DOCFORGE_DIR DOCFORGE_PYTHON DOCFORGE_API_KEY ALLOW_CUSTOM_ENDPOINT DOCFORGE_REF SOURCE_DIRS OUTPUT_DIRS DOCFORGE_CONFIG DOCFORGE_ONLY INCLUDE_PATHS EXCLUDE_PATHS UPDATE_MODE TARGET_REPOSITORY TARGET_BRANCH PR_BRANCH PR_TITLE COMMIT_MESSAGE COMMIT_USER_NAME COMMIT_USER_EMAIL GITHUB_OUTPUT GITHUB_STEP_SUMMARY GITHUB_WORKSPACE GITHUB_ACTIONS RUNNER_TEMP CI' \
             /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
           [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
           [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
@@ -549,7 +560,8 @@ jobs:
           )"
 
       # No secret here. The sha256 of the tarball, as a job output: the
-      # publish job checks the artifact against it.
+      # publish job checks the artifact against it. That catches a damaged
+      # or swapped artifact, not docforge: it ran in this job before.
       - name: List the generated files
         id: stage
         shell: sh

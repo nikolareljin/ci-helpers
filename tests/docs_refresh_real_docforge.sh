@@ -67,7 +67,7 @@ mkdir -p "$src/services/api"
 
 env -i PATH="$PATH" HOME="$work/home" RUNNER_TEMP="$work/rt" GITHUB_OUTPUT="$work/generate.out" \
   SOURCE_ROOT="$src" DOCFORGE_DIR="$docforge" DOCFORGE_PYTHON="$python" OUT_DIR="$work/out" \
-  DOCFORGE_API_KEY=stand-in-key GITHUB_TOKEN=must-not-reach-the-provider \
+  DOCFORGE_API_KEY=stand-in-key GITHUB_TOKEN=must-not-reach-the-provider ALLOW_CUSTOM_ENDPOINT=true \
   SOURCE_DIRS=$'.\nservices/api' OUTPUT_DIRS=$'docs\nservices/api/docs' DOCFORGE_ONLY=both UPDATE_MODE=pr \
   PR_BRANCH=docs/docforge-refresh PR_TITLE=docs COMMIT_MESSAGE=docs COMMIT_USER_NAME=fixture \
   COMMIT_USER_EMAIL=fixture@example.invalid bash "$root/scripts/docs_refresh.sh" generate > "$work/generate.log" 2>&1 \

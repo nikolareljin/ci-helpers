@@ -4667,6 +4667,16 @@ jobs:
       - render-deploy-verdicts
       - artifact-parts-hand-off-on-windows
       - windows-sign-pfx-signs-a-real-exe
+      - changed-paths-reports-what-changed
+      - dependabot-automerge-decides-correctly
+      - library-actions-run-from-workflow-commit
+      - notify-reports-nothing-sent
+      - notify-verdicts
+      - notify-without-webhook-sends-nothing
+      - production-guard-refuses-bad-moves
+      - railway-deploy-dry-run-contacts-nothing
+      - railway-deploy-reports-the-dry-run
+      - railway-deploy-verdicts
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

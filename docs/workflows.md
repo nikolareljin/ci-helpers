@@ -2486,6 +2486,7 @@ Inputs:
 - `output_dirs` (string, default `docs`) - where the generated files go in the target repository, one directory per line. Line N belongs to line N of `source_dirs`; `.` is the repository root
 - `config` (string, default `""`) - the docforge config file, relative to each source directory. Empty: docforge reads `.docforge.yml` there, and its defaults without one
 - `only` (string, default `""`) - `developer`, `user` or `both`. Empty: `output.generate` of the config
+- `allow_custom_endpoint` (boolean, default `false`) - `true` lets the config name any `ai.provider` and `ai.base_url`, so whoever can change the config chooses where the provider key goes
 - `include` (string, default `""`) - glob patterns, one per line, matched against `<output dir>/<file>`; `*` also matches `/`. Empty: every generated file
 - `exclude` (string, default `""`) - glob patterns for generated files to leave out
 - `update_mode` (string, default `pr`) - `pr`: commit on `pr_branch` and open a pull request. `commit`: commit on the branch itself and push it
@@ -2545,15 +2546,29 @@ reads AWS credentials this workflow does not pass, and the NotebookLM
 upload, whose packages are not installed.
 
 The config file is part of the tree docforge reads, and its `ai.base_url`
-decides which host receives the key. Document only a ref whose content is
-trusted: the default, the pushed commit, is; a `checkout_ref` that names a
-pull request head is not. The generated text is model output: `pr` mode
-puts a review between it and the branch, `commit` mode does not.
+decides which host receives the key. Before docforge starts, each source
+directory is checked (`scripts/docforge/check_source.py`):
+
+- `ai.provider` must be `github`, `groq`, `anthropic`, `together` or
+  `openrouter`, and `ai.base_url` empty or that provider's own host.
+  `openai_compat`, `ollama` and any other host need
+  `allow_custom_endpoint: true`.
+- a `prompts` path must be relative, without `..`, and a regular file
+  inside the checkout: docforge sends it to the provider.
+- no symlink under the source directory may resolve outside the checkout:
+  docforge follows it and sends the file, `/proc/self/environ` included.
+
+Document only a ref whose content is trusted: the default, the pushed
+commit, is; a `checkout_ref` that names a pull request head is not. The
+generated text is model output: `pr` mode puts a review between it and the
+branch, `commit` mode does not.
 
 ### What is published, and with which token
 
-The `publish` job takes only regular `.md` files with plain names from
-docforge's output directory, at most 20 per root and 5 MiB each; anything
+The sha256 manifest guards the artifact between jobs only: docforge runs
+in the `generate` job and could rewrite the tarball and the manifest
+alike. The `publish` job trusts neither for content and takes only regular
+`.md` files with plain names from docforge's output directory, at most 20 per root and 5 MiB each; anything
 else docforge wrote fails the run. Each file is copied to
 `<output dir>/<name>` in a fresh checkout of the target branch. A symlink
 in that path, or at the file, is refused, and so is a path the target
@@ -2582,6 +2597,7 @@ library.
 | `source_dirs` and `output_dirs` have different line counts, or two lines of `output_dirs` are equal | `gate` |
 | No `docforge_api_key`, a key the provider refuses, or a provider the runner cannot reach | `generate`, in docforge, with its message |
 | A `config` that is not in the source directory | `generate`, before docforge starts |
+| A config that sends the key to another host, a `prompts` path or a symlink that reads outside the checkout | `generate`, before docforge starts |
 | docforge writes nothing, or something that is not a plain `.md` file | `generate` |
 | `target_repository` is another repository and `target_token` is not passed | `publish`, before any checkout |
 | `include` and `exclude` leave no file to publish | `publish` |

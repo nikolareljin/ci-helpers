@@ -112,6 +112,10 @@ jobs:
         shell: bash
         run: python3 tests/self_test_concurrency_test.py
 
+      - name: assert-ran waits on every self-test job
+        shell: bash
+        run: python3 tests/self_test_assert_ran_test.py
+
       - name: Own pull request workflows have a concurrency group
         shell: bash
         run: python3 scripts/check_caller_workflows.py --concurrency error .github/workflows
