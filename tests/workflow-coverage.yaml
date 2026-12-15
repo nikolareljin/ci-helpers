@@ -476,7 +476,8 @@ notes:
     `codecov --version` on the real binary, with the outputs asserted (1
     file, nothing uploaded). With no token and no dry run: the gate writes a
     notice, the upload job is skipped and `uploaded` is false.
-    `tests/coverage_upload_verdicts.sh` runs the gate step as written, and
+    `tests/coverage_upload_verdicts.sh` runs the gate, plan and upload steps
+    as written, and
     `scripts/codecov_upload.sh` and `scripts/install_codecov.sh`, with a
     stand-in CLI and a stand-in download: the arguments, the token in the
     environment of one call only, the private HOME and the refusals. What no

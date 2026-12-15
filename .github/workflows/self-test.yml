@@ -3369,8 +3369,8 @@ jobs:
           echo "dry run checked one file; without a token nothing ran"
 
   # The step with the token, which a self-test cannot run against Codecov:
-  # scripts/codecov_upload.sh and scripts/install_codecov.sh with a
-  # stand-in CLI and a stand-in download, and the gate step as written.
+  # the workflow's own steps, scripts/codecov_upload.sh and
+  # scripts/install_codecov.sh with a stand-in CLI and a stand-in download.
   coverage-upload-verdicts:
     runs-on: ubuntu-latest
     timeout-minutes: 10

@@ -21,6 +21,9 @@
 #              not in its arguments, each path and flag as one argument, a
 #              private HOME that is gone afterwards and an empty directory;
 #              a failed upload passes with a warning unless fail_on_error.
+#              The workflow's plan and upload steps, as written, through
+#              the isolate step's copy of the library and the clean
+#              environment.
 #              Codecov is never contacted and nothing is downloaded.
 # USAGE: bash tests/coverage_upload_verdicts.sh
 # NEEDS: python3 with PyYAML.
@@ -34,7 +37,7 @@ workflow="$root/.github/workflows/coverage-upload.yml"
 pins="$root/toolchain-pins.env"
 work="$(mktemp -d)"
 work="$(cd "$work" && pwd -P)"
-trap 'rm -rf "$work"' EXIT
+trap 'chmod -R u+w "$work" 2>/dev/null || true; rm -rf "$work"' EXIT
 fail=0
 bad() { echo "FAIL $*"; fail=1; }
 show() { sed 's/^/     | /' "$work/$1.log"; }
@@ -55,13 +58,13 @@ fn_env=()  # fn_setup fills it
 . "$root/tests/deploy_env_cases.sh"
 
 # ---------------------------------------------------------------- the wiring
-if python3 - "$root" "$work/gate.sh" <<'PY'
+if python3 - "$root" "$work/gate.sh" "$work" <<'PY'
 import re
 import sys
 
 import yaml
 
-root, gate_out = sys.argv[1:3]
+root, gate_out, work = sys.argv[1:4]
 text = open(f"{root}/.github/workflows/coverage-upload.yml").read()
 doc = yaml.safe_load(text)
 call = (doc.get(True) or doc.get("on"))["workflow_call"]
@@ -118,7 +121,11 @@ want = ["Check out ci-helpers scripts", "Isolate ci-helpers scripts", "Download 
 if names != want:
     errs.append(f"upload steps are {names}")
 else:
-    co, _, dl, install, plan, up, _ = upload["steps"]
+    co, iso, dl, install, plan, up, _ = upload["steps"]
+    # The run scripts and the env keys of the steps, for the last section.
+    for label, s in (("isolate", iso), ("wplan", plan), ("wupload", up)):
+        open(f"{work}/{label}.sh", "w").write(s["run"])
+        open(f"{work}/{label}.env", "w").write("".join(f"{k}\n" for k in s["env"]))
     if co["with"].get("repository") != "${{ job.workflow_repository }}" or co["with"].get("ref") != "${{ job.workflow_sha }}" \
             or co["with"].get("persist-credentials") is not False:
         errs.append("the one checkout is the library's, at the workflow's commit, without credentials")
@@ -133,10 +140,10 @@ else:
     for s in (install, plan):
         if "if" in s:
             errs.append(f"{s['name']} runs in every run, a dry run included")
-    if not install["run"].rstrip().endswith('export TOOLCHAIN_PINS="$run_lib/toolchain-pins.env"\n/bin/bash "$run_lib/scripts/install_codecov.sh"\nCI_HELPERS_RUN\n)"'):
-        errs.append("the install step runs install_codecov.sh from the checked copy with the copy's pins file")
-    if not plan["run"].rstrip().endswith('. "$run_lib/scripts/lib_path.sh"\n/bin/bash "$run_lib/scripts/codecov_upload.sh" plan\nCI_HELPERS_RUN\n)"'):
-        errs.append("the plan step runs codecov_upload.sh plan from the checked copy")
+    if not install["run"].rstrip().endswith('. "$run_lib/scripts/lib_path.sh" secret\nexport TOOLCHAIN_PINS="$run_lib/toolchain-pins.env"\n/bin/bash "$run_lib/scripts/install_codecov.sh"\nCI_HELPERS_RUN\n)"'):
+        errs.append("the install step runs install_codecov.sh from the checked copy with the copy's pins file, on the system PATH only")
+    if not plan["run"].rstrip().endswith('. "$run_lib/scripts/lib_path.sh" secret\n/bin/bash "$run_lib/scripts/codecov_upload.sh" plan\nCI_HELPERS_RUN\n)"'):
+        errs.append("the plan step runs codecov_upload.sh plan from the checked copy, on the system PATH only")
     if not up["run"].rstrip().endswith('. "$run_lib/scripts/lib_path.sh" secret\n/bin/bash "$run_lib/scripts/codecov_upload.sh" upload\nCI_HELPERS_RUN\n)"'):
         errs.append("the upload step runs codecov_upload.sh upload from the checked copy, on the secret PATH")
     env = up["env"]
@@ -489,6 +496,91 @@ run f2 upload CODECOV_TOKEN="$token" "${fn_env[@]}"; fn_case f2 "upload" "$work/
 write_pins "$fake_sha"
 fn_premise "$installer" "" TOOLCHAIN_PINS="$work/pins.env" CALLS="$work/calls" FAKE="$work/fake-cli" STUB_OS=Linux STUB_ARCH=x86_64 RUNNER_TEMP="$work/rt"
 install f3 "${fn_env[@]}"; fn_case f3 "install" "$work/calls.env"
+
+# ---------------------------------------------- the workflow's steps, as written
+if [[ ! -s "$work/isolate.sh" || ! -s "$work/wplan.sh" || ! -s "$work/wupload.sh" ]]; then
+  bad "the workflow's steps were not read"
+else
+  # The library checkout as actions/checkout leaves it: the scripts, the pins
+  # and a HEAD detached at the workflow's commit. The working tree's files,
+  # so an uncommitted script is the one that runs.
+  ws="$work/ws"; wrt="$work/wrt"; wf_sha=0123456789abcdef0123456789abcdef01234567
+  mkdir -p "$ws/.ci-helpers-scripts/.git" "$wrt" "$work/hostile" "$work/home"
+  cp -R "$root/scripts" "$ws/.ci-helpers-scripts/scripts"
+  cp "$root/toolchain-pins.env" "$root/scanner-pins.env" "$ws/.ci-helpers-scripts/"
+  echo "$wf_sha" > "$ws/.ci-helpers-scripts/.git/HEAD"
+  : > "$work/iso.out"
+  ( cd "$ws" && env -i PATH=/usr/bin:/bin HOME="$work/home" WF_SHA="$wf_sha" RUNNER_TEMP="$wrt" \
+      GITHUB_OUTPUT="$work/iso.out" /bin/sh -e "$work/isolate.sh" ) > "$work/iso.log" 2>&1 \
+    || { bad "the isolate step failed"; show iso; }
+  lib="$(out iso lib)"; lib_hash="$(out iso hash)"
+  # A codecov first on the step's PATH: the steps must run the one the
+  # install step put in place, by its path, and nothing from the caller's
+  # PATH.
+  for tool in codecov codecovcli find mktemp; do
+    printf '#!/bin/sh\necho "%s" >> "%s"\nexit 97\n' "$tool" "$work/hostile.calls" > "$work/hostile/$tool"
+    chmod +x "$work/hostile/$tool"
+  done
+  : > "$work/hostile.calls"
+  # What download-artifact leaves in runner.temp.
+  fresh_cov; cp -R "$work/cov" "$wrt/coverage-upload-in"
+
+  # wstep <case> <script> [NAME=value ...]: a step's run script under
+  # /bin/sh -e with the step's env keys and nothing of this shell's.
+  wstep() {
+    local c="$1" which="$2" key; shift 2
+    local -a envs=()
+    while IFS= read -r key; do envs+=("$key="); done < "$work/$which.env"
+    : > "$work/$c.out"; : > "$work/$c.summary"
+    rm -f "$work"/calls.*
+    rc=0
+    ( cd "$ws" && env -i PATH="$work/hostile:/usr/bin:/bin" HOME="$work/home" CI=true GITHUB_ACTIONS=true \
+        GITHUB_WORKSPACE="$ws" RUNNER_OS=Linux RUNNER_ARCH=X64 RUNNER_TOOL_CACHE="$work/tc" "${envs[@]}" \
+        LIB="$lib" LIB_HASH="$lib_hash" RUNNER_TEMP="$wrt" DECOY_SECRET=decoy-value \
+        COVERAGE_DIR="$wrt/coverage-upload-in" COVERAGE_FILES="coverage.xml" COVERAGE_FLAGS="unit" \
+        COMMIT_SHA="$sha40" REPO_SLUG="octo-org/demo.repo" BRANCH_NAME="main" BUILD_ID=42 \
+        BUILD_URL="https://github.com/octo-org/demo.repo/actions/runs/42" CODECOV="$work/cli" CODECOV_VERSION=9.9.9 \
+        GITHUB_OUTPUT="$work/$c.out" GITHUB_STEP_SUMMARY="$work/$c.summary" "$@" \
+        /bin/sh -e "$work/$which.sh" ) < /dev/null > "$work/$c.log" 2>&1 || rc=$?
+  }
+  wstep w1 wplan CODECOV_TOKEN="$token"
+  if [[ "$rc" != 0 || "$(out w1 files)" != 1 || "$(out w1 uploaded)" != false || -e "$work/calls.args" ]]; then
+    bad "the workflow's plan step: exit $rc, files '$(out w1 files)'"; show w1
+  elif grep -q -F -e "$token" -e decoy-value "$work/calls.version-env"; then
+    bad "the workflow's plan step hands the CLI a token or a variable of the job's"
+  else
+    echo "ok   the workflow's plan step checks one file, sends nothing and hands the CLI no token"
+  fi
+  wstep w2 wupload CODECOV_TOKEN="$token" FAIL_ON_ERROR=false
+  if [[ "$rc" != 0 || "$(out w2 uploaded)" != true || "$(out w2 files)" != 1 ]]; then
+    bad "the workflow's upload step: exit $rc, uploaded '$(out w2 uploaded)'"; show w2
+  elif ! grep -q -x -F "CODECOV_TOKEN=$token" "$work/calls.env" || grep -q -F "$token" "$work/calls.args" "$work/w2.log"; then
+    bad "the workflow's upload step: the token is not in the CLI's environment only"
+  elif grep -q -F decoy-value "$work/calls.env" "$work/calls.version-env"; then
+    bad "the workflow's upload step hands the CLI a variable of the job's that it does not name"
+  elif ! grep -q -x -F -- "--file=$wrt/coverage-upload-in/coverage.xml" "$work/calls.args" || ! grep -q -x -F -- "--flag=unit" "$work/calls.args"; then
+    bad "the workflow's upload step: arguments $(tr '\n' ' ' < "$work/calls.args")"
+  else
+    echo "ok   the workflow's upload step uploads the file with the token in the CLI's environment only"
+  fi
+  wstep w3 wupload CODECOV_TOKEN="" FAIL_ON_ERROR=false
+  if [[ "$rc" == 0 || -e "$work/calls.args" ]] || ! grep -q "codecov_token is not set" "$work/w3.log"; then
+    bad "the workflow's upload step without a token: exit $rc"; show w3
+  else
+    echo "ok   the workflow's upload step refuses an empty token before the CLI starts"
+  fi
+  echo 3 > "$work/cli.rc"
+  wstep w4 wupload CODECOV_TOKEN="$token" FAIL_ON_ERROR=true
+  [[ "$rc" != 0 && "$(out w4 uploaded)" == false ]] && echo "ok   the workflow's upload step fails on a failed upload with fail_on_error" \
+    || { bad "the workflow's upload step with fail_on_error on a failed upload: exit $rc"; show w4; }
+  echo 0 > "$work/cli.rc"
+  if [[ -s "$work/hostile.calls" ]]; then
+    bad "a step ran a tool from the caller's PATH: $(sort -u "$work/hostile.calls" | tr '\n' ' ')"
+  else
+    echo "ok   no step runs codecov, find or mktemp from the caller's PATH"
+  fi
+  chmod -R u+w "$wrt" 2>/dev/null || true
+fi
 
 if [[ "$fail" == 0 ]]; then
   echo "ok: coverage-upload verdicts: the wiring, the gate, the pinned install, the refusals and an upload with a stand-in CLI"

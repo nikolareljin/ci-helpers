@@ -194,7 +194,8 @@ jobs:
       # No secret here. The Codecov CLI release pinned in the library's
       # toolchain-pins.env, from its GitHub release: the binary is checked
       # against the sha256 pinned there before it is made executable in a
-      # private directory. A dry run installs it too.
+      # private directory. A dry run installs it too. No toolchain is needed,
+      # so PATH is the system directories only, as in the step with the token.
       - name: Install the Codecov CLI
         id: codecov
         shell: sh
@@ -235,7 +236,7 @@ jobs:
           if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
           now="$(cd "$run_lib" && export LC_ALL=C && { /usr/bin/find . -type d -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 /usr/bin/printf 'd %s\n'; /usr/bin/find . -type f -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 "${h[@]}"; } | "${h[@]}" | /usr/bin/cut -d' ' -f1)"
           [[ "$now" == "$LIB_HASH" ]] || { echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }
-          . "$run_lib/scripts/lib_path.sh"
+          . "$run_lib/scripts/lib_path.sh" secret
           export TOOLCHAIN_PINS="$run_lib/toolchain-pins.env"
           /bin/bash "$run_lib/scripts/install_codecov.sh"
           CI_HELPERS_RUN
@@ -243,6 +244,7 @@ jobs:
 
       # No secret here. Every path, every flag, the commit and the CLI
       # binary: a setting the upload refuses fails here, in a dry run too.
+      # PATH is the system directories only.
       - name: Check the coverage files and the settings
         id: plan
         shell: sh
@@ -295,7 +297,7 @@ jobs:
           if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
           now="$(cd "$run_lib" && export LC_ALL=C && { /usr/bin/find . -type d -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 /usr/bin/printf 'd %s\n'; /usr/bin/find . -type f -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 "${h[@]}"; } | "${h[@]}" | /usr/bin/cut -d' ' -f1)"
           [[ "$now" == "$LIB_HASH" ]] || { echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }
-          . "$run_lib/scripts/lib_path.sh"
+          . "$run_lib/scripts/lib_path.sh" secret
           /bin/bash "$run_lib/scripts/codecov_upload.sh" plan
           CI_HELPERS_RUN
           )"
