@@ -295,7 +295,6 @@ if [[ "$rc" == 0 && "$cli" == "$work/rt/"*/bin/codecov && -x "$cli" && ! -L "$cl
     && [[ "$(sha < "$cli" | cut -d' ' -f1)" == "$fake_sha" ]]; then
   echo "ok   install: the pinned binary is installed in a private directory and reported"
 else bad "install of the pinned binary: exit $rc, codecov '$cli'"; show i3; fi
-cp -p "$cli" "$work/cli-installed" 2>/dev/null || true
 
 STUB_ARCH=aarch64 install i4
 grep -q -x '.*/v9.9.9/codecovcli_linux_arm64' "$work/calls" && [[ "$rc" == 0 ]] || { bad "install on Linux arm64: exit $rc, $(tr '\n' ' ' < "$work/calls")"; show i4; }
@@ -322,8 +321,7 @@ install i10 TOOLCHAIN_PINS="$work/absent"
 echo "ok   install: a missing or malformed pin, version or pins file is refused before any download"
 
 # ------------------------------------------------------- the plan and upload
-# A stand-in CLI. It records how it was started in files next to $CLI_REC,
-# a path only this test and the stub know.
+# A stand-in CLI. It records how it was started in $work/calls.*.
 cat > "$work/cli" <<SH
 #!/bin/bash
 rec="$work/calls"
