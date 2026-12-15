@@ -1,0 +1,402 @@
+name: coverage-upload
+# Upload coverage reports to Codecov with the Codecov CLI, pinned by version
+# and sha256. No third-party action runs.
+#
+# The reports come from an artifact that a test job of the same run uploaded
+# with actions/upload-artifact. This workflow checks out nothing of the
+# caller's and runs none of its code: the reports are data.
+#
+# Two jobs:
+#   gate    no permissions. Checks `artifact_name`, and reads the token only
+#           as `secrets.codecov_token != ''`, since a job-level `if:` cannot
+#           read a secret. With no token (a pull request from a fork, a
+#           Dependabot run, a repository that has none) it writes a notice
+#           and the run passes: nothing is uploaded.
+#   upload  `contents: read`, only with a token or in a dry run. It installs
+#           the Codecov CLI release pinned in the library's
+#           toolchain-pins.env (scripts/install_codecov.sh, sha256 checked
+#           before the binary is executable), downloads the artifact, checks
+#           every path, flag and setting (scripts/codecov_upload.sh plan),
+#           and then one step, the only one that reads the secret, runs
+#           `codecov upload-process`. With `dry_run` that step is skipped:
+#           everything before it runs and Codecov is not contacted.
+#
+# The CLI searches for no report, runs no plugin (no gcov, no coverage.py)
+# and reads no codecov.yml on the runner: it gets the named files only, from
+# an empty directory with a private HOME. Codecov reads the repository's
+# codecov.yml on its side. The upload carries no list of the repository's
+# files, so paths in a report are relative to the repository root, or are
+# mapped with `fixes` in codecov.yml.
+#
+# The token is a secret, never an input, and reaches the CLI as
+# CODECOV_TOKEN in its environment, never as an argument. Pass it by name,
+# never with `secrets: inherit`.
+#
+# The commit is the pull request's head on `pull_request` and `github.sha`
+# otherwise. Call it from the workflow that ran the tests: the artifact is
+# looked up in the same run.
+on:
+  workflow_call:
+    inputs:
+      # The artifact a test job of this run uploaded: letters, digits, `.`,
+      # `_` and `-`.
+      artifact_name:
+        type: string
+        required: true
+      # Report paths inside the artifact, one per line or comma-separated,
+      # such as coverage.xml or lcov.info: letters, digits, `.`, `_`, `/`
+      # and `-`. Each is a path, not a glob and
+      # not shell: absolute paths, `..` and symlinks are refused, and a file
+      # named twice is sent once. Empty:
+      # every file in the artifact, at most 50.
+      files:
+        type: string
+        default: ""
+      # Codecov flags, comma-separated or one per line, such as
+      # unit,backend. Each is letters, digits, `_`, `.` and `-`, at most 45
+      # characters. Empty: none.
+      flags:
+        type: string
+        default: ""
+      # A name for the upload, shown in Codecov: letters, digits, `.`, `_`,
+      # `/` and `-`. Empty: none.
+      name:
+        type: string
+        default: ""
+      # true: a failed upload fails the run. false: it writes a warning and
+      # the run passes, so a Codecov outage does not turn CI red.
+      fail_on_error:
+        type: boolean
+        default: false
+      # true: install the CLI, download the artifact and check everything;
+      # the step with the secret is skipped and Codecov is not contacted.
+      # Needs no token.
+      dry_run:
+        type: boolean
+        default: false
+      # The upload job. It needs curl and sha256sum or shasum, on Linux
+      # x86_64 or macOS only.
+      runner:
+        type: string
+        default: ubuntu-latest
+      timeout_minutes:
+        type: number
+        default: 10
+    secrets:
+      codecov_token:
+        description: >
+          The repository upload token from Codecov. Not marked required:
+          when it is unset or empty (a pull request from a fork) the run
+          writes a notice and passes without uploading anything.
+        required: false
+    outputs:
+      uploaded:
+        description: "`true` when Codecov took the upload, else `false`."
+        value: ${{ jobs.upload.outputs.uploaded || 'false' }}
+      files:
+        description: The number of coverage files checked. Empty when the upload job was skipped.
+        value: ${{ jobs.upload.outputs.files }}
+
+# Node 24 for JavaScript actions: Node 20 is deprecated.
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  # The token is never in this job: HAVE_TOKEN is `true` or `false`.
+  gate:
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    steps:
+      - name: Check the settings and whether a token was passed
+        id: gate
+        shell: bash
+        env:
+          ARTIFACT_NAME: ${{ inputs.artifact_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          HAVE_TOKEN: ${{ secrets.codecov_token != '' }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          if [[ ! "$ARTIFACT_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
+            echo "::error::artifact_name is letters, digits, '.', '_' and '-', at most 128 characters."
+            exit 1
+          fi
+          if [[ "$DRY_RUN" == true ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$HAVE_TOKEN" == true ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::no codecov_token was passed (a pull request from a fork has none); nothing is uploaded."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # No checkout of the caller's repository and no code of the caller's.
+  upload:
+    needs: gate
+    if: ${{ needs.gate.outputs.run == 'true' }}
+    permissions:
+      contents: read
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    outputs:
+      uploaded: ${{ steps.upload.outputs.uploaded || 'false' }}
+      files: ${{ steps.plan.outputs.files }}
+    steps:
+      # The library's scripts, at this workflow's commit.
+      - name: Check out ci-helpers scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 @ 2026-09-10
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-helpers-scripts
+          sparse-checkout: |
+            scripts
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Isolate ci-helpers scripts
+        id: ci_lib
+        shell: sh
+        env:
+          WF_SHA: ${{ job.workflow_sha }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 WF_SHA="$WF_SHA" RUNNER_TEMP="$RUNNER_TEMP" GITHUB_OUTPUT="$GITHUB_OUTPUT" /bin/bash --noprofile --norc .ci-helpers-scripts/scripts/lib_isolate.sh
+
+      # The reports, as data: nothing in the artifact is run.
+      - name: Download the coverage artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2 @ 2026-10-16
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: ${{ runner.temp }}/coverage-upload-in
+
+      # No secret here. The Codecov CLI release pinned in the library's
+      # toolchain-pins.env, from its GitHub release: the binary is checked
+      # against the sha256 pinned there before it is made executable in a
+      # private directory. A dry run installs it too. No toolchain is needed,
+      # so PATH is the system directories only, as in the step with the token.
+      - name: Install the Codecov CLI
+        id: codecov
+        shell: sh
+        env:
+          LIB: ${{ steps.ci_lib.outputs.lib }}
+          LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 STEP_PATH="$PATH" LIB="$LIB" LIB_HASH="$LIB_HASH" GITHUB_OUTPUT="$GITHUB_OUTPUT" GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_TOOL_CACHE="$RUNNER_TOOL_CACHE" CI="$CI" \
+            /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
+          [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
+          [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
+          run_lib="$(/usr/bin/mktemp -d "$LIB.run.XXXXXX")"
+          trap '/bin/chmod -R u+w "$run_lib"; /bin/rm -rf -- "$run_lib"' EXIT
+          /bin/cp -RP "$LIB/." "$run_lib/"
+          [[ -z "$(cd "$run_lib" && /usr/bin/find . ! -type f ! -type d -print)" ]] || { echo "::error::the library copy holds something other than files and directories."; exit 1; }
+          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
+          now="$(cd "$run_lib" && export LC_ALL=C && { /usr/bin/find . -type d -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 /usr/bin/printf 'd %s\n'; /usr/bin/find . -type f -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 "${h[@]}"; } | "${h[@]}" | /usr/bin/cut -d' ' -f1)"
+          [[ "$now" == "$LIB_HASH" ]] || { echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }
+          . "$run_lib/scripts/lib_path.sh" secret
+          export TOOLCHAIN_PINS="$run_lib/toolchain-pins.env"
+          /bin/bash "$run_lib/scripts/install_codecov.sh"
+          CI_HELPERS_RUN
+          )"
+
+      # No secret here. Every path, every flag, the commit and the CLI
+      # binary: a setting the upload refuses fails here, in a dry run too.
+      # PATH is the system directories only.
+      - name: Check the coverage files and the settings
+        id: plan
+        shell: sh
+        env:
+          LIB: ${{ steps.ci_lib.outputs.lib }}
+          LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
+          COVERAGE_DIR: ${{ runner.temp }}/coverage-upload-in
+          COVERAGE_FILES: ${{ inputs.files }}
+          COVERAGE_FLAGS: ${{ inputs.flags }}
+          COVERAGE_NAME: ${{ inputs.name }}
+          COMMIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          REPO_SLUG: ${{ github.repository }}
+          BRANCH_NAME: ${{ github.head_ref || github.ref_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BUILD_ID: ${{ github.run_id }}
+          BUILD_URL: ${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
+          CODECOV: ${{ steps.codecov.outputs.codecov }}
+          CODECOV_VERSION: ${{ steps.codecov.outputs.version }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 STEP_PATH="$PATH" LIB="$LIB" LIB_HASH="$LIB_HASH" COVERAGE_DIR="$COVERAGE_DIR" COVERAGE_FILES="$COVERAGE_FILES" COVERAGE_FLAGS="$COVERAGE_FLAGS" COVERAGE_NAME="$COVERAGE_NAME" COMMIT_SHA="$COMMIT_SHA" REPO_SLUG="$REPO_SLUG" BRANCH_NAME="$BRANCH_NAME" PR_NUMBER="$PR_NUMBER" BUILD_ID="$BUILD_ID" BUILD_URL="$BUILD_URL" CODECOV="$CODECOV" CODECOV_VERSION="$CODECOV_VERSION" GITHUB_OUTPUT="$GITHUB_OUTPUT" GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_TOOL_CACHE="$RUNNER_TOOL_CACHE" CI="$CI" \
+            /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
+          [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
+          [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
+          run_lib="$(/usr/bin/mktemp -d "$LIB.run.XXXXXX")"
+          trap '/bin/chmod -R u+w "$run_lib"; /bin/rm -rf -- "$run_lib"' EXIT
+          /bin/cp -RP "$LIB/." "$run_lib/"
+          [[ -z "$(cd "$run_lib" && /usr/bin/find . ! -type f ! -type d -print)" ]] || { echo "::error::the library copy holds something other than files and directories."; exit 1; }
+          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
+          now="$(cd "$run_lib" && export LC_ALL=C && { /usr/bin/find . -type d -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 /usr/bin/printf 'd %s\n'; /usr/bin/find . -type f -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 "${h[@]}"; } | "${h[@]}" | /usr/bin/cut -d' ' -f1)"
+          [[ "$now" == "$LIB_HASH" ]] || { echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }
+          . "$run_lib/scripts/lib_path.sh" secret
+          /bin/bash "$run_lib/scripts/codecov_upload.sh" plan
+          CI_HELPERS_RUN
+          )"
+
+      # The secret reaches this step only, as environment. The CLI reads it
+      # from CODECOV_TOKEN: it is never an argument and never printed, and
+      # the CLI runs in an empty directory with a private HOME the script
+      # removes on exit.
+      - name: Upload to Codecov
+        id: upload
+        if: ${{ !inputs.dry_run }}
+        shell: sh
+        env:
+          LIB: ${{ steps.ci_lib.outputs.lib }}
+          LIB_HASH: ${{ steps.ci_lib.outputs.hash }}
+          COVERAGE_DIR: ${{ runner.temp }}/coverage-upload-in
+          COVERAGE_FILES: ${{ inputs.files }}
+          COVERAGE_FLAGS: ${{ inputs.flags }}
+          COVERAGE_NAME: ${{ inputs.name }}
+          COMMIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          REPO_SLUG: ${{ github.repository }}
+          BRANCH_NAME: ${{ github.head_ref || github.ref_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BUILD_ID: ${{ github.run_id }}
+          BUILD_URL: ${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
+          CODECOV: ${{ steps.codecov.outputs.codecov }}
+          CODECOV_VERSION: ${{ steps.codecov.outputs.version }}
+          FAIL_ON_ERROR: ${{ inputs.fail_on_error }}
+          CODECOV_TOKEN: ${{ secrets.codecov_token }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          set +xv
+          case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
+          exec /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 -u LD_PRELOAD -u LD_LIBRARY_PATH -u LD_AUDIT -u DYLD_INSERT_LIBRARIES -u DYLD_LIBRARY_PATH /bin/bash --noprofile --norc -c 'set +xv -f +o posix; export STEP_PATH="$PATH"; keep=($1); shift; u=(); ok=0; seen=0; bad=0; m="CI_HELPERS_ENV_END.$$.$RANDOM.$RANDOM.$RANDOM"; while IFS= read -r -d "" e; do if [[ "$ok" == 1 ]]; then bad=1; elif [[ "$e" == "$m" ]]; then ok=1; elif [[ "$e" != *=* || "$e" == =* ]]; then bad=1; else n="${e%%=*}"; [[ "$n" != PATH ]] || seen=1; k=0; for a in "${keep[@]}"; do [[ "$n" != "$a" ]] || k=1; done; [[ "$k" == 1 ]] || u+=(-u "$n"); fi; done < <(/usr/bin/env -0 && printf "%s\0" "$m"); [[ "$ok" == 1 && "$seen" == 1 && "$bad" == 0 ]] || { echo "::error::could not list the environment, or it holds an entry env -u cannot remove; nothing runs."; exit 1; }; exec /usr/bin/env "${u[@]}" PATH=/usr/bin:/bin LANG=C.UTF-8 "$@"' ci-helpers-env 'HOME STEP_PATH LIB LIB_HASH COVERAGE_DIR COVERAGE_FILES COVERAGE_FLAGS COVERAGE_NAME COMMIT_SHA REPO_SLUG BRANCH_NAME PR_NUMBER BUILD_ID BUILD_URL CODECOV CODECOV_VERSION FAIL_ON_ERROR CODECOV_TOKEN GITHUB_OUTPUT GITHUB_STEP_SUMMARY GITHUB_ACTIONS RUNNER_TEMP CI' \
+            /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
+          [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
+          [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
+          run_lib="$(/usr/bin/mktemp -d "$LIB.run.XXXXXX")"
+          trap '/bin/chmod -R u+w "$run_lib"; /bin/rm -rf -- "$run_lib"' EXIT
+          /bin/cp -RP "$LIB/." "$run_lib/"
+          [[ -z "$(cd "$run_lib" && /usr/bin/find . ! -type f ! -type d -print)" ]] || { echo "::error::the library copy holds something other than files and directories."; exit 1; }
+          if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi
+          now="$(cd "$run_lib" && export LC_ALL=C && { /usr/bin/find . -type d -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 /usr/bin/printf 'd %s\n'; /usr/bin/find . -type f -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 "${h[@]}"; } | "${h[@]}" | /usr/bin/cut -d' ' -f1)"
+          [[ "$now" == "$LIB_HASH" ]] || { echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }
+          . "$run_lib/scripts/lib_path.sh" secret
+          /bin/bash "$run_lib/scripts/codecov_upload.sh" upload
+          CI_HELPERS_RUN
+          )"
+
+      # The copies are read-only; a self-hosted runner clears its _temp
+      # between jobs and needs them writable again.
+      - name: Release ci-helpers library copy
+        if: ${{ always() }}
+        shell: sh
+        env:
+          LIB_0: ${{ steps.ci_lib.outputs.lib }}
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""
+          GIT_DIR: ""
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_EXEC_PATH: ""
+        run: |
+          for d in "$LIB_0" "$LIB_1"; do
+            if [ -n "$d" ] && [ -d "$d" ]; then /bin/chmod -R u+w "$d"; /bin/rm -rf -- "$d"; fi
+          done

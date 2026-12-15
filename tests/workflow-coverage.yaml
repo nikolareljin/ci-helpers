@@ -489,6 +489,22 @@ notes:
     and the URL blanked in a message that echoes it. What no test here
     reaches is a real Slack workspace or webhook endpoint, TLS to
     hooks.slack.com, and whether a Slack webhook honours `channel`.
+  coverage-upload.yml: >-
+    Driven twice. As a dry run on a report uploaded in the same run: the
+    pinned Codecov CLI downloaded and checked against its sha256, the
+    artifact downloaded, the file, the flags and the settings checked and
+    `codecov --version` on the real binary, with the outputs asserted (1
+    file, nothing uploaded). With no token and no dry run: the gate writes a
+    notice, the upload job is skipped and `uploaded` is false.
+    `tests/coverage_upload_verdicts.sh` runs the gate, plan and upload steps
+    as written, and
+    `scripts/codecov_upload.sh` and `scripts/install_codecov.sh`, with a
+    stand-in CLI and a stand-in download: the arguments, the token in the
+    environment of one call only, the private HOME and the refusals. What no
+    test here reaches is Codecov: a real `codecov upload-process` (the token
+    accepted, the report processed, the paths in it matched to the
+    repository with an empty network list), an upload for a pull request,
+    and a `runner` that is macOS.
   release-rc-pr.yml: >-
     Needs `GH_PAT` because the default token cannot open a pull request that
     triggers further workflows. A 403 used to log a warning while the job
