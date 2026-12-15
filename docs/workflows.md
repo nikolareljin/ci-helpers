@@ -2437,7 +2437,8 @@ docforge's output directory, at most 20 per root and 5 MiB each; anything
 else docforge wrote fails the run. Each file is copied to
 `<output dir>/<name>` in a fresh checkout of the target branch. A symlink
 in that path, or at the file, is refused, and so is a path the target
-repository ignores.
+repository ignores. Files are added or overwritten; a file docforge no
+longer writes stays in the target until it is removed by hand.
 
 The token is `target_token` when it is passed, else the job's own token.
 With the job's own token the calling job must grant `contents: write` and

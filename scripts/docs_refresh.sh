@@ -61,9 +61,10 @@
 #   TARGET_DIR            apply, push: the checkout of the target repository
 #
 #              docforge is the only program that gets DOCFORGE_API_KEY, in
-#              its environment and never as an argument. It starts with an
-#              environment of PATH, HOME (a private directory), LANG,
-#              GITHUB_ACTION_PATH and that key: no GitHub token is in it.
+#              its environment and never as an argument. Its environment
+#              is PATH, HOME (a private directory), LANG,
+#              GITHUB_ACTION_PATH and that key, and no other entry: no
+#              GitHub token is in it.
 #              push reads no token: the workflow step hands git the
 #              credential as configuration in its environment.
 #
@@ -236,7 +237,7 @@ read_settings() {
 
   message="${COMMIT_MESSAGE:-}"
   [[ "$message" != *"$cr"* ]] || fail "commit_message holds a carriage return."
-  no_control "the first line of commit_message" "${message%%"$nl"*}"
+  no_control "commit_message" "${message//"$nl"/}"
   [[ -n "${message%%"$nl"*}" && "${#message}" -le 2000 ]] \
     || fail "commit_message needs a first line, and 2000 characters at most."
   user_name="${COMMIT_USER_NAME:-}"
@@ -388,18 +389,19 @@ do_generate() {
     if [[ -n "$only" ]]; then args+=(--only "$only"); fi
     echo "docforge: ${sources[$i]} -> ${outputs[$i]}"
     # From the checkout root, as docforge's own action runs it: a prompt
-    # path in the config is relative to it. The environment is emptied in
-    # the subshell and the key exported there, so it is in no argument.
+    # path in the config is relative to it. The key is exported in the
+    # subshell, so it is in no argument, and the interpreter starts
+    # generate.py again with the five variables named here and no other:
+    # an entry bash cannot unset (a name with a dot) does not get through.
     (
       cd "$root"
-      set -f
-      for v in $(compgen -e); do
-        case "$v" in PATH|LANG|LC_ALL) ;; *) unset -v "$v" 2>/dev/null || : ;; esac
-      done
-      set +f
       export HOME="$home" LANG=C.UTF-8 GITHUB_ACTION_PATH="$docforge"
+      unset -v LC_ALL
       if [[ -n "$key" ]]; then export DOCFORGE_API_KEY="$key"; fi
-      exec "$python" -E -s "$docforge/generate.py" "${args[@]}" < /dev/null
+      exec "$python" -I -c 'import os, sys
+keep = ("PATH", "HOME", "LANG", "GITHUB_ACTION_PATH", "DOCFORGE_API_KEY")
+env = {k: v for k, v in os.environ.items() if k in keep}
+os.execve(sys.executable, [sys.executable, "-E", "-s"] + sys.argv[1:], env)' "$docforge/generate.py" "${args[@]}" < /dev/null
     ) || fail "docforge failed for '${sources[$i]}'. Its messages are above: a missing or refused provider key, a provider it cannot reach and a config it cannot read all end here."
     i=$((i + 1))
   done

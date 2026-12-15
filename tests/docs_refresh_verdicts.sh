@@ -293,6 +293,7 @@ refuse "an empty pr_branch in pr mode" "pr_branch is empty" PR_BRANCH=
 accept "an empty pr_branch in commit mode" true UPDATE_MODE=commit PR_BRANCH=
 refuse "an empty commit message" "commit_message needs a first line" COMMIT_MESSAGE=
 refuse "a commit message that starts with a newline" "commit_message needs a first line" COMMIT_MESSAGE=$'\nbody'
+refuse "a commit message with an escape character in its body" "control character" COMMIT_MESSAGE=$'docs: refresh\n\n\033[31mred'
 refuse "a name with <" "commit_user_name" COMMIT_USER_NAME='a <b@c>'
 refuse "a name with a newline" "control character" COMMIT_USER_NAME=$'a\nb'
 refuse "an email with a space" "commit_user_email" COMMIT_USER_EMAIL='a b@c.d'
@@ -389,6 +390,7 @@ gen() {  # gen <case> [NAME=value ...]
     SOURCE_ROOT="$src" DOCFORGE_DIR="$root/tests/fixtures/docs-refresh" DOCFORGE_PYTHON=/usr/bin/python3 OUT_DIR="$work/gout" \
     DOCFORGE_API_KEY=provider-key-value GITHUB_TOKEN=ghs_decoy GH_TOKEN=ghs_decoy \
     PUSH_TOKEN=ghs_decoy ACTIONS_RUNTIME_TOKEN=decoy ACTIONS_ID_TOKEN_REQUEST_TOKEN=decoy PYTHONPATH="$work/hostile-py" \
+    LC_ALL=C "DECOY.DOTTED=decoy" "decoy-dashed=decoy" \
     "${settings[@]}" "$@" /bin/bash "$script" generate > "$work/$c.log" 2>&1 || rc=$?
 }
 gen g1 SOURCE_DIRS=$'.\nservices/api' OUTPUT_DIRS=$'docs\nservices/api/docs' DOCFORGE_ONLY=developer
@@ -410,7 +412,7 @@ for i, (r, sub) in enumerate(zip(runs, (".", "services/api"))):
     e = r["env"]
     assert e.get("DOCFORGE_API_KEY") == "provider-key-value", "the provider key did not reach docforge"
     assert "provider-key-value" not in " ".join(a), "the provider key is an argument"
-    extra = sorted(set(e) - {"PATH", "HOME", "LANG", "LC_ALL", "GITHUB_ACTION_PATH", "DOCFORGE_API_KEY", "LC_CTYPE", "PWD", "OLDPWD", "SHLVL", "_"})
+    extra = sorted(set(e) - {"PATH", "HOME", "LANG", "GITHUB_ACTION_PATH", "DOCFORGE_API_KEY", "LC_CTYPE"})
     assert not extra, f"docforge got {extra}"
     assert not any("decoy" in v for v in e.values()), "a token reached docforge"
     assert e["HOME"].startswith(tmp + "/") and not os.path.exists(e["HOME"]), "HOME is private and removed"
@@ -420,7 +422,7 @@ then bad "generate: what docforge was started with"; cat "$work/standin.log"
 elif [[ -n "$(git -C "$src" status --porcelain 2>/dev/null)" || -e "$src/docs" || -n "$(ls -A "$work/grt")" ]]; then
   bad "generate wrote into the checkout or left its work directory"
 else
-  echo "ok   generate: docforge once per root, --repo-path and an --output-dir outside the checkout; the key in its environment only, and no token, PYTHONPATH or other variable"
+  echo "ok   generate: docforge once per root, --repo-path and an --output-dir outside the checkout; the key in its environment only, and no token, PYTHONPATH, dotted name or other variable"
 fi
 gen g2 SOURCE_DIRS=services/api OUTPUT_DIRS=out DOCFORGE_CONFIG=custom.yml
 if [[ "$rc" != 0 ]] || ! grep -q '"--config", "custom.yml"' "$work/standin.log"; then bad "generate with config: exit $rc"; show g2
