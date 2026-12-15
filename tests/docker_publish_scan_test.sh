@@ -41,7 +41,7 @@ ins = call["inputs"]
 for name, want in (("scan_before_push", False), ("dry_run", False), ("scan_after_build", True),
                    ("fail_on_scan_findings", False), ("push_latest", False), ("tag_sha", False),
                    ("tag_branch", False), ("tag", ""), ("tag_suffix", ""), ("extra_tags", ""),
-                   ("publish_ref_pattern", "")):
+                   ("publish_ref_pattern", ""), ("push_on_pull_request", True)):
     if name not in ins:
         err(f"docker-multiarch.yml has no input {name}")
     elif ins[name].get("default") != want or ins[name].get("required"):
@@ -98,7 +98,8 @@ for s in p["steps"]:
 plan_env = steps[plan].get("env") or {}
 for k, v in (("TAG", "inputs.tag"), ("DRY_RUN", "inputs.dry_run"), ("PUBLISH_REF_PATTERN", "inputs.publish_ref_pattern"),
              ("REF", "github.ref"), ("HEAD_REF", "github.head_ref"), ("SHA", "github.sha"),
-             ("PUSH_LATEST", "inputs.push_latest"), ("EXTRA_TAGS", "inputs.extra_tags")):
+             ("PUSH_LATEST", "inputs.push_latest"), ("EXTRA_TAGS", "inputs.extra_tags"),
+             ("EVENT_NAME", "github.event_name"), ("PUSH_ON_PULL_REQUEST", "inputs.push_on_pull_request")):
     if plan_env.get(k) != "${{ " + v + " }}":
         err(f"the plan step's {k} is {plan_env.get(k)!r}")
     if f'{k}="${k}"' not in steps[plan]["run"]:
@@ -132,6 +133,8 @@ for name, registry in (("docker-hub-publish.yml", "docker.io"), ("artifactory-do
             err(f"{name}: docker-multiarch.yml has no input {k}")
     if c["inputs"]["fail_on_scan_findings"].get("default") is not True:
         err(f"{name}: fail_on_scan_findings does not default to true")
+    if (c["inputs"].get("push_on_pull_request") or {}).get("default") is not False:
+        err(f"{name}: push_on_pull_request does not default to false; a pull request would push")
     if c["inputs"]["dry_run"].get("default") is not False or c["inputs"]["push_latest"].get("default") is not False:
         err(f"{name}: dry_run or push_latest does not default to false")
     if j.get("secrets") != {"registry_token": "${{ secrets.registry_token }}"} or list(c.get("secrets") or {}) != ["registry_token"]:
@@ -191,6 +194,11 @@ expect_plan "a ref outside publish_ref_pattern is not pushed" 0 1.2.3 false TAG=
 expect_plan "a ref inside publish_ref_pattern is pushed" 0 1.2.3 true TAG=1.2.3 REF=refs/tags/1.2.3 'PUBLISH_REF_PATTERN=refs/heads/main|refs/tags/.*'
 expect_plan "publish_ref_pattern matches the whole ref" 0 1.2.3 false TAG=1.2.3 REF=refs/heads/main-old 'PUBLISH_REF_PATTERN=refs/heads/main|refs/tags/.*'
 expect_plan "dry_run wins over a matching ref" 0 1.2.3 false TAG=1.2.3 DRY_RUN=true REF=refs/heads/main PUBLISH_REF_PATTERN=refs/heads/main
+expect_plan "a pull request pushes by default, as before" 0 1.2.3 true TAG=1.2.3 REF=refs/pull/7/merge EVENT_NAME=pull_request
+expect_plan "a pull request with push_on_pull_request off is not pushed" 0 1.2.3 false TAG=1.2.3 REF=refs/pull/7/merge EVENT_NAME=pull_request PUSH_ON_PULL_REQUEST=false
+expect_plan "pull_request_target with push_on_pull_request off is not pushed" 0 1.2.3 false TAG=1.2.3 REF=refs/heads/main EVENT_NAME=pull_request_target PUSH_ON_PULL_REQUEST=false
+expect_plan "a push event with push_on_pull_request off is pushed" 0 1.2.3 true TAG=1.2.3 REF=refs/heads/main EVENT_NAME=push PUSH_ON_PULL_REQUEST=false
+expect_plan "push_on_pull_request that is not a boolean is refused" 2 "" "" TAG=1.2.3 EVENT_NAME=pull_request PUSH_ON_PULL_REQUEST=no
 expect_plan "no tag on a branch that is not release/X.Y.Z is refused" 2 "" "" REF=refs/heads/main REF_NAME=main REF_TYPE=branch
 expect_plan "release/ with no version is refused" 2 "" "" REF_NAME=release/next REF_TYPE=branch
 expect_plan "a tag that is not a version is refused" 2 "" "" REF_NAME=nightly REF_TYPE=tag
@@ -246,6 +254,11 @@ mk_layout() {  # mk_layout multi|noimg|single
       printf '{"schemaVersion":2,"mediaType":"%s","manifests":[{"mediaType":"%s","digest":"sha256:%s","size":1,"annotations":{"vnd.docker.reference.type":"attestation-manifest"},"platform":{"architecture":"unknown","os":"unknown"}}]}' \
         "$I" "$M" "$t" > "$work/blob.in"
       x="$(blob)"; top "$I" "$x"; mv "$work/build" "$work/noimg" ;;
+    unknown)
+      a="$(image amd64)"; t="$(image hidden)"
+      printf '{"schemaVersion":2,"mediaType":"%s","manifests":[{"mediaType":"%s","digest":"sha256:%s","size":1,"platform":{"architecture":"amd64","os":"linux"}},{"mediaType":"%s","digest":"sha256:%s","size":1,"platform":{"architecture":"unknown","os":"unknown"}}]}' \
+        "$I" "$M" "$a" "$M" "$t" > "$work/blob.in"
+      x="$(blob)"; top "$I" "$x"; mv "$work/build" "$work/unknown" ;;
     single)
       x="$(image only)"; echo "$x" > "$work/digest.single"
       top "$M" "$x"; mv "$work/build" "$work/single" ;;
@@ -254,6 +267,7 @@ mk_layout() {  # mk_layout multi|noimg|single
 }
 mk_layout multi
 mk_layout single
+mk_layout unknown
 
 # The stub Trivy: one line of argv per call, then the manifest digest of the
 # layout it was given. STUB_FIND: a digest that has findings (the exit code
@@ -308,6 +322,12 @@ while IFS= read -r line; do
 done < "$TRIVY_LOG"
 if [[ "$flags_ok" == 1 && -s "$TRIVY_LOG" ]]; then ok "scan: Trivy runs offline, without telemetry, for vulnerabilities only"; else bad "scan: Trivy flags"; fi
 
+# An unknown/unknown manifest is skipped only as the attestation buildx
+# marks: one without the annotation would be pushed and never scanned.
+rc="$(run_scan "$work/unknown")"
+if [[ "$rc" == 1 ]] && grep -q "unknown/unknown" "$work/log"; then
+  ok "scan: an unknown/unknown manifest that is not an attestation is refused"
+else bad "scan: unannotated unknown/unknown manifest (rc=$rc)"; sed 's/^/     /' "$work/log"; fi
 # The finding is in the second platform only: a scan of the layout as a whole
 # reads the first image and would pass.
 rc="$(run_scan "$work/multi" "STUB_FIND=$arm")"

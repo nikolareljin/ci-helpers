@@ -6894,7 +6894,8 @@ request from one, or an `X.Y.Z` or `vX.Y.Z` tag; any other ref fails.
 `tag_suffix` is appended to it. `push_latest`, `tag_sha`, `tag_branch` and
 `extra_tags` add tags for the same image. `push` starts only when `build`
 passed and planned a push: `dry_run`, or a `github.ref` that
-`publish_ref_pattern` does not match as a whole, builds and scans, uploads
+`publish_ref_pattern` does not match as a whole, or a pull request with
+`push_on_pull_request: false`, builds and scans, uploads
 no layout and pushes nothing, and `pushed` is `false`.
 
 With `scan_before_push`, `build` installs the Trivy release pinned in
@@ -6949,6 +6950,7 @@ Inputs:
 | `tag_sha` | no | `false` | Also push `sha-<first 7 characters of github.sha>` |
 | `tag_branch` | no | `false` | Also push the branch name, each character outside `A-Z a-z 0-9 _ . -` replaced by a hyphen |
 | `publish_ref_pattern` | no | `""` | Extended regular expression matched against the whole of `github.ref`; on any other ref nothing is pushed. Empty: every ref pushes |
+| `push_on_pull_request` | no | `true` | `false`: a `pull_request` or `pull_request_target` run builds and scans and pushes nothing |
 | `dry_run` | no | `false` | Build, and scan with `scan_before_push`; no layout upload, no login and no push |
 | `registry` | no | `ghcr.io` | Container registry host |
 | `registry_username` | no | `""` (falls back to `github.actor`) | Registry login username |
@@ -7006,9 +7008,10 @@ warning and pushes.
 
 The workflow has no trigger of its own. The caller's `on:` decides which
 branches and tags run it; `publish_ref_pattern` decides which of those runs
-push, and the others build and scan only. A run on `pull_request` pushes
-like any other, the image of the merge commit under the tag of the head
-branch: give it `dry_run` or a `publish_ref_pattern` unless that is wanted.
+push, and the others build and scan only. A `pull_request` or
+`pull_request_target` run builds and scans and pushes nothing unless
+`push_on_pull_request` is `true`; then it pushes the image of the merge
+commit under the tag of the head branch.
 
 The calling job grants `contents: read` and `packages: write`: the `push`
 job declares `packages: write`, and GitHub refuses a caller that grants
@@ -7024,6 +7027,7 @@ Inputs:
 - `tag_branch` (boolean, default `false`) - also push the branch name (a pull request's head branch), each character outside `A-Z a-z 0-9 _ . -` replaced by a hyphen
 - `extra_tags` (string, default `""`) - more tags for the same image, separated by commas or line breaks
 - `publish_ref_pattern` (string, default `""`) - an extended regular expression matched against the whole of `github.ref`, such as `refs/heads/main|refs/tags/.*`. On any other ref the image is built and scanned and nothing is pushed. Empty: every ref pushes
+- `push_on_pull_request` (boolean, default `false`) - `true`: a `pull_request` or `pull_request_target` run pushes too. Off: it builds and scans and pushes nothing
 - `dry_run` (boolean, default `false`) - build and scan; no image layout uploaded, no registry login and no push
 - `dockerfile` (string, default `""`) - the Dockerfile, as `docker build --file` takes it: a path from the repository root, not from `context`. Empty: `Dockerfile` in `context`
 - `context` (string, default `.`)
@@ -7161,7 +7165,7 @@ Inputs of its own:
 
 Inputs shared with `docker-hub-publish.yml`, same types, defaults and
 meaning: `tag`, `tag_suffix`, `push_latest`, `tag_sha`, `tag_branch`,
-`extra_tags`, `publish_ref_pattern`, `dry_run`, `dockerfile`, `context`,
+`extra_tags`, `publish_ref_pattern`, `push_on_pull_request`, `dry_run`, `dockerfile`, `context`,
 `build_args`, `platforms`, `registry_username`, `scan_severity`,
 `fail_on_scan_findings`, `fetch_depth`, `runner`, `push_runner`.
 

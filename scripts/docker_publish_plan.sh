@@ -18,6 +18,9 @@
 #                        A-Z a-z 0-9 _ . - replaced by `-`.
 #   EXTRA_TAGS           More tags, separated by commas or line breaks.
 #   DRY_RUN              true: push=false.
+#   EVENT_NAME           The event that started the run.
+#   PUSH_ON_PULL_REQUEST false: a pull_request or pull_request_target run
+#                        gives push=false (default true).
 #   PUBLISH_REF_PATTERN  An extended regular expression. Not empty and REF
 #                        does not match it as a whole: push=false.
 #   REF                  The full ref, e.g. refs/heads/release/1.2.3.
@@ -51,7 +54,7 @@ set -euo pipefail
 
 # This script's own variables first: one the caller exported under the same
 # name would stay exported and hand its value to every child.
-unset -v branch dry_run extra joined name pattern primary push push_latest rc reason seen t tag_branch tag_re
+unset -v branch dry_run event extra push_on_pr joined name pattern primary push push_latest rc reason seen t tag_branch tag_re
 unset -v tag_sha tags version version_re
 unset -v LC_ALL
 
@@ -64,12 +67,12 @@ matches() { [[ "$1" =~ $2 ]]; }
 tag_re='^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$'
 version_re='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
 
-for name in TAG TAG_SUFFIX REF REF_NAME REF_TYPE HEAD_REF SHA PUBLISH_REF_PATTERN; do
+for name in TAG TAG_SUFFIX REF REF_NAME REF_TYPE HEAD_REF SHA PUBLISH_REF_PATTERN EVENT_NAME; do
   [[ "${!name:-}" != *$'\n'* && "${!name:-}" != *$'\r'* ]] || die "$name holds a line break."
 done
 # A boolean input arrives as true or false; empty is false. Anything else is
 # refused, not read as false: `DRY_RUN=yes` would push.
-for name in PUSH_LATEST TAG_SHA TAG_BRANCH DRY_RUN; do
+for name in PUSH_LATEST TAG_SHA TAG_BRANCH DRY_RUN PUSH_ON_PULL_REQUEST; do
   case "${!name:-}" in
     true|false|"") ;;
     *) die "$name is '${!name}', not true or false." ;;
@@ -79,6 +82,8 @@ push_latest="${PUSH_LATEST:-false}"
 tag_sha="${TAG_SHA:-false}"
 tag_branch="${TAG_BRANCH:-false}"
 dry_run="${DRY_RUN:-false}"
+push_on_pr="${PUSH_ON_PULL_REQUEST:-true}"
+event="${EVENT_NAME:-}"
 
 # The branch this run is about: a pull request's head, else the ref itself.
 branch=""
@@ -119,7 +124,7 @@ if [[ "$tag_branch" == true ]]; then
   tags+=("$t")
 fi
 # Commas and line breaks both separate; blanks around a tag are dropped.
-extra="$(printf '%s' "${EXTRA_TAGS:-}" | tr ',\r' '\n\n')"
+extra="$(printf '%s' "${EXTRA_TAGS:-}" | tr ',\r' '\n')"
 while IFS= read -r t || [[ -n "$t" ]]; do
   t="${t#"${t%%[![:space:]]*}"}"; t="${t%"${t##*[![:space:]]}"}"
   if [[ -n "$t" ]]; then tags+=("$t"); fi
@@ -138,6 +143,8 @@ push=true
 reason=""
 if [[ "$dry_run" == true ]]; then
   push=false; reason="dry_run is on"
+elif [[ "$push_on_pr" == false && ( "$event" == pull_request || "$event" == pull_request_target ) ]]; then
+  push=false; reason="the run is a $event event and push_on_pull_request is off"
 elif [[ -n "${PUBLISH_REF_PATTERN:-}" ]]; then
   # Anchored at both ends: `refs/heads/main` does not match refs/heads/main-old.
   pattern="^(${PUBLISH_REF_PATTERN})\$"

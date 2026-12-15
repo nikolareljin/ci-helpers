@@ -75,6 +75,11 @@ on:
       publish_ref_pattern:
         type: string
         default: ""
+      # true: a pull_request or pull_request_target run pushes too. Off by
+      # default: a pull request builds and scans and pushes nothing.
+      push_on_pull_request:
+        type: boolean
+        default: false
       # true: build and scan; no image layout uploaded, no registry login
       # and no push.
       dry_run:
@@ -162,6 +167,7 @@ jobs:
       tag_branch: ${{ inputs.tag_branch }}
       extra_tags: ${{ inputs.extra_tags }}
       publish_ref_pattern: ${{ inputs.publish_ref_pattern }}
+      push_on_pull_request: ${{ inputs.push_on_pull_request }}
       dry_run: ${{ inputs.dry_run }}
       dockerfile: ${{ inputs.dockerfile }}
       context: ${{ inputs.context }}

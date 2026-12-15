@@ -135,8 +135,10 @@ elif kind in INDEX:
         # platform unknown/unknown with this annotation. It is not an image.
         if ann.get("vnd.docker.reference.type") == "attestation-manifest":
             continue
+        # Without that annotation an unknown/unknown manifest is refused, not
+        # skipped: skipped, it would be pushed and never scanned.
         if plat.get("os") == "unknown" and plat.get("architecture") == "unknown":
-            continue
+            sys.exit("the image index holds an unknown/unknown manifest that is not an attestation")
         if c.get("mediaType") not in IMAGE:
             sys.exit(f"the image index holds a manifest of type {c.get('mediaType')!r}")
         os_, arch, var = word(plat.get("os")), word(plat.get("architecture")), plat.get("variant")

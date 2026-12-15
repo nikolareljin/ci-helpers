@@ -50,6 +50,10 @@ on:
         description: "An extended regular expression matched against the whole of github.ref (e.g. refs/heads/main|refs/tags/.*). On any other ref the image is built and scanned and nothing is pushed. Empty: every ref pushes"
         type: string
         default: ""
+      push_on_pull_request:
+        description: "false: a pull_request or pull_request_target run builds, and scans with scan_before_push, and pushes nothing. The default true keeps the earlier behaviour"
+        type: boolean
+        default: true
       dry_run:
         description: Build, and scan with scan_before_push, but upload no image layout, log in to no registry and push nothing
         type: boolean
@@ -208,6 +212,8 @@ jobs:
           EXTRA_TAGS: ${{ inputs.extra_tags }}
           DRY_RUN: ${{ inputs.dry_run }}
           PUBLISH_REF_PATTERN: ${{ inputs.publish_ref_pattern }}
+          PUSH_ON_PULL_REQUEST: ${{ inputs.push_on_pull_request }}
+          EVENT_NAME: ${{ github.event_name }}
           REF: ${{ github.ref }}
           REF_NAME: ${{ github.ref_name }}
           REF_TYPE: ${{ github.ref_type }}
@@ -236,7 +242,7 @@ jobs:
         run: |
           set +xv
           case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function is in the environment; nothing runs."; exit 1 ;; esac
-          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 STEP_PATH="$PATH" LIB="$LIB" LIB_HASH="$LIB_HASH" TAG="$TAG" TAG_SUFFIX="$TAG_SUFFIX" PUSH_LATEST="$PUSH_LATEST" TAG_SHA="$TAG_SHA" TAG_BRANCH="$TAG_BRANCH" EXTRA_TAGS="$EXTRA_TAGS" DRY_RUN="$DRY_RUN" PUBLISH_REF_PATTERN="$PUBLISH_REF_PATTERN" REF="$REF" REF_NAME="$REF_NAME" REF_TYPE="$REF_TYPE" HEAD_REF="$HEAD_REF" SHA="$SHA" GITHUB_OUTPUT="$GITHUB_OUTPUT" GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_TOOL_CACHE="$RUNNER_TOOL_CACHE" CI="$CI" \
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 STEP_PATH="$PATH" LIB="$LIB" LIB_HASH="$LIB_HASH" TAG="$TAG" TAG_SUFFIX="$TAG_SUFFIX" PUSH_LATEST="$PUSH_LATEST" TAG_SHA="$TAG_SHA" TAG_BRANCH="$TAG_BRANCH" EXTRA_TAGS="$EXTRA_TAGS" DRY_RUN="$DRY_RUN" PUBLISH_REF_PATTERN="$PUBLISH_REF_PATTERN" PUSH_ON_PULL_REQUEST="$PUSH_ON_PULL_REQUEST" EVENT_NAME="$EVENT_NAME" REF="$REF" REF_NAME="$REF_NAME" REF_TYPE="$REF_TYPE" HEAD_REF="$HEAD_REF" SHA="$SHA" GITHUB_OUTPUT="$GITHUB_OUTPUT" GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_TOOL_CACHE="$RUNNER_TOOL_CACHE" CI="$CI" \
             /bin/bash --noprofile --norc -euo pipefail -c "$(/bin/cat <<'CI_HELPERS_RUN'
           [[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }
           [[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || { echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }
