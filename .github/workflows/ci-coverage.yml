@@ -1,8 +1,8 @@
 name: ci-helpers-ci-coverage
-# The CI engine a language preset calls in place of ci.yml when its caller
-# sets `coverage_upload: true`: the same toolchains, the same command steps
-# in the same order, and after them the coverage reports named by
-# `coverage_files` saved as an artifact for coverage-upload.yml.
+# The CI engine the coverage presets (node-coverage.yml and the others)
+# call where the plain presets call ci.yml: the same toolchains, the same
+# command steps in the same order, and after them the coverage reports named
+# by `coverage_files` saved as an artifact for coverage-upload.yml.
 #
 # It is its own workflow because of what follows it. The preset's next job
 # holds the Codecov token and sends this job's artifact, and a job that
@@ -20,8 +20,8 @@ name: ci-helpers-ci-coverage
 # are copied, to a directory outside the checkout, and that copy passes the
 # publication check before it is uploaded for one day.
 #
-# Node, Java, .NET, Python, Go and Rust only: the toolchains of the presets
-# that have `coverage_upload`.
+# Node, Java, .NET, Python, Go and Rust only: the toolchains of the
+# coverage presets.
 on:
   workflow_call:
     inputs:

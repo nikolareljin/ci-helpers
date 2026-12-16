@@ -61,49 +61,9 @@ on:
       run_audit:
         type: boolean
         default: false
-      # true: the test run's coverage reports go to Codecov through
-      # coverage-upload.yml. Off by default, and nothing changes for a caller
-      # that leaves it off. With it on:
-      #   - the commands run in ci-coverage.yml, the same steps as ci.yml
-      #     with every dependency cache off (`cache` is not read): the next
-      #     job holds the Codecov token, and a job that feeds one restores
-      #     no cache. The check keeps its name, `ci / ci`;
-      #   - the reports named by `coverage_files` are saved as an artifact
-      #     for one day, and a `coverage` job sends them with the pinned
-      #     Codecov CLI. The token reaches that job only, never the job
-      #     that runs the commands;
-      #   - with no `codecov_token` (a pull request from a fork, a
-      #     Dependabot run) the `coverage` job writes a notice and passes.
-      # The default commands write no coverage report: set `test_command`
-      # to one that does.
-      coverage_upload:
-        type: boolean
-        default: false
-      # The reports the commands write, relative to working_directory, one
-      # per line or comma-separated, such as coverage.xml:
-      # letters, digits, `.`, `_`, `/` and `-`. Each is a path, not a glob and
-      # not shell: absolute paths, `..` and symlinks are refused, and a report
-      # that was not written fails the job. Required with coverage_upload, at
-      # most 50.
-      coverage_files:
-        type: string
-        default: ""
-    secrets:
-      codecov_token:
-        description: >
-          The repository upload token from Codecov, read only with
-          coverage_upload. Pass it by name, never with `secrets: inherit`.
-          Not required: when it is unset or empty the coverage job writes a
-          notice and passes without uploading anything.
-        required: false
-    outputs:
-      coverage_uploaded:
-        description: "`true` when Codecov took the coverage upload, else `false`."
-        value: ${{ jobs.coverage.outputs.uploaded || 'false' }}
 
 jobs:
   ci:
-    if: ${{ !inputs.coverage_upload }}
     permissions:
       contents: read
     uses: ./.github/workflows/ci.yml
@@ -123,47 +83,6 @@ jobs:
       timeout_minutes: ${{ inputs.timeout_minutes }}
       submodules: ${{ inputs.submodules }}
       cache: ${{ inputs.cache }}
-
-  # coverage_upload: the same commands in the engine without caches, which
-  # saves the reports as an artifact. Named `ci`, so the check is still
-  # `ci / ci`. It holds no secret.
-  ci-coverage:
-    name: ci
-    if: ${{ inputs.coverage_upload }}
-    permissions:
-      contents: read
-    uses: ./.github/workflows/ci-coverage.yml
-    with:
-      runner: ${{ inputs.runner }}
-      working_directory: ${{ inputs.working_directory }}
-      concurrency_key: ${{ inputs.concurrency_key }}
-      fetch_depth: ${{ inputs.fetch_depth }}
-      python_version: ${{ inputs.python_version }}
-      install_command: ${{ inputs.install_command }}
-      lint_command: ${{ inputs.lint_command }}
-      test_command: ${{ inputs.test_command }}
-      build_command: ${{ inputs.build_command }}
-      e2e_command: ${{ inputs.e2e_command }}
-      docker_command: ${{ inputs.docker_command }}
-      extra_command: ${{ inputs.extra_command }}
-      timeout_minutes: ${{ inputs.timeout_minutes }}
-      submodules: ${{ inputs.submodules }}
-      coverage_files: ${{ inputs.coverage_files }}
-
-  # The one job that holds the Codecov token. It checks out nothing of the
-  # caller's and runs none of its code: the reports are data from the
-  # artifact. No token: a notice, and the job passes.
-  coverage:
-    needs: ci-coverage
-    if: ${{ inputs.coverage_upload }}
-    permissions:
-      contents: read
-    uses: ./.github/workflows/coverage-upload.yml
-    with:
-      artifact_name: ${{ needs.ci-coverage.outputs.artifact }}
-      files: ${{ inputs.coverage_files }}
-    secrets:
-      codecov_token: ${{ secrets.codecov_token }}
 
   audit:
     if: ${{ inputs.run_audit }}

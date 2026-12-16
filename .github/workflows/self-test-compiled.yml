@@ -382,20 +382,10 @@ jobs:
           resolve() {
             local out="${RUNNER_TEMP}/resolve-out"
             : > "$out"
-            MODULES="$1" WORKDIR="${2:-.}" COVERAGE_UPLOAD="${3:-false}" \
-              GITHUB_OUTPUT="$out" bash "$script" >/dev/null 2>&1 || return 1
+            MODULES="$1" WORKDIR="${2:-.}" GITHUB_OUTPUT="$out" \
+              bash "$script" >/dev/null 2>&1 || return 1
             sed -n 's/^modules=//p' "$out"
           }
-
-          # coverage_upload with modules is refused, for a value that resolves
-          # without it. The first call fails this step if the resolver stops
-          # for any other reason, such as a variable the step no longer sets.
-          test "$(resolve '["api"]' . false)" = '["api"]' || {
-            echo "::error::resolver refused [\"api\"] with coverage_upload off"; exit 1
-          }
-          if resolve '["api"]' . true >/dev/null 2>&1; then
-            echo "::error::resolver accepted modules with coverage_upload"; exit 1
-          fi
 
           # Each of these must fail loudly. A value that resolved to nothing
           # would expand to a zero-leg matrix, which reports as a skipped job,
@@ -823,6 +813,86 @@ jobs:
       working_directory: tests/fixtures/rust-crate
       concurrency_key: rust-audits-when-asked
       run_audit: true
+
+  # The coverage presets of the compiled languages, as a pull request from a
+  # fork runs them: no token is passed. Each runs its toolchain through
+  # ci-coverage.yml, the report is staged and uploaded as an artifact, and
+  # the coverage job writes a notice and passes with nothing sent.
+  # compiled-coverage-sends-nothing reads the outputs. Go writes a real
+  # profile; the other commands write the report themselves, because what is
+  # under test is the preset, not a coverage tool. The node, react and
+  # python legs, the engine and the wiring test are in self-test-web.yml.
+  go-coverage-without-token:
+    uses: ./.github/workflows/go-coverage.yml
+    with:
+      working_directory: tests/fixtures/go-modules/api
+      concurrency_key: go-coverage-without-token
+      coverage_files: coverage.out
+      test_command: go test -coverprofile=coverage.out ./...
+      extra_command: >-
+        grep -q '^mode: ' coverage.out
+        && echo "go test wrote the cover profile"
+
+  rust-coverage-without-token:
+    uses: ./.github/workflows/rust-coverage.yml
+    with:
+      working_directory: tests/fixtures/rust-crate
+      concurrency_key: rust-coverage-without-token
+      coverage_files: target/lcov.info
+      test_command: >-
+        cargo test
+        && printf 'TN:\nSF:src/lib.rs\nend_of_record\n' > target/lcov.info
+
+  java-coverage-without-token:
+    uses: ./.github/workflows/java-coverage.yml
+    with:
+      working_directory: tests/fixtures/jvm-maven
+      java_version: "21"
+      concurrency_key: java-coverage-without-token
+      coverage_files: target/jacoco.xml
+      test_command: >-
+        mvn -B test
+        && printf '<report name="jvm-maven-fixture"></report>\n' > target/jacoco.xml
+      extra_command: >-
+        test -f target/jvm-maven-fixture-0.0.1.jar
+        && echo "the Maven build ran after the tests"
+
+  # `project` with a caller's test_command: lint and build still take the
+  # project, and the guard job runs before the engine.
+  csharp-coverage-without-token:
+    uses: ./.github/workflows/csharp-coverage.yml
+    with:
+      working_directory: tests/fixtures/csharp-project
+      project: Solution.sln
+      concurrency_key: csharp-coverage-without-token
+      coverage_files: obj/coverage.cobertura.xml
+      test_command: >-
+        dotnet restore Solution.sln && dotnet test Solution.sln
+        && printf '<coverage line-rate="1" branch-rate="0" version="1" timestamp="0"></coverage>\n' > obj/coverage.cobertura.xml
+
+  compiled-coverage-sends-nothing:
+    needs:
+      - go-coverage-without-token
+      - rust-coverage-without-token
+      - java-coverage-without-token
+      - csharp-coverage-without-token
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: No token is not a failure, and nothing is reported as sent
+        shell: bash
+        env:
+          GO_UPLOADED: ${{ needs.go-coverage-without-token.outputs.coverage_uploaded }}
+          RUST_UPLOADED: ${{ needs.rust-coverage-without-token.outputs.coverage_uploaded }}
+          JAVA_UPLOADED: ${{ needs.java-coverage-without-token.outputs.coverage_uploaded }}
+          CSHARP_UPLOADED: ${{ needs.csharp-coverage-without-token.outputs.coverage_uploaded }}
+        run: |
+          set -euo pipefail
+          fail=0
+          for got in "go:${GO_UPLOADED}" "rust:${RUST_UPLOADED}" "java:${JAVA_UPLOADED}" "csharp:${CSHARP_UPLOADED}"; do
+            [[ "${got#*:}" == false ]] || { echo "::error::${got%%:*}-coverage.yml reported coverage_uploaded='${got#*:}' with no token"; fail=1; }
+          done
+          exit "$fail"
 
   rust-scan-defaults-can-pass:
     uses: ./.github/workflows/rust-scan.yml
@@ -1664,6 +1734,11 @@ jobs:
       - java-defaults-can-pass
       - jvm-refuses-what-it-must
       - matrix-ci-java
+      - go-coverage-without-token
+      - rust-coverage-without-token
+      - java-coverage-without-token
+      - csharp-coverage-without-token
+      - compiled-coverage-sends-nothing
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

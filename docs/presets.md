@@ -140,17 +140,18 @@ jobs:
 
 ## Coverage upload
 
-Workflows: `.github/workflows/node.yml`, `.github/workflows/react.yml`,
-`.github/workflows/python.yml`, `.github/workflows/go.yml`,
-`.github/workflows/rust.yml`, `.github/workflows/java.yml`,
-`.github/workflows/csharp.yml`
+Workflows: `.github/workflows/node-coverage.yml`,
+`.github/workflows/react-coverage.yml`,
+`.github/workflows/python-coverage.yml`,
+`.github/workflows/go-coverage.yml`, `.github/workflows/rust-coverage.yml`,
+`.github/workflows/java-coverage.yml`,
+`.github/workflows/csharp-coverage.yml`
 
-These presets send the coverage reports of the test run to Codecov when
-asked. It is off by default, and a caller that leaves it off gets the same
-jobs as without it.
+Each is the language preset of the same name (`node.yml` for
+`node-coverage.yml`) with the coverage reports of the test run sent to
+Codecov. It takes the same inputs with the same defaults, plus:
 
-- `coverage_upload` (boolean, default `false`) - `true` adds the two jobs below
-- `coverage_files` (string, default `""`) - the reports the commands write, relative to `working_directory`, one per line or comma-separated. Each is a path, not a glob, of letters, digits, `.`, `_`, `/` and `-`. Required with `coverage_upload`, at most 50
+- `coverage_files` (string, required) - the reports the commands write, relative to `working_directory`, one per line or comma-separated. Each is a path, not a glob, of letters, digits, `.`, `_`, `/` and `-`. At least one, at most 50
 
 Secret, optional. Pass it by name, never with `secrets: inherit`:
 
@@ -159,40 +160,49 @@ Secret, optional. Pass it by name, never with `secrets: inherit`:
 Output: `coverage_uploaded` (`true` when Codecov took the upload, else
 `false`).
 
-With `coverage_upload: true` the preset runs these jobs in place of its
-usual one:
+To upload coverage, call `node-coverage.yml` where the workflow called
+`node.yml`: `with:` stays as it is, plus `coverage_files`. The plain presets
+have no coverage input. GitHub loads the workflow behind every job of a
+called workflow before the run starts, skipped jobs included, so the
+coverage jobs are in presets of their own and a caller of `node.yml` loads
+none of them.
 
 | Job | Holds | Does |
 |---|---|---|
 | `ci` | `contents: read`, no secret | Calls [`ci-coverage.yml`](workflows.md#ci-coverageyml): the same toolchain and the same command steps as `ci.yml`, then the reports named by `coverage_files` saved as an artifact for one day |
 | `coverage` | `contents: read`; one step is handed `codecov_token` | Calls [`coverage-upload.yml`](workflows.md#coverage-uploadyml) with that artifact. It checks out nothing of the caller's and runs none of its code |
 
-The token never reaches the job that runs the commands. The check is still
-named `ci / ci`, so a ruleset that requires it needs no change.
+The token never reaches the job that runs the commands. The check is named
+`ci / ci`, as with the plain preset, so a ruleset that requires it needs no
+change. A preset with `run_audit` keeps its `audit` job, and
+`csharp-coverage.yml` keeps the `project` check.
 
-What changes with it on:
+What differs from the plain preset:
 
-- No dependency cache is restored, and `cache` is not read. The `coverage`
-  job holds a secret and sends what the `ci` job saved, and a job that
-  feeds one restores no cache (see [Cache Trust](SECURITY.md#cache-trust)).
-  Dependencies are downloaded on every run.
+- No dependency cache is restored. `cache` is accepted and not read. The
+  `coverage` job holds a secret and sends what the `ci` job saved, and a
+  job that feeds one restores no cache (see
+  [Cache Trust](SECURITY.md#cache-trust)). Dependencies are downloaded on
+  every run.
 - A report that was not written fails the `ci` job, and so does a report
   that is a symlink, is reached through one, is empty, is over 100 MiB or
   resolves outside `working_directory`.
 - The reports pass the publication check before they are uploaded as an
   artifact.
+- `go-coverage.yml` refuses `modules`: the run fails before any command.
+  Call it once per module, with `working_directory`.
 
 The default commands write no coverage report. Set `test_command` to one
 that does, and name the file it writes:
 
 | Preset | A `test_command` that writes a report | `coverage_files` |
 |---|---|---|
-| `node.yml`, `react.yml` | `npm ci && node --test --experimental-test-coverage --test-reporter=lcov --test-reporter-destination=lcov.info` | `lcov.info` |
-| `python.yml` | `pytest --cov --cov-report=xml` (with `pytest-cov`) | `coverage.xml` |
-| `go.yml` | `go test -coverprofile=coverage.out ./...` | `coverage.out` |
-| `rust.yml` | `cargo llvm-cov --lcov --output-path lcov.info` (with `cargo-llvm-cov`) | `lcov.info` |
-| `java.yml` | `mvn -B verify` (with the JaCoCo plugin's `report` goal) | `target/site/jacoco/jacoco.xml` |
-| `csharp.yml` | `dotnet test /p:CollectCoverage=true /p:CoverletOutputFormat=cobertura /p:CoverletOutput=./coverage.cobertura.xml` (with `coverlet.msbuild`) | the path of that file under the test project |
+| `node-coverage.yml`, `react-coverage.yml` | `npm ci && node --test --experimental-test-coverage --test-reporter=lcov --test-reporter-destination=lcov.info` | `lcov.info` |
+| `python-coverage.yml` | `pytest --cov --cov-report=xml` (with `pytest-cov`) | `coverage.xml` |
+| `go-coverage.yml` | `go test -coverprofile=coverage.out ./...` | `coverage.out` |
+| `rust-coverage.yml` | `cargo llvm-cov --lcov --output-path lcov.info` (with `cargo-llvm-cov`) | `lcov.info` |
+| `java-coverage.yml` | `mvn -B verify` (with the JaCoCo plugin's `report` goal) | `target/site/jacoco/jacoco.xml` |
+| `csharp-coverage.yml` | `dotnet test /p:CollectCoverage=true /p:CoverletOutputFormat=cobertura /p:CoverletOutput=./coverage.cobertura.xml` (with `coverlet.msbuild`) | the path of that file under the test project |
 
 A tool that writes into a directory it names itself (a timestamp, a GUID)
 needs a copy to a fixed path at the end of `test_command`: `coverage_files`
@@ -202,18 +212,14 @@ Codecov matches a report to the repository by the paths inside it. With a
 `working_directory` other than `.`, write the report with paths relative
 to the repository root, or map them with `fixes` in `codecov.yml`.
 
-`go.yml` refuses `coverage_upload` together with `modules`: call the preset
-once per module, with `working_directory`.
-
 ```yaml
 jobs:
   ci:
     permissions:
       contents: read
-    uses: nikolareljin/ci-helpers/.github/workflows/python.yml@production
+    uses: nikolareljin/ci-helpers/.github/workflows/python-coverage.yml@production
     with:
       test_command: "python -m pip install pytest pytest-cov && pytest --cov --cov-report=xml"
-      coverage_upload: true
       coverage_files: coverage.xml
     secrets:
       codecov_token: ${{ secrets.CODECOV_TOKEN }}

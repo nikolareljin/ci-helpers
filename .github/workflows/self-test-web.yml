@@ -1536,17 +1536,17 @@ jobs:
         && test -f dist/bundle.js
         && echo "one install, and every step still ran"
 
-  # coverage_upload on a preset, as a pull request from a fork runs it: no
-  # token is passed. The commands run in ci-coverage.yml (the marks prove
-  # it), the report Node's own lcov reporter wrote is staged and uploaded as
-  # an artifact, and the coverage job writes a notice and passes with
-  # nothing sent. preset-coverage-sends-nothing reads the output.
-  node-coverage-upload-without-token:
-    uses: ./.github/workflows/node.yml
+  # The coverage presets, as a pull request from a fork runs them: no token
+  # is passed. The commands run in ci-coverage.yml (the marks prove it), the
+  # report Node's own lcov reporter wrote is staged and uploaded as an
+  # artifact, and the coverage job writes a notice and passes with nothing
+  # sent. preset-coverage-sends-nothing reads the outputs. The go, rust,
+  # java and csharp presets have their legs in self-test-compiled.yml.
+  node-coverage-without-token:
+    uses: ./.github/workflows/node-coverage.yml
     with:
       working_directory: tests/fixtures/node-app
-      concurrency_key: node-coverage-upload-without-token
-      coverage_upload: true
+      concurrency_key: node-coverage-without-token
       coverage_files: lcov.info
       test_command: >-
         npm ci && node --test --experimental-test-coverage
@@ -1555,6 +1555,34 @@ jobs:
         test -f .marks/lint && test -f .marks/test && test -f .marks/build
         && test -s lcov.info
         && echo "lint, test and build all ran, and the report was written"
+
+  react-coverage-without-token:
+    uses: ./.github/workflows/react-coverage.yml
+    with:
+      working_directory: tests/fixtures/node-app
+      concurrency_key: react-coverage-without-token
+      coverage_files: lcov.info
+      test_command: >-
+        npm ci && node --test --experimental-test-coverage
+        --test-reporter=lcov --test-reporter-destination=lcov.info
+      extra_command: >-
+        test -f .marks/lint && test -f .marks/test && test -f .marks/build
+        && test -s lcov.info
+        && echo "lint, test and build all ran, and the report was written"
+
+  # The Python toolchain through the engine. The command writes the report
+  # itself: what is under test is the preset, not a coverage tool.
+  python-coverage-without-token:
+    uses: ./.github/workflows/python-coverage.yml
+    with:
+      working_directory: tests/fixtures/python-install
+      python_version: "3.13"
+      concurrency_key: python-coverage-without-token
+      coverage_files: coverage.xml
+      lint_command: "python -c 'print(\"lint overridden; install must still have run\")'"
+      test_command: >-
+        python -m pip install pytest && python -m pytest -q
+        && printf '<coverage line-rate="1" branch-rate="0" version="1" timestamp="0"></coverage>\n' > coverage.xml
 
   # The engine on its own, then its artifact through coverage-upload.yml as
   # a dry run: the artifact is downloaded and the report is found at its
@@ -1592,7 +1620,9 @@ jobs:
 
   preset-coverage-sends-nothing:
     needs:
-      - node-coverage-upload-without-token
+      - node-coverage-without-token
+      - react-coverage-without-token
+      - python-coverage-without-token
       - preset-coverage-engine
       - preset-coverage-engine-on-windows
       - preset-coverage-dry-run
@@ -1606,7 +1636,9 @@ jobs:
           WINDOWS_ARTIFACT: ${{ needs.preset-coverage-engine-on-windows.outputs.artifact }}
           DRY_FILES: ${{ needs.preset-coverage-dry-run.outputs.files }}
           DRY_UPLOADED: ${{ needs.preset-coverage-dry-run.outputs.uploaded }}
-          NO_TOKEN_UPLOADED: ${{ needs.node-coverage-upload-without-token.outputs.coverage_uploaded }}
+          NODE_UPLOADED: ${{ needs.node-coverage-without-token.outputs.coverage_uploaded }}
+          REACT_UPLOADED: ${{ needs.react-coverage-without-token.outputs.coverage_uploaded }}
+          PYTHON_UPLOADED: ${{ needs.python-coverage-without-token.outputs.coverage_uploaded }}
         run: |
           set -euo pipefail
           export LC_ALL=C
@@ -1615,12 +1647,15 @@ jobs:
           [[ "$WINDOWS_ARTIFACT" =~ ^coverage-[0-9]+-[0-9]+-[0-9a-f]{16}$ && "$WINDOWS_ARTIFACT" != "$ARTIFACT" ]] || { echo "::error::the engine on Windows staged no artifact of its own"; fail=1; }
           [[ "$DRY_FILES" == 1 ]] || { echo "::error::the dry run checked '${DRY_FILES}' files, not the 1 report the engine staged"; fail=1; }
           [[ "$DRY_UPLOADED" == false ]] || { echo "::error::a dry run reported an upload"; fail=1; }
-          [[ "$NO_TOKEN_UPLOADED" == false ]] || { echo "::error::the preset reported coverage_uploaded='${NO_TOKEN_UPLOADED}' with no token"; fail=1; }
+          for got in "node:${NODE_UPLOADED}" "react:${REACT_UPLOADED}" "python:${PYTHON_UPLOADED}"; do
+            [[ "${got#*:}" == false ]] || { echo "::error::${got%%:*}-coverage.yml reported coverage_uploaded='${got#*:}' with no token"; fail=1; }
+          done
           exit "$fail"
 
-  # What the legs above cannot show: every preset's wiring, the paths and
-  # reports the stage step refuses, and the cache and token gates failing a
-  # copy of the tree that breaks either rule.
+  # What the legs above cannot show: every preset's wiring, the plain
+  # presets holding no coverage job, the paths and reports the stage step
+  # refuses, and the cache and token gates failing a copy of the tree that
+  # breaks either rule.
   preset-coverage-verdicts:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1850,7 +1885,9 @@ jobs:
   # This repository's own scripts/, at the default severity.
   assert-ran:
     needs:
-      - node-coverage-upload-without-token
+      - node-coverage-without-token
+      - react-coverage-without-token
+      - python-coverage-without-token
       - preset-coverage-engine
       - preset-coverage-engine-on-windows
       - preset-coverage-dry-run
