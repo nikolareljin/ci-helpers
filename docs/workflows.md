@@ -2463,16 +2463,17 @@ jobs:
 ```
 
 A caller of `node.yml`, `react.yml`, `python.yml`, `go.yml`, `rust.yml`,
-`java.yml` or `csharp.yml` sets `coverage_upload: true` on the preset
-instead: the preset saves the artifact and calls this workflow. See
-[Coverage upload](presets.md#coverage-upload).
+`java.yml` or `csharp.yml` calls the coverage preset of the same name
+instead (`node-coverage.yml` and the others): it saves the artifact and
+calls this workflow. See [Coverage upload](presets.md#coverage-upload).
 
 ## ci-coverage.yml
 
 Workflow: `.github/workflows/ci-coverage.yml`
 
-Purpose: the CI engine a language preset calls in place of `ci.yml` when
-its caller sets `coverage_upload: true`. It runs the same command steps in
+Purpose: the CI engine the coverage presets (`node-coverage.yml` and the
+others, see [Coverage upload](presets.md#coverage-upload)) call where the
+plain presets call `ci.yml`. It runs the same command steps in
 the same order (install, lint, test, build, Docker, E2E, extra) and then
 saves the coverage reports named by `coverage_files` as an artifact for
 [`coverage-upload.yml`](#coverage-uploadyml).
@@ -2516,8 +2517,8 @@ checkout. Only the named files are copied, with `cp -P`, to a directory
 outside the checkout, which must hold regular files and directories only
 afterwards. That copy passes the publication check and is uploaded with `retention-days: 1`.
 
-Example (the engine and the upload called directly; a preset with
-`coverage_upload: true` does the same):
+Example (the engine and the upload called directly; a coverage preset
+does the same):
 
 ```yaml
 jobs:

@@ -401,20 +401,21 @@ jobs:
 
 ## Coverage upload to Codecov
 
-From a language preset (`node.yml`, `react.yml`, `python.yml`, `go.yml`,
-`rust.yml`, `java.yml`, `csharp.yml`):
+From a coverage preset (`node-coverage.yml`, `react-coverage.yml`,
+`python-coverage.yml`, `go-coverage.yml`, `rust-coverage.yml`,
+`java-coverage.yml`, `csharp-coverage.yml`), which takes the inputs of the
+plain preset plus `coverage_files`:
 
 ```yaml
 jobs:
   ci:
     permissions:
       contents: read
-    uses: nikolareljin/ci-helpers/.github/workflows/node.yml@production
+    uses: nikolareljin/ci-helpers/.github/workflows/node-coverage.yml@production
     with:
       test_command: >-
         npm ci && node --test --experimental-test-coverage
         --test-reporter=lcov --test-reporter-destination=lcov.info
-      coverage_upload: true
       coverage_files: lcov.info
     secrets:
       codecov_token: ${{ secrets.CODECOV_TOKEN }}

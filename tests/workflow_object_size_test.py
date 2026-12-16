@@ -24,6 +24,14 @@ self-test-compiled.yml place the limit on that scale:
 BUDGET is three quarters of the lower failing figure. Checked: every workflow
 with a trigger other than workflow_call, the ones that start a run. A
 reusable workflow is measured as part of each of those that calls it.
+
+A caller's workflow is held to the same limit, and what it loads from here
+is not this repository's to see. So each plain language preset, and
+matrix-ci.yml, which calls five of them, has a ceiling of its own: CEILINGS,
+the SIZE each has in release 1.4.0, with MARGIN on top. A job added to one of
+them that calls another reusable workflow is loaded by every caller on every
+run, whether the job runs or is skipped: it belongs in a preset of its own,
+as the coverage upload is in <name>-coverage.yml.
 """
 import argparse
 import json
@@ -34,6 +42,22 @@ from pathlib import Path
 import yaml
 
 BUDGET = 2_280_000
+# SIZE in release 1.4.0, for the presets a caller's own workflow loads most.
+CEILINGS = {
+    "node.yml": 37_494,
+    "react.yml": 37_495,
+    "python.yml": 40_961,
+    "go.yml": 74_429,
+    "rust.yml": 42_530,
+    "java.yml": 35_110,
+    "csharp.yml": 39_270,
+    "matrix-ci.yml": 270_670,
+}
+# Room for new inputs and longer commands, in the preset or in a workflow it
+# already calls. Not for one more call: ci.yml, ci-coverage.yml and
+# coverage-upload.yml are each past it for every preset, and every preset is
+# past it for matrix-ci.yml.
+MARGIN = 0.10
 LOCAL = "./.github/workflows/"
 
 
@@ -99,6 +123,31 @@ def check(root, budget=BUDGET, show=False):
     return errors, sizes
 
 
+def check_ceilings(root, ceilings=None, margin=MARGIN):
+    """Each preset in `ceilings` loads no more than its figure plus margin."""
+    tree = Tree(root)
+    errors, sizes = [], {}
+    for name, base in sorted((CEILINGS if ceilings is None else ceilings).items()):
+        if not (tree.dir / name).is_file():
+            errors.append("%s has a ceiling and does not exist" % name)
+            continue
+        try:
+            sizes[name] = tree.size(name)
+        except ValueError as e:
+            errors.append(str(e))
+            continue
+        top = int(base * (1 + margin))
+        if sizes[name] > top:
+            errors.append(
+                "%s loads %s, over its ceiling of %s (%s plus %d%%). Every "
+                "caller loads all of it on every run, skipped jobs too. Put a "
+                "job that calls another reusable workflow in a preset of its "
+                "own. If only files it already calls grew, raise its figure in CEILINGS."
+                % (name, format(sizes[name], ","), format(top, ","), format(base, ","), round(margin * 100))
+            )
+    return errors, sizes
+
+
 def write(root, name, text):
     d = Path(root) / ".github" / "workflows"
     d.mkdir(parents=True, exist_ok=True)
@@ -133,6 +182,19 @@ def self_check():
         grown = Tree(tmp).size("top.yml")
         if grown - n_top < 2 * n_leaf:
             errors.append("self-check: a skipped nested call added %d, want at least %d" % (grown - n_top, 2 * n_leaf))
+        # A ceiling holds at the figure plus margin, and one more call of a
+        # nested workflow, skipped or not, is past it.
+        write(tmp, "mid.yml", mid)
+        if check_ceilings(tmp, {"mid.yml": n_mid}, 0)[0]:
+            errors.append("self-check: a preset at its ceiling is refused")
+        if check_ceilings(tmp, {"mid.yml": n_mid}, 0.5)[0]:
+            errors.append("self-check: a preset under its ceiling plus margin is refused")
+        write(tmp, "mid.yml", mid + "  three:\n    if: ${{ false }}\n    uses: ./.github/workflows/leaf.yml\n")
+        over = check_ceilings(tmp, {"mid.yml": n_mid}, 0.05)[0]
+        if len(over) != 1 or not over[0].startswith("mid.yml loads"):
+            errors.append("self-check: a preset with one more skipped call gives %r" % over)
+        if not any("does not exist" in e for e in check_ceilings(tmp, {"absent.yml": 1})[0]):
+            errors.append("self-check: a ceiling for a missing file is not reported")
         write(tmp, "leaf.yml", leaf + "  back:\n    uses: ./.github/workflows/mid.yml\n")
         if not any("calls itself" in e for e in check(tmp)[0]):
             errors.append("self-check: a call cycle is not reported")
@@ -150,6 +212,12 @@ def main():
     errors = self_check()
     found, sizes = check(args.root, show=args.list)
     errors += found
+    found, loads = check_ceilings(args.root)
+    errors += found
+    if args.list:
+        for name, n in sorted(loads.items(), key=lambda kv: -kv[1]):
+            print("%10s  %3d%%  %s (of its ceiling, %s)"
+                  % (format(n, ","), 100 * n // CEILINGS[name], name, format(CEILINGS[name], ",")))
     if not sizes and not found:
         errors.append("no workflow with a trigger found under %s" % args.root)
     for e in errors:
@@ -159,6 +227,8 @@ def main():
     top = max(sizes, key=sizes.get)
     print("ok   %d workflows start a run; the largest, %s, loads %s of %s"
           % (len(sizes), top, format(sizes[top], ","), format(BUDGET, ",")))
+    print("ok   %d presets load no more than their ceilings plus %d%%"
+          % (len(loads), round(MARGIN * 100)))
     return 0
 
 
