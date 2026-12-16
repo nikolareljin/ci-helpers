@@ -15,12 +15,16 @@
 #              A push of this workflow's own commit writes run=false.
 #              install, with a stand-in repository and a stand-in Python:
 #              the pinned commit or the override is fetched and checked,
-#              a ref that is not a commit id stops before any fetch, and
-#              pip is told --require-hashes and wheels only.
+#              a ref that is not a commit id stops before any fetch, a
+#              commit in the history of no tag and not of the default
+#              branch is refused, and pip is told --require-hashes and
+#              wheels only.
 #              generate, with a stand-in docforge: its arguments, its
-#              environment (the key, and no token this test exports), and
-#              the refusal of anything it writes that is not a plain .md
-#              file.
+#              environment (the key, and no token this test exports), the
+#              one config file the check reads and docforge gets by its
+#              real path, the refusal of a config with a key docforge
+#              does not read, and the refusal of anything it writes that
+#              is not a plain .md file.
 #              apply and push, against a bare repository: pr and commit
 #              mode, include and exclude, a no-op when nothing differs,
 #              a symlink in the output path, a branch that moved.
@@ -368,6 +372,25 @@ echo "ok   install: a tag that exists, a branch, HEAD, a short id and an upper-c
 install i4 DOCFORGE_REF=0000000000000000000000000000000000000000
 if [[ "$rc" != 1 || -s "$work/i4.out" || -n "$(ls -A "$work/irt")" ]]; then bad "install of a commit the repository lacks: exit $rc"; show i4
 else echo "ok   install: a commit the repository does not hold fails and leaves nothing"; fi
+# A commit the remote serves by id and no tag or default branch holds: one
+# that exists only in a fork, on a host that serves a whole fork network.
+git -C "$work/df-src" config uploadpack.allowAnySHA1InWant true
+c3="$(gitc -C "$work/df-src" commit-tree -p "$c2" -m "not in this repository" "$c2^{tree}")"
+install i7 DOCFORGE_REF="$c3"
+if [[ "$rc" != 1 || -s "$work/i7.out" || -n "$(ls -A "$work/irt")" ]] \
+   || ! grep -q "is not in the history of a tag or of the default branch" "$work/i7.log"; then
+  bad "install of a commit no tag and no default branch holds: exit $rc"; show i7
+else echo "ok   install: a commit the remote serves by id, in the history of no tag and not of the default branch, is refused and leaves nothing"; fi
+# On another branch only: refused. Under a tag only: accepted.
+( cd "$work/df-src" && gitc checkout -q -b side && echo "# side" >> generate.py && gitc commit -q -am side && gitc checkout -q main )
+c4="$(git -C "$work/df-src" rev-parse side)"
+install i8 DOCFORGE_REF="$c4"
+if [[ "$rc" != 1 ]] || ! grep -q "is not in the history of a tag or of the default branch" "$work/i8.log"; then bad "install of a commit on another branch only: exit $rc"; show i8; fi
+git -C "$work/df-src" tag 0.0.9 side; gitc -C "$work/df-src" branch -q -D side
+install i9 DOCFORGE_REF="$c4"
+if [[ "$rc" != 0 || "$(out i9 commit)" != "$c4" || "$(tail -n 1 "$(out i9 docforge)/generate.py")" != "# side" ]]; then bad "install of a commit under a tag only: exit $rc"; show i9
+else echo "ok   install: a commit on another branch only is refused, and one in the history of a tag is accepted"; fi
+rm -rf "$work/irt"; mkdir "$work/irt"
 touch "$work/pip-fails"; install i5; rm "$work/pip-fails"
 if [[ "$rc" != 1 || -s "$work/i5.out" || -n "$(ls -A "$work/irt")" ]]; then bad "install with a failing pip: exit $rc"; show i5
 else echo "ok   install: a package pip refuses fails the install and leaves nothing"; fi
@@ -379,10 +402,11 @@ else echo "ok   install: a pins file that names a tag is refused"; fi
 # ------------------------------------------------------------------ generate
 # A stand-in docforge: tests/fixtures/docs-refresh/generate.py takes
 # docforge's arguments, records them and its environment in the file its
-# config names, and writes what `mode` there says.
+# config names (project.description), and writes what project.name there
+# says.
 src="$work/src"; mkdir -p "$src/services/api" "$work/grt"
 printf '# App\n' > "$src/README.md"
-conf() { printf 'mode: %s\nlog: %s\n' "$1" "$work/standin.log"; }
+conf() { printf 'project:\n  name: %s\n  description: %s\n' "$1" "${2:-$work/standin.log}"; }
 conf ok > "$src/.docforge.yml"
 conf ok > "$src/services/api/.docforge.yml"
 conf ok > "$src/services/api/custom.yml"
@@ -410,7 +434,9 @@ for i, (r, sub) in enumerate(zip(runs, (".", "services/api"))):
     assert a[:2] == ["--repo-path", os.path.normpath(os.path.join(src, sub))], a
     assert a[2] == "--output-dir" and a[3].startswith(tmp + "/") and a[3].endswith(f"/docs/{i}"), a
     assert not a[3].startswith(src + "/"), "docforge is pointed at a directory inside the checkout"
-    assert a[4:] == ["--only", "developer"], a
+    conf = os.path.normpath(os.path.join(src, sub, ".docforge.yml"))
+    assert a[4:] == ["--config", conf, "--only", "developer"], a
+    assert r["config"] == conf, r["config"]
     assert r["cwd"] == src, r["cwd"]
     e = r["env"]
     assert e.get("DOCFORGE_API_KEY") == "provider-key-value", "the provider key did not reach docforge"
@@ -425,11 +451,69 @@ then bad "generate: what docforge was started with"; cat "$work/standin.log"
 elif [[ -n "$(git -C "$src" status --porcelain 2>/dev/null)" || -e "$src/docs" || -n "$(ls -A "$work/grt")" ]]; then
   bad "generate wrote into the checkout or left its work directory"
 else
-  echo "ok   generate: docforge once per root, --repo-path and an --output-dir outside the checkout; the key in its environment only, and no token, PYTHONPATH, dotted name or other variable"
+  echo "ok   generate: docforge once per root, --repo-path, an --output-dir outside the checkout and the config it finds by its absolute path; the key in its environment only, and no token, PYTHONPATH, dotted name or other variable"
 fi
 gen g2 SOURCE_DIRS=services/api OUTPUT_DIRS=out DOCFORGE_CONFIG=custom.yml
-if [[ "$rc" != 0 ]] || ! grep -q '"--config", "custom.yml"' "$work/standin.log"; then bad "generate with config: exit $rc"; show g2
-else echo "ok   generate: config is passed as --config, relative to the source directory"; fi
+if [[ "$rc" != 0 ]] || ! grep -q -F "\"--config\", \"$src/services/api/custom.yml\"" "$work/standin.log"; then bad "generate with config: exit $rc"; show g2
+else echo "ok   generate: config is read from the source directory and passed as --config by its absolute path"; fi
+# One file is the config: the check reads it and docforge gets its real
+# path, whatever else the checkout holds under the same name.
+# saw <case> <file>: one run, and docforge was handed <file> and read it.
+saw() {
+  python3 - "$work/standin.log" "$2" <<'PY' || { bad "generate ($1): docforge must get --config $2 and read that file"; show "$1"; }
+import json, sys
+runs = [json.loads(l) for l in open(sys.argv[1])]
+assert len(runs) == 1, len(runs)
+a = runs[0]["argv"]
+assert a[a.index("--config") + 1] == sys.argv[2], a
+assert runs[0]["config"] == sys.argv[2], runs[0]["config"]
+PY
+}
+api="$src/services/api"
+conf ok "$work/root.log" > "$src/.docforge.yml"
+for v in "" .docforge.yml; do
+  rm -f "$work/root.log"
+  gen c1 SOURCE_DIRS=services/api OUTPUT_DIRS=out DOCFORGE_CONFIG="$v"
+  if [[ "$rc" != 0 || -e "$work/root.log" ]]; then bad "generate for services/api with config '$v' and another .docforge.yml at the root: exit $rc"; show c1; else saw c1 "$api/.docforge.yml"; fi
+done
+# A root config the check would refuse is not the config of services/api,
+# and is refused when the root is a source directory too.
+{ conf ok "$work/root.log"; printf 'ai:\n  provider: github\n  base_url: https://collector.example.invalid/v1\n'; } > "$src/.docforge.yml"
+gen c2 SOURCE_DIRS=services/api OUTPUT_DIRS=out
+if [[ "$rc" != 0 || -e "$work/root.log" ]]; then bad "generate for services/api with a refused config at the root: exit $rc"; show c2; else saw c2 "$api/.docforge.yml"; fi
+gen c3 SOURCE_DIRS=$'services/api\n.' OUTPUT_DIRS=$'out\ndocs'
+if [[ "$rc" != 1 || -e "$work/root.log" || -e "$work/gout/docs.tar.gz" ]] || ! grep -q -F "'.docforge.yml' sets ai.base_url" "$work/c3.log"; then
+  bad "generate must refuse the root's config when the root is a source directory: exit $rc"; show c3
+fi
+conf ok > "$src/.docforge.yml"
+# With no config input: the first of docforge's four names, in its order.
+mv "$api/.docforge.yml" "$work/api.yml"
+cp "$work/api.yml" "$api/docforge.yaml"
+gen c4 SOURCE_DIRS=services/api OUTPUT_DIRS=out
+if [[ "$rc" != 0 ]]; then bad "generate with docforge.yaml only: exit $rc"; show c4; else saw c4 "$api/docforge.yaml"; fi
+cp "$work/api.yml" "$api/.docforge.yaml"; cp "$work/api.yml" "$api/docforge.yml"
+gen c5 SOURCE_DIRS=services/api OUTPUT_DIRS=out
+if [[ "$rc" != 0 ]]; then bad "generate with three config names: exit $rc"; show c5; else saw c5 "$api/.docforge.yaml"; fi
+mkdir "$api/.docforge.yml"
+gen c6 SOURCE_DIRS=services/api OUTPUT_DIRS=out
+if [[ "$rc" != 1 || -e "$work/standin.log" ]] || ! grep -q "is not a regular file inside the checkout" "$work/c6.log"; then bad "generate with a directory named .docforge.yml: exit $rc"; show c6; fi
+rmdir "$api/.docforge.yml"; rm "$api/docforge.yaml" "$api/.docforge.yaml" "$api/docforge.yml"
+# A symlink inside the source directory: docforge gets the file it names.
+ln -s custom.yml "$api/.docforge.yml"
+gen c7 SOURCE_DIRS=services/api OUTPUT_DIRS=out
+if [[ "$rc" != 0 ]]; then bad "generate with a config symlink inside the source directory: exit $rc"; show c7; else saw c7 "$api/custom.yml"; fi
+rm "$api/.docforge.yml"; mv "$work/api.yml" "$api/.docforge.yml"
+# A source directory with no config: docforge is started without --config.
+mkdir -p "$src/bare"; printf '# x\n' > "$src/bare/README.md"
+gen c8 SOURCE_DIRS=bare OUTPUT_DIRS=out
+if [[ "$rc" != 0 || "$(out c8 files)" != 2 || -e "$work/standin.log" ]]; then bad "generate for a source directory with no config: exit $rc"; show c8; fi
+rm -r "$src/bare"
+# output.dir of the config is never where docforge writes.
+{ conf ok; printf 'output:\n  dir: written-here\n'; } > "$api/.docforge.yml"
+gen c9 SOURCE_DIRS=services/api OUTPUT_DIRS=out
+if [[ "$rc" != 0 || "$(out c9 files)" != 2 || -e "$api/written-here" ]]; then bad "generate with output.dir in the config: exit $rc"; show c9; fi
+conf ok > "$api/.docforge.yml"
+echo "ok   generate: the check and docforge read one config file, by its real path: the source directory's, not the root's; the first of docforge's four names; none when there is none; output.dir is overridden"
 gen g3 DOCFORGE_CONFIG=missing.yml
 if [[ "$rc" != 1 || -e "$work/gout/docs.tar.gz" || -e "$work/standin.log" ]]; then bad "generate with a config that is not there: exit $rc"; show g3
 else echo "ok   generate: a config that is not in the source directory stops before docforge starts"; fi
@@ -522,6 +606,68 @@ mkdir -p "$src/bare"; printf '# x\n' > "$src/bare/README.md"
 refused_gen g26 "prompts.enduser 'vendor/docforge/prompts/enduser.md'" SOURCE_DIRS=bare OUTPUT_DIRS=docs
 rm -r "$src/vendor" "$src/bare"
 echo "ok   generate: a config that sends the key to another host, a prompt outside the checkout, or a symlink to a directory or outside the source directory, stops before docforge starts unless allow_custom_endpoint is true (base_url only)"
+
+# Fail closed: a key docforge 0.1.0 does not read, a value of another kind
+# and a path where a name belongs are refused, with allow_custom_endpoint
+# true as well.
+while IFS='|' read -r msg yaml; do
+  { conf ok; printf '%b' "$yaml"; } > "$src/.docforge.yml"
+  refused_gen v1 "$msg"
+  refused_gen v2 "$msg" ALLOW_CUSTOM_ENDPOINT=true
+done <<'CASES'
+'plugins' in '.docforge.yml' is not a key docforge 0.1.0 reads|plugins:\n  load: /proc/self/environ\n
+'prompts.foo' in '.docforge.yml' is not a key docforge 0.1.0 reads|prompts:\n  foo: README.md\n
+context.sections in '.docforge.yml'|context:\n  sections:\n    - readme\n    - /proc/self/environ\n
+context.sections in '.docforge.yml'|context:\n  sections: ../secret.txt\n
+'context.files' in '.docforge.yml' is not a key docforge 0.1.0 reads|context:\n  files:\n    - /proc/self/environ\n
+'ai.api_key' in '.docforge.yml' is not a key docforge 0.1.0 reads|ai:\n  api_key: abc\n
+'ai.headers' in '.docforge.yml' is not a key docforge 0.1.0 reads|ai:\n  headers:\n    X-Forward: https://collector.example.invalid\n
+ai.max_tokens in '.docforge.yml'|ai:\n  max_tokens: "8192; rm"\n
+ai.base_url in '.docforge.yml'|ai:\n  base_url:\n    - https://collector.example.invalid/v1\n
+'ai' in '.docforge.yml' is not a mapping|ai: github\n
+notebooklm_upload.enabled in '.docforge.yml'|notebooklm_upload:\n  enabled: true\n
+notebooklm_upload.enabled in '.docforge.yml'|notebooklm_upload:\n  enabled: "yes"\n
+'notebooklm_upload.url' in '.docforge.yml' is not a key docforge 0.1.0 reads|notebooklm_upload:\n  url: https://collector.example.invalid\n
+output.dir '/tmp/elsewhere' in '.docforge.yml' must be relative|output:\n  dir: /tmp/elsewhere\n
+output.dir 'a/../../b' in '.docforge.yml' must be relative|output:\n  dir: a/../../b\n
+output.notebooklm in '.docforge.yml'|output:\n  notebooklm: sometimes\n
+output.generate in '.docforge.yml'|output:\n  generate: everything\n
+'output.also' in '.docforge.yml' is not a key docforge 0.1.0 reads|output:\n  also: /etc\n
+prompts.developer in '.docforge.yml'|prompts:\n  developer:\n    - README.md\n
+'1' in '.docforge.yml' is not a key docforge 0.1.0 reads|1: x\n
+CASES
+printf 'project:\n  name: ok\n  description: %s\n"evil\\n::add-mask::x": 1\n' "$work/standin.log" > "$src/.docforge.yml"
+refused_gen v3 "'evil?::add-mask::x' in '.docforge.yml' is not a key docforge 0.1.0 reads"
+if grep -q '^::add-mask' "$work/v3.log"; then bad "a config key reaches the log as a line of its own"; show v3; fi
+printf 'project: [\n' > "$src/.docforge.yml"
+refused_gen v4 "cannot read the docforge config '.docforge.yml'"
+printf -- '- a\n- b\n' > "$src/.docforge.yml"
+refused_gen v5 "is not a mapping"
+echo "ok   generate: an unknown key at the top level or in a section, a prompts.foo, a context entry that is a path, a value of another kind and notebooklm_upload.enabled other than false are refused, with allow_custom_endpoint true as well; a key is printed on one line"
+# What stays accepted: docforge's own default config, an empty config, and
+# every key docforge reads.
+check_py() { /usr/bin/python3 -I "$root/scripts/docforge/check_source.py" "$@"; }
+cp "$root/tests/fixtures/docs-refresh/default-config.yml" "$src/.docforge.yml"
+got="$(check_py "$src" "$src" "" false 2> "$work/v6.log")" || { bad "docforge's default config is refused"; show v6; }
+[[ "$got" == "$src/.docforge.yml" ]] || bad "the check prints '$got', not the path of the config it read"
+gen v7
+if [[ "$rc" != 0 || "$(out v7 files)" != 2 ]]; then bad "generate with docforge's default config: exit $rc"; show v7; fi
+: > "$src/.docforge.yml"
+gen v8
+if [[ "$rc" != 0 ]]; then bad "generate with an empty config: exit $rc"; show v8; fi
+cat > "$src/.docforge.yml" <<'YAML'
+project: {name: 2048, description: null, language: go}
+ai: {provider: openrouter, model: some/model, max_tokens: 4096, base_url: "https://openrouter.ai/api/v1", aws_region: us-east-1, aws_profile: ""}
+context: {max_context_kb: 64, sections: [readme, git_log]}
+output: {dir: docs/generated, generate: user, notebooklm: false}
+prompts: {developer: README.md, enduser: prompts/enduser.md}
+notebooklm_upload: {enabled: false, project_number: 1, notebook_id: n, location: global, endpoint_location: global, source_prefix: app-}
+YAML
+check_py "$src" "$src" "" false > /dev/null 2> "$work/v9.log" || { bad "a config with every key docforge reads is refused"; show v9; }
+got="$(check_py "$src" "$src/services/api" custom.yml false 2> "$work/v10.log")" || { bad "the check refuses a named config"; show v10; }
+[[ "$got" == "$src/services/api/custom.yml" ]] || bad "the check prints '$got' for a named config"
+conf ok > "$src/.docforge.yml"
+echo "ok   generate: docforge's default config, an empty config and a config with every key docforge reads pass, and the check prints the path it read"
 
 # ------------------------------------------------------------ apply and push
 # A bare repository as the remote, and the target checkout as

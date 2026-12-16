@@ -35,7 +35,10 @@
 #   OUTPUT_DIRS           one directory per line, relative to the target
 #                         repository; as many lines as SOURCE_DIRS
 #   DOCFORGE_CONFIG       the docforge config file, relative to each source
-#                         directory. Empty: docforge looks for it there
+#                         directory. Empty: the first of .docforge.yml,
+#                         .docforge.yaml, docforge.yml and docforge.yaml
+#                         there. Either way docforge gets the real path of
+#                         the file docforge/check_source.py checked
 #   DOCFORGE_ONLY         developer, user or both. Empty: from the config
 #   INCLUDE_PATHS         glob patterns, one per line, matched against
 #                         <output dir>/<file>. Empty: every generated file
@@ -99,7 +102,7 @@ set +xv
 # name would stay exported, a `local` included, and hand its value to every
 # child: `key` to git and tar.
 unset -v here nl cr key cleanup_dir items sources outputs includes excludes mode config only
-unset -v target_repo target_branch pr_branch pr_title message user_name user_email ref
+unset -v cfg target_repo target_branch pr_branch pr_title message user_name user_email ref
 unset -v line v seg rest what allow_dot a b pos i f d rel name size count total subject same
 unset -v root src docforge python out work stage home args staged target base cur dest part
 unset -v keep hit pat try pushed sha genv tool max_bytes max_files max_roots list head_ref old got allow
@@ -346,7 +349,7 @@ do_plan() {
 }
 
 do_generate() {
-  local i src stage args d
+  local i src stage args d cfg
   read_settings
   root="${SOURCE_ROOT:-}"
   docforge="${DOCFORGE_DIR:-}"
@@ -381,20 +384,31 @@ do_generate() {
     src="$(cd "$src" && pwd -P)"
     stage="$staged/$i"
     mkdir "$stage"
-    # An absolute --output-dir: docforge joins it to --repo-path, and an
-    # absolute path wins, so nothing is written into the checkout.
-    args=(--repo-path "$src" --output-dir "$stage")
     if [[ -n "$config" ]]; then
       [[ -f "$src/$config" ]] || fail "there is no $config in '${sources[$i]}'."
       d="$(dirname "$src/$config")"
       under "$d" "$root" || fail "config '$config' leaves the checkout."
-      args+=(--config "$config")
+    fi
+    # The config picks the host that gets the key, and docforge sends every
+    # file it reads to that host: both are checked before it starts. The
+    # check resolves the config once and prints the real path of the file
+    # it read, and docforge gets that path as --config. It prints nothing
+    # when the source directory holds none of docforge's four config names:
+    # docforge then finds none either and runs on its defaults.
+    cfg="$("$python" -I "$here/docforge/check_source.py" "$root" "$src" "$config" "$allow")" \
+      || fail "the source directory '${sources[$i]}' is refused; docforge is not started."
+    # An absolute --output-dir: docforge joins it to --repo-path, and an
+    # absolute path wins, so nothing is written into the checkout and
+    # output.dir of the config is never used.
+    args=(--repo-path "$src" --output-dir "$stage")
+    if [[ -n "$cfg" ]]; then
+      [[ "$cfg" == "$root"/* && -f "$cfg" && ! -L "$cfg" ]] \
+        || fail "the config of '${sources[$i]}' did not resolve to a file in the checkout; docforge is not started."
+      args+=(--config "$cfg")
+    elif [[ -n "$config" ]]; then
+      fail "the config of '${sources[$i]}' did not resolve to a file in the checkout; docforge is not started."
     fi
     if [[ -n "$only" ]]; then args+=(--only "$only"); fi
-    # The config picks the host that gets the key, and docforge sends every
-    # file it reads to that host: both are checked before it starts.
-    "$python" -I "$here/docforge/check_source.py" "$root" "$src" "$config" "$allow" \
-      || fail "the source directory '${sources[$i]}' is refused; docforge is not started."
     echo "docforge: ${sources[$i]} -> ${outputs[$i]}"
     # From the checkout root, as docforge's own action runs it: a prompt
     # path in the config is relative to it. The key is exported in the
