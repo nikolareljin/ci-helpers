@@ -30,8 +30,8 @@ is not this repository's to see. So each plain language preset, and
 matrix-ci.yml, which calls five of them, has a ceiling of its own: CEILINGS,
 the SIZE each loaded at 01ea08d, with MARGIN on top. A job added to one of
 them that calls another reusable workflow is loaded by every caller on every
-run, run or skipped: that job belongs in a preset of its own, as the
-coverage upload is in <name>-coverage.yml.
+run, whether the job runs or is skipped: it belongs in a preset of its own,
+as the coverage upload is in <name>-coverage.yml.
 """
 import argparse
 import json
