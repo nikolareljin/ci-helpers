@@ -3,8 +3,10 @@
 # DESCRIPTION: Fetch docforge at one commit and build a Python environment
 #              for it. The commit is DOCFORGE_COMMIT from toolchain-pins.env,
 #              or DOCFORGE_REF when the caller names another; either is 40
-#              lower-case hex digits, never a tag or a branch. git fetches
-#              that commit alone and the checkout must be exactly it. The
+#              lower-case hex digits, never a tag or a branch. The commit
+#              must be in the history of a tag or of the default branch of
+#              the repository; git then fetches that commit alone and the
+#              checkout must be exactly it. The
 #              packages come from scripts/docforge/requirements.txt, each
 #              checked against its sha256, wheels only: no setup script
 #              runs. No secret is read.
@@ -24,8 +26,9 @@
 # OUTPUT: the same four lines on stdout.
 # EXIT CODES:
 #   0  Fetched, verified and installed.
-#   1  A missing tool, or the fetch, the commit check or the install failed;
-#      nothing is left behind.
+#   1  A missing tool, a commit that no tag and not the default branch
+#      holds, or the fetch, the commit check or the install failed; nothing
+#      is left behind.
 #   2  Usage error, a ref that is not a commit id, or a missing pin.
 # ----------------------------------------------------
 # Functions the caller exported, before the first command: one named git,
@@ -44,7 +47,7 @@ set -euo pipefail
 
 # This script's own variables first: one the caller exported under the same
 # name would stay exported and hand its value to every child.
-unset -v here repo version pinned commit label reqs url python tool dest installed src got venv genv
+unset -v here repo version pinned commit label reqs url python tool dest installed src got venv genv hist found name
 unset -v LC_ALL
 export LC_ALL=C
 
@@ -98,12 +101,33 @@ trap cleanup EXIT
 # git with no configuration but its own, no prompt and no hook. Objects are
 # checked as they arrive, so the commit id stands for the content.
 src="$dest/src"
-genv=(env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
+genv=(env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_NO_LAZY_FETCH=1
   git -c core.hooksPath=/dev/null -c core.fsmonitor= -c transfer.fsckObjects=true
   -c fetch.fsckObjects=true -c advice.detachedHead=false)
+# The commit must be in the history of a tag or of the default branch of
+# the repository. A host that serves any commit of a fork network by id
+# would otherwise hand over one that exists only in a fork. The tags and
+# the default branch are fetched without file contents, and the commit is
+# looked for in the history that arrived.
+hist="$dest/history.git"
+"${genv[@]}" init -q --bare "$hist" || fail "cannot create a repository in $dest."
+"${genv[@]}" -C "$hist" fetch -q --filter=blob:none --no-tags --no-recurse-submodules "$url" \
+  '+HEAD:refs/docforge/default' '+refs/tags/*:refs/docforge/tags/*' \
+  || fail "cannot fetch the tags and the default branch of $repo."
+found=""
+while IFS= read -r name; do
+  if "${genv[@]}" -C "$hist" merge-base --is-ancestor "$commit" "$name" 2>/dev/null; then
+    found="$name"
+    break
+  fi
+done < <("${genv[@]}" -C "$hist" for-each-ref --format='%(refname)' refs/docforge/)
+rm -rf -- "$hist"
+[[ -n "$found" ]] \
+  || fail "commit $commit is not in the history of a tag or of the default branch of $repo; a commit of a fork or of another branch is refused."
+
 "${genv[@]}" init -q "$src" || fail "cannot create a repository in $dest."
 "${genv[@]}" -C "$src" fetch -q --depth 1 --no-tags --no-recurse-submodules "$url" "$commit" \
-  || fail "cannot fetch commit $commit of $repo. A commit must be reachable from a branch or a tag of that repository."
+  || fail "cannot fetch commit $commit of $repo."
 got="$("${genv[@]}" -C "$src" rev-parse --verify -q 'FETCH_HEAD^{commit}' || true)"
 [[ "$got" == "$commit" ]] || fail "the fetch returned '$got', not commit $commit."
 "${genv[@]}" -C "$src" checkout -q --detach "$commit" || fail "cannot check out commit $commit."
