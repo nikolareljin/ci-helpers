@@ -39,7 +39,8 @@ name: docs-refresh
 #
 # docforge's contract, as this workflow uses it: `generate.py --repo-path
 # <source dir> --output-dir <dir> [--config <file>] [--only developer|user|
-# both]`, the settings in `.docforge.yml` of the source directory, and the
+# both]`, the settings in the config of the source directory, passed by
+# its absolute path after scripts/docforge/check_source.py read it, and the
 # provider key in DOCFORGE_API_KEY. It writes DEVELOPER.md, USER_GUIDE.md
 # and NOTEBOOKLM.md. It has no include or exclude option: `include` and
 # `exclude` here choose which generated files are published.
@@ -65,7 +66,8 @@ on:
       # Empty: the docforge release pinned in the library's
       # toolchain-pins.env. Otherwise a full commit id of the docforge
       # repository, 40 lower-case hex digits. A tag or a branch name is
-      # refused.
+      # refused, and so is a commit in the history of no tag and not of
+      # the default branch of that repository (one of a fork).
       docforge_ref:
         type: string
         default: ""
@@ -89,8 +91,10 @@ on:
         type: string
         default: "docs"
       # The docforge config file, relative to each source directory.
-      # Empty: docforge looks for .docforge.yml there and falls back to
-      # its defaults.
+      # Empty: the first of .docforge.yml, .docforge.yaml, docforge.yml
+      # and docforge.yaml there, and docforge's defaults without one. The
+      # file is checked (scripts/docforge/check_source.py: only the keys
+      # docforge 0.1.0 reads) and docforge gets its real path.
       config:
         type: string
         default: ""

@@ -1,9 +1,9 @@
 # REPO-LOCAL. Not a reusable workflow.
 #
-# The JVM, .NET, Go and Godot presets. Split out of self-test.yml: GitHub allows
-# a workflow to call at most 20 unique reusable workflows, and one file holding
-# every preset reached that limit -- which surfaces as a startup failure with no
-# annotation, not as an error naming the limit.
+# The JVM, .NET, Go and Godot presets, in a file of their own: a workflow
+# that loads too much through its reusable workflow calls fails to start, with
+# no annotation on the pull request. The run page names the cause, "Maximum
+# object size exceeded". tests/workflow_object_size_test.py measures each file.
 #
 # Calls this repository's own presets by RELATIVE path against committed
 # fixtures, so a pull request editing a preset runs the edited file rather than
@@ -112,56 +112,8 @@ jobs:
           done
           echo "guard accepts real paths and refuses the rest"
 
-  # matrix-ci.yml on a real two-version matrix. concurrency_key is set, so the
-  # legs only survive if each gets its own group; one cancelled leg fails this
-  # run. The check job then asserts both versions ran.
-  matrix-ci-runs-each-version:
-    uses: ./.github/workflows/matrix-ci.yml
-    with:
-      language: go
-      versions: '["1.26", "1.27"]'
-      working_directory: tests/fixtures/go-new
-      concurrency_key: matrix-ci-runs-each-version
-      extra_command: >-
-        go env GOVERSION | grep -E '^go1[.]2[67]([.]|$)'
-
-  matrix-ci-ran-both-versions:
-    needs: matrix-ci-runs-each-version
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - env:
-          VERSIONS: ${{ needs.matrix-ci-runs-each-version.outputs.versions }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$VERSIONS" = '["1.26","1.27"]' || { echo "::error::matrix ran ${VERSIONS}"; exit 1; }
-          echo "matrix-ci ran 1.26 and 1.27"
-
-  # The node, python and java jobs, each on two versions with the presets'
-  # defaults, so the `||` fallbacks run too. extra_command checks the leg got
-  # one of the listed versions. The node leg also passes fail_fast: true.
-  matrix-ci-node:
-    uses: ./.github/workflows/matrix-ci.yml
-    with:
-      language: node
-      versions: '["24", "26"]'
-      fail_fast: true
-      working_directory: tests/fixtures/node-app
-      concurrency_key: matrix-ci-node
-      extra_command: >-
-        node --version | grep -E '^v(24|26)[.]'
-
-  matrix-ci-python:
-    uses: ./.github/workflows/matrix-ci.yml
-    with:
-      language: python
-      versions: '["3.13", "3.15"]'
-      working_directory: tests/fixtures/python-install
-      concurrency_key: matrix-ci-python
-      extra_command: >-
-        python -c 'import sys, six; print(sys.version)' | grep -E '^3[.](13|15)[.]'
-
+  # matrix-ci.yml's java job on two versions with the preset's defaults. The
+  # other matrix-ci.yml legs are in self-test-matrix.yml.
   matrix-ci-java:
     uses: ./.github/workflows/matrix-ci.yml
     with:
@@ -172,19 +124,6 @@ jobs:
       extra_command: >-
         test -f target/jvm-maven-fixture-0.0.1.jar
         && java -version 2>&1 | grep -E 'version "(17|25)[".]'
-
-  # A caller test_command takes the go-custom-test job. The marker shows the
-  # caller's command ran instead of go.yml's default.
-  matrix-ci-go-custom-test:
-    uses: ./.github/workflows/matrix-ci.yml
-    with:
-      language: go
-      versions: '["1.27"]'
-      working_directory: tests/fixtures/go-new
-      concurrency_key: matrix-ci-go-custom-test
-      test_command: go test ./... && touch custom-test-ran
-      extra_command: >-
-        test -f custom-test-ran && go env GOVERSION | grep -E '^go1[.]27([.]|$)'
 
   # The anti-drift gate, driven against a tree built to be broken. A gate whose
   # failing direction is never exercised is the same shape as the C# preset that
@@ -874,6 +813,86 @@ jobs:
       working_directory: tests/fixtures/rust-crate
       concurrency_key: rust-audits-when-asked
       run_audit: true
+
+  # The coverage presets of the compiled languages, as a pull request from a
+  # fork runs them: no token is passed. Each runs its toolchain through
+  # ci-coverage.yml, the report is staged and uploaded as an artifact, and
+  # the coverage job writes a notice and passes with nothing sent.
+  # compiled-coverage-sends-nothing reads the outputs. Go writes a real
+  # profile; the other commands write the report themselves, because what is
+  # under test is the preset, not a coverage tool. The node, react and
+  # python legs, the engine and the wiring test are in self-test-web.yml.
+  go-coverage-without-token:
+    uses: ./.github/workflows/go-coverage.yml
+    with:
+      working_directory: tests/fixtures/go-modules/api
+      concurrency_key: go-coverage-without-token
+      coverage_files: coverage.out
+      test_command: go test -coverprofile=coverage.out ./...
+      extra_command: >-
+        grep -q '^mode: ' coverage.out
+        && echo "go test wrote the cover profile"
+
+  rust-coverage-without-token:
+    uses: ./.github/workflows/rust-coverage.yml
+    with:
+      working_directory: tests/fixtures/rust-crate
+      concurrency_key: rust-coverage-without-token
+      coverage_files: target/lcov.info
+      test_command: >-
+        cargo test
+        && printf 'TN:\nSF:src/lib.rs\nend_of_record\n' > target/lcov.info
+
+  java-coverage-without-token:
+    uses: ./.github/workflows/java-coverage.yml
+    with:
+      working_directory: tests/fixtures/jvm-maven
+      java_version: "21"
+      concurrency_key: java-coverage-without-token
+      coverage_files: target/jacoco.xml
+      test_command: >-
+        mvn -B test
+        && printf '<report name="jvm-maven-fixture"></report>\n' > target/jacoco.xml
+      extra_command: >-
+        test -f target/jvm-maven-fixture-0.0.1.jar
+        && echo "the Maven build ran after the tests"
+
+  # `project` with a caller's test_command: lint and build still take the
+  # project, and the guard job runs before the engine.
+  csharp-coverage-without-token:
+    uses: ./.github/workflows/csharp-coverage.yml
+    with:
+      working_directory: tests/fixtures/csharp-project
+      project: Solution.sln
+      concurrency_key: csharp-coverage-without-token
+      coverage_files: obj/coverage.cobertura.xml
+      test_command: >-
+        dotnet restore Solution.sln && dotnet test Solution.sln
+        && printf '<coverage line-rate="1" branch-rate="0" version="1" timestamp="0"></coverage>\n' > obj/coverage.cobertura.xml
+
+  compiled-coverage-sends-nothing:
+    needs:
+      - go-coverage-without-token
+      - rust-coverage-without-token
+      - java-coverage-without-token
+      - csharp-coverage-without-token
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: No token is not a failure, and nothing is reported as sent
+        shell: bash
+        env:
+          GO_UPLOADED: ${{ needs.go-coverage-without-token.outputs.coverage_uploaded }}
+          RUST_UPLOADED: ${{ needs.rust-coverage-without-token.outputs.coverage_uploaded }}
+          JAVA_UPLOADED: ${{ needs.java-coverage-without-token.outputs.coverage_uploaded }}
+          CSHARP_UPLOADED: ${{ needs.csharp-coverage-without-token.outputs.coverage_uploaded }}
+        run: |
+          set -euo pipefail
+          fail=0
+          for got in "go:${GO_UPLOADED}" "rust:${RUST_UPLOADED}" "java:${JAVA_UPLOADED}" "csharp:${CSHARP_UPLOADED}"; do
+            [[ "${got#*:}" == false ]] || { echo "::error::${got%%:*}-coverage.yml reported coverage_uploaded='${got#*:}' with no token"; fail=1; }
+          done
+          exit "$fail"
 
   rust-scan-defaults-can-pass:
     uses: ./.github/workflows/rust-scan.yml
@@ -1714,12 +1733,12 @@ jobs:
       - java-gradle-defaults-can-pass
       - java-defaults-can-pass
       - jvm-refuses-what-it-must
-      - matrix-ci-runs-each-version
-      - matrix-ci-ran-both-versions
-      - matrix-ci-node
-      - matrix-ci-python
       - matrix-ci-java
-      - matrix-ci-go-custom-test
+      - go-coverage-without-token
+      - rust-coverage-without-token
+      - java-coverage-without-token
+      - csharp-coverage-without-token
+      - compiled-coverage-sends-nothing
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

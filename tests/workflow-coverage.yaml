@@ -538,6 +538,21 @@ notes:
     accepted, the report processed, the paths in it matched to the
     repository with an empty network list), an upload for a pull request,
     and a `runner` that is macOS.
+  node-coverage.yml: >-
+    This note covers the seven coverage presets (`node-`, `react-`,
+    `python-`, `go-`, `rust-`, `java-` and `csharp-coverage.yml`). Each is
+    driven once with no token, as a pull request from a fork runs it: the
+    toolchain set up and the commands run through `ci-coverage.yml`, the
+    report staged and uploaded as an artifact, the `coverage` job passing
+    with a notice, and `coverage_uploaded` asserted false.
+    `tests/preset_coverage_upload_test.py` compares each with its plain
+    preset (inputs, the `ci` call, every other job) and runs the
+    `refuse-modules` step of `go-coverage.yml` as written. What no test here
+    reaches: a run with a token, so `coverage_uploaded` true from a preset;
+    `go-coverage.yml` called with `modules`, since a called workflow that
+    fails cannot be an expected result of a leg; and `run_audit` on a
+    coverage preset, whose `audit` job is the plain preset's, which has
+    legs.
   release-rc-pr.yml: >-
     Needs `GH_PAT` because the default token cannot open a pull request that
     triggers further workflows. A 403 used to log a warning while the job

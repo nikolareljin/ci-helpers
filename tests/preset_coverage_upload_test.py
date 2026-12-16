@@ -1,16 +1,25 @@
 #!/usr/bin/env python3
-"""coverage_upload on the language presets, and the engine behind it.
+"""The coverage presets, the plain presets beside them, and the engine.
 
-The presets (node, react, python, go, rust, java, csharp):
-  - off by default: the `ci` job is the call to ci.yml it always was, with
-    one `if:` term added, and takes no coverage input and no secret;
-  - on: `ci-coverage` runs the same `with:` through ci-coverage.yml under
-    the name `ci`, without `cache`, with no secret; `coverage` needs it and
-    is the only job handed `codecov_token`, by name;
+The plain presets (node, react, python, go, rust, java, csharp) hold nothing
+of coverage: no coverage input, no secret, no output, no job that calls
+ci-coverage.yml or coverage-upload.yml, and no mention of Codecov. Every
+caller of a plain preset loads each workflow its jobs call, so a coverage
+job there is loaded by callers that upload nothing.
+
+The coverage presets (<name>-coverage.yml):
+  - take the plain preset's inputs, with its types and defaults, then
+    `coverage_files`, which is required;
+  - `ci` is the plain preset's `ci` call through ci-coverage.yml: the same
+    `if:`, `needs:` and `with:`, without `cache`, plus `coverage_files`,
+    and no secret;
+  - `coverage` needs `ci` and is the only job handed `codecov_token`, by
+    name; every other job is the plain preset's, unchanged;
   - the token is optional at every hop, so a run without one (a pull
     request from a fork) reaches coverage-upload.yml's gate, which is run
     here as written: no token is a notice and run=false, not a failure;
-  - go.yml refuses coverage_upload with modules, run here as written.
+  - go-coverage.yml refuses `modules`, with the step run here as written,
+    and has no matrix leg.
 
 ci-coverage.yml:
   - declares no secret and reads none, holds `contents: read`, and its
@@ -21,8 +30,8 @@ ci-coverage.yml:
     publication check, and only that snapshot is uploaded, for one day.
 
 The cache rule is driven, not asserted: scripts/check_cache_trust.py passes
-this tree and fails a copy where a preset's coverage job is fed by ci.yml,
-and a copy where a setup step of the engine restores a cache.
+this tree and fails a copy where a coverage preset's `ci` job is fed by
+ci.yml, and a copy where a setup step of the engine restores a cache.
 scripts/check_privileged_jobs.py fails a copy where the token is handed to
 the job that runs the commands.
 
@@ -64,71 +73,89 @@ def reads_secret(value):
     return re.search(r"\bsecrets\b|github\.token", yaml.safe_dump(value), re.I) is not None
 
 
-# ------------------------------------------------------------------ presets
+# ------------------------------------------------------------ plain presets
+COVERAGE_CALLS = ("./.github/workflows/ci-coverage.yml", "./.github/workflows/coverage-upload.yml")
 for name in PRESETS:
-    doc = load(f"{name}.yml")
+    where = f"{name}.yml"
+    text = (WF / where).read_text()
+    doc = load(where)
+    wc = call(doc)
+    check(not re.search(r"codecov", text, re.I), f"{where}: names Codecov; coverage belongs to {name}-coverage.yml")
+    check(not [k for k in wc["inputs"] if "coverage" in k], f"{where}: has a coverage input")
+    check("secrets" not in wc, f"{where}: declares a secret")
+    check("outputs" not in wc, f"{where}: declares an output")
+    for jid, body in doc["jobs"].items():
+        check(body.get("uses") not in COVERAGE_CALLS and "coverage" not in jid,
+              f"{where}: jobs.{jid} is a coverage job, which every caller of {where} would load")
+        check(not reads_secret(body), f"{where}: jobs.{jid} reads a secret")
+
+# --------------------------------------------------------- coverage presets
+for name in PRESETS:
+    plain = load(f"{name}.yml")
+    where = f"{name}-coverage.yml"
+    doc = load(where)
     wc = call(doc)
     inputs, jobs = wc["inputs"], doc["jobs"]
-    where = f"{name}.yml"
+    check(doc.get("name") == f"preset-{name}-coverage", f"{where}: name is {doc.get('name')!r}")
 
-    up = inputs.get("coverage_upload") or {}
-    check(up.get("type") == "boolean" and up.get("default") is False,
-          f"{where}: coverage_upload is not a boolean that defaults to false")
+    # The plain preset's inputs, in its order, then coverage_files.
+    want_inputs = dict(call(plain)["inputs"])
     files = inputs.get("coverage_files") or {}
-    check(files.get("type") == "string" and files.get("default") == "" and not files.get("required"),
-          f"{where}: coverage_files is not an optional string that defaults to empty")
+    check(list(inputs) == list(want_inputs) + ["coverage_files"]
+          and {k: v for k, v in inputs.items() if k != "coverage_files"} == want_inputs,
+          f"{where}: the inputs before coverage_files are not {name}.yml's, with its types and defaults")
+    check(files == {"type": "string", "required": True}, f"{where}: coverage_files is not a required string")
     secrets = wc.get("secrets") or {}
     check(list(secrets) == ["codecov_token"] and secrets["codecov_token"].get("required") is False,
           f"{where}: codecov_token is not the one declared secret, or is required")
 
-    # Off by default: `ci` is still the call to ci.yml, untouched but for the if.
+    # `ci`: the plain preset's call, through the engine without caches.
+    base = plain["jobs"]["ci"]
     ci = jobs.get("ci") or {}
-    check(ci.get("uses") == "./.github/workflows/ci.yml", f"{where}: jobs.ci no longer calls ci.yml")
-    off = "inputs.modules == '' && !inputs.coverage_upload" if name == "go" else "!inputs.coverage_upload"
-    check(ci.get("if") == "${{ " + off + " }}", f"{where}: jobs.ci if is {ci.get('if')!r}")
-    check(set(ci) <= {"if", "permissions", "needs", "uses", "with"} and "name" not in ci,
-          f"{where}: jobs.ci has keys it did not have: {sorted(ci)}")
-    check(ci.get("permissions") == {"contents": "read"}, f"{where}: jobs.ci permissions changed")
-    check(not any("coverage" in k for k in ci.get("with", {})) and not reads_secret(ci),
-          f"{where}: jobs.ci takes a coverage input or reads a secret")
-    check("cache" in ci.get("with", {}), f"{where}: jobs.ci no longer forwards cache")
-
-    # On: the same call through the engine without caches, under the same name.
-    cov = jobs.get("ci-coverage") or {}
-    on = "inputs.modules == '' && inputs.coverage_upload" if name == "go" else "inputs.coverage_upload"
-    check(cov.get("uses") == "./.github/workflows/ci-coverage.yml", f"{where}: jobs.ci-coverage does not call ci-coverage.yml")
-    check(cov.get("name") == "ci", f"{where}: jobs.ci-coverage is not named ci, so the check name changes")
-    check(cov.get("if") == "${{ " + on + " }}", f"{where}: jobs.ci-coverage if is {cov.get('if')!r}")
-    check(cov.get("permissions") == {"contents": "read"}, f"{where}: jobs.ci-coverage permissions are not contents: read")
-    check(cov.get("needs") == ci.get("needs"), f"{where}: jobs.ci-coverage needs differ from jobs.ci")
-    check("secrets" not in cov and not reads_secret(cov),
-          f"{where}: jobs.ci-coverage, which runs the caller's commands, is handed a secret")
-    want = dict(ci.get("with", {}))
-    want.pop("cache", None)
+    check(ci.get("uses") == "./.github/workflows/ci-coverage.yml", f"{where}: jobs.ci does not call ci-coverage.yml")
+    check("name" not in ci and set(ci) == set(base), f"{where}: jobs.ci has keys {sorted(ci)}, not {sorted(base)}")
+    check(ci.get("if") == base.get("if"), f"{where}: jobs.ci if is {ci.get('if')!r}")
+    check(ci.get("needs") == base.get("needs"), f"{where}: jobs.ci needs differ from {name}.yml's")
+    check(ci.get("permissions") == {"contents": "read"}, f"{where}: jobs.ci permissions are not contents: read")
+    check("secrets" not in ci and not reads_secret(ci),
+          f"{where}: jobs.ci, which runs the caller's commands, is handed a secret")
+    want = dict(base["with"])
+    check(want.pop("cache", None) == "${{ inputs.cache }}", f"{name}.yml: jobs.ci no longer forwards cache")
     want["coverage_files"] = "${{ inputs.coverage_files }}"
-    check(cov.get("with") == want,
-          f"{where}: jobs.ci-coverage with: is not jobs.ci's without cache plus coverage_files")
+    check(ci.get("with") == want, f"{where}: jobs.ci with: is not {name}.yml's without cache plus coverage_files")
 
-    # The one job with the token: no caller code, the artifact of ci-coverage.
+    # The one job with the token: no caller code, the artifact of `ci`.
     job = jobs.get("coverage") or {}
     check(job.get("uses") == "./.github/workflows/coverage-upload.yml", f"{where}: jobs.coverage does not call coverage-upload.yml")
-    check(job.get("needs") == "ci-coverage", f"{where}: jobs.coverage does not need exactly ci-coverage")
-    check(job.get("if") == "${{ inputs.coverage_upload }}", f"{where}: jobs.coverage if is {job.get('if')!r}")
+    check(job.get("needs") == "ci", f"{where}: jobs.coverage does not need exactly ci")
+    check("if" not in job, f"{where}: jobs.coverage has an if:, so it can run without ci or be skipped after it")
     check(job.get("permissions") == {"contents": "read"}, f"{where}: jobs.coverage permissions are not contents: read")
     check(job.get("secrets") == {"codecov_token": TOKEN},
           f"{where}: jobs.coverage secrets are {job.get('secrets')!r}, not the one token by name")
-    check(job.get("with") == {"artifact_name": "${{ needs.ci-coverage.outputs.artifact }}",
+    check(job.get("with") == {"artifact_name": "${{ needs.ci.outputs.artifact }}",
                               "files": "${{ inputs.coverage_files }}"},
           f"{where}: jobs.coverage with: is {job.get('with')!r}")
 
-    # No other job of the preset reads a secret.
+    # Every other job is the plain preset's. go-coverage.yml has no matrix.
+    rest = {k: v for k, v in jobs.items() if k not in ("ci", "coverage")}
+    want_rest = {k: v for k, v in plain["jobs"].items() if k != "ci"}
+    if name == "go":
+        check(set(want_rest) == {"resolve-modules", "go"}, "go.yml: the modules path is not resolve-modules and go")
+        want_rest = {"refuse-modules": rest.get("refuse-modules")}
+    check(rest == want_rest, f"{where}: jobs other than ci and coverage are {sorted(rest)}, or differ from {name}.yml's")
     for jid, body in jobs.items():
         if jid != "coverage":
             check(not reads_secret(body), f"{where}: jobs.{jid} reads a secret")
 
-    out = (wc.get("outputs") or {}).get("coverage_uploaded") or {}
-    check(out.get("value") == "${{ jobs.coverage.outputs.uploaded || 'false' }}",
-          f"{where}: output coverage_uploaded is {out.get('value')!r}")
+    out = wc.get("outputs") or {}
+    check(list(out) == ["coverage_uploaded"]
+          and out["coverage_uploaded"].get("value") == "${{ jobs.coverage.outputs.uploaded || 'false' }}",
+          f"{where}: the outputs are not coverage_uploaded from jobs.coverage")
+
+# node.yml and react.yml differ by name only, and so do their coverage presets.
+swap = (WF / "node-coverage.yml").read_text().replace("node.yml", "react.yml").replace(
+    "preset-node-coverage", "preset-react-coverage")
+check(swap == (WF / "react-coverage.yml").read_text(), "node-coverage.yml and react-coverage.yml differ beyond the name")
 
 # ------------------------------------------------------------------- engine
 engine_text = (WF / "ci-coverage.yml").read_text()
@@ -267,18 +294,21 @@ check(rc == 0 and "run=false" in out and "::notice::" in log and "::error::" not
 rc, log, out = run_step(gstep["run"], {**base, "HAVE_TOKEN": "true"})
 check(rc == 0 and "run=true" in out, f"a token: the gate did not set run=true (rc={rc})")
 
-# go.yml: modules and coverage_upload together stop before any leg.
-go = load("go.yml")
-rstep = [s for s in go["jobs"]["resolve-modules"]["steps"] if s.get("id") == "resolve"][0]
-check(rstep["env"].get("COVERAGE_UPLOAD") == "${{ inputs.coverage_upload }}", "go.yml: resolve-modules does not read coverage_upload")
-env = {"MODULES": '["api", "worker"]', "WORKDIR": "."}
-rc, log, out = run_step(rstep["run"], {**env, "COVERAGE_UPLOAD": "true"})
-check(rc == 1 and "coverage_upload does not work with modules" in log and "modules=" not in out,
-      f"go.yml: modules with coverage_upload was not refused (rc={rc})")
-rc, log, out = run_step(rstep["run"], {**env, "COVERAGE_UPLOAD": "false"})
-check(rc == 0 and 'modules=["api","worker"]' in out, f"go.yml: modules without coverage_upload no longer resolves (rc={rc}, {log!r})")
-for jid in ("ci-coverage", "coverage"):
-    check("resolve-modules" not in str(go["jobs"][jid].get("needs")), f"go.yml: jobs.{jid} joined the modules path")
+# go-coverage.yml: modules stops the run, and nothing runs for it.
+gocov = load("go-coverage.yml")
+refuse = gocov["jobs"].get("refuse-modules") or {}
+check(refuse.get("if") == "${{ inputs.modules != '' }}" and gocov["jobs"]["ci"].get("if") == "${{ inputs.modules == '' }}",
+      "go-coverage.yml: refuse-modules and ci are not split on modules being set")
+check(refuse.get("permissions") == {"contents": "read"} and refuse.get("timeout-minutes") == 5,
+      "go-coverage.yml: refuse-modules does not hold contents: read with a 5 minute timeout")
+rsteps = refuse.get("steps") or [{}]
+check(len(rsteps) == 1 and "if" not in rsteps[0] and "${{" not in rsteps[0].get("run", ""),
+      "go-coverage.yml: refuse-modules is not one unconditional step")
+rc, log, out = run_step(rsteps[0].get("run", "exit 0"), {})
+check(rc == 1 and "::error::go-coverage.yml does not take modules" in log,
+      f"go-coverage.yml: the refuse-modules step did not fail with its error (rc={rc}, {log!r})")
+check(not any("matrix" in (body.get("strategy") or {}) for body in gocov["jobs"].values()),
+      "go-coverage.yml: a job has a matrix")
 
 # ------------------------------------------------------- the gates, driven
 def gate_run(script, tree):
@@ -306,11 +336,11 @@ with tempfile.TemporaryDirectory() as tmp:
     check(rc == 0, f"check_privileged_jobs.py fails this tree:\n{log}")
 
     # The coverage job fed by ci.yml, with its caches: what the engine exists to avoid.
-    tree = mutant(tmp, "fed-by-ci", {"java.yml": (
+    tree = mutant(tmp, "fed-by-ci", {"java-coverage.yml": (
         "    uses: ./.github/workflows/ci-coverage.yml\n", "    uses: ./.github/workflows/ci.yml\n")})
     rc, log = gate_run("check_cache_trust.py", tree)
-    check(rc == 1 and "ci.yml: jobs.ci" in log and "java.yml: jobs.ci-coverage" in log,
-          f"check_cache_trust.py passes a preset whose coverage job is fed by ci.yml (rc={rc})")
+    check(rc == 1 and "ci.yml: jobs.ci" in log and "java-coverage.yml: jobs.ci" in log,
+          f"check_cache_trust.py passes a coverage preset whose ci job is fed by ci.yml (rc={rc})")
 
     tree = mutant(tmp, "engine-caches", {"ci-coverage.yml": ('          cache: ""\n          package-manager-cache: false\n',
                                                              "          cache: npm\n")})
@@ -330,5 +360,5 @@ if failures:
     for f in failures:
         print(f"FAIL {f}")
     sys.exit(1)
-print(f"coverage_upload: {len(PRESETS)} presets off by default, the token in one job with no caller code, "
-      "no token is a notice, and the engine restores no cache")
+print(f"coverage presets: {len(PRESETS)} plain presets hold no coverage job, {len(PRESETS)} coverage presets "
+      "keep the token in one job with no caller code, no token is a notice, and the engine restores no cache")

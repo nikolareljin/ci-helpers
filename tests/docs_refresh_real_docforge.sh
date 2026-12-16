@@ -9,8 +9,11 @@
 #              openai_compat provider), so no key is spent.
 #              Checked: the arguments docs-refresh.yml passes are ones this
 #              docforge accepts, an absolute --output-dir keeps the
-#              checkout clean, the key reaches the provider as a Bearer
-#              token, and the files are the three docforge names.
+#              checkout clean, an absolute --config is the file it reads
+#              (the source directory's, not the root's), the key reaches
+#              the provider as a Bearer token, the files are the three
+#              docforge names, and the check accepts this docforge's own
+#              default and example configs.
 #              tests/docs_refresh_verdicts.sh covers the rest with a
 #              stand-in docforge and no network.
 # USAGE: bash tests/docs_refresh_real_docforge.sh
@@ -58,9 +61,9 @@ mkdir -p "$src/services/api"
   git -c init.defaultBranch=main init -q .
   printf '# Fixture\n\nA fixture.\n' > README.md
   printf '# API\n' > services/api/README.md
-  for d in . services/api; do
-    printf 'project:\n  name: Fixture\nai:\n  provider: openai_compat\n  base_url: http://127.0.0.1:%s/v1\n  model: stand-in\n' "$port" > "$d/.docforge.yml"
-  done
+  # Two configs under one name: the model shows which one docforge read.
+  printf 'project:\n  name: Fixture\nai:\n  provider: openai_compat\n  base_url: http://127.0.0.1:%s/v1\n  model: root-model\n' "$port" > .docforge.yml
+  printf 'project:\n  name: Fixture\nai:\n  provider: openai_compat\n  base_url: http://127.0.0.1:%s/v1\n  model: api-model\n' "$port" > services/api/.docforge.yml
   git add -A
   git -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -q -m "feat: a fixture"
 )
@@ -82,5 +85,29 @@ import json, sys
 calls = [json.loads(l) for l in open(sys.argv[1])]
 assert len(calls) == 4, len(calls)
 assert all(c["path"] == "/v1/chat/completions" and c["authorization"] == "Bearer stand-in-key" for c in calls), calls
+assert [c["model"] for c in calls] == ["root-model", "root-model", "api-model", "api-model"], [c["model"] for c in calls]
 PY
-echo "ok   the pinned docforge takes --repo-path, --output-dir and --only, writes its three files outside the checkout for each root, and sends the key to the provider only"
+echo "ok   the pinned docforge takes --repo-path, --output-dir, an absolute --config and --only, reads the config of each source directory, writes its three files outside the checkout for each root, and sends the key to the provider only"
+
+# The check accepts this docforge's own default config and its example
+# config, and the copy of the defaults that tests/docs_refresh_verdicts.sh
+# uses is this docforge's.
+mkdir "$work/defaults" "$work/example"
+"$python" -I - "$docforge" "$work/defaults/.docforge.yml" "$root/tests/fixtures/docs-refresh/default-config.yml" <<'PY' || fail "tests/fixtures/docs-refresh/default-config.yml is not the pinned docforge's _DEFAULT_CONFIG"
+import sys
+sys.path.insert(0, sys.argv[1])
+import yaml
+import generate
+with open(sys.argv[2], "w", encoding="utf-8") as f:
+    yaml.safe_dump(generate._DEFAULT_CONFIG, f)
+with open(sys.argv[3], encoding="utf-8") as f:
+    assert yaml.safe_load(f) == generate._DEFAULT_CONFIG
+assert generate._DEFAULT_CONFIG_NAMES == (".docforge.yml", ".docforge.yaml", "docforge.yml", "docforge.yaml")
+PY
+cp "$docforge/docforge.example.yml" "$work/example/.docforge.yml"
+for d in defaults example; do
+  got="$("$python" -I "$root/scripts/docforge/check_source.py" "$work/$d" "$work/$d" "" false)" \
+    || fail "the check refuses the pinned docforge's $d config"
+  [[ "$got" == "$work/$d/.docforge.yml" ]] || fail "the check prints '$got' for the $d config"
+done
+echo "ok   the pinned docforge's default config and its example config pass the check"

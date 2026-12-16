@@ -199,6 +199,13 @@ name. `run_audit`, `e2e_command`, `docker_command` and Go's `modules` are not
 forwarded, as they do not depend on the version; call the preset directly for
 those.
 
+GitHub loads every reusable workflow a workflow file calls before the first job
+starts, a copy per call, skipped jobs included. One `matrix-ci.yml` call loads
+all five preset jobs with the workflows they call, whichever `language` runs.
+A file that loads too much ends in `startup_failure` with no job; the run page
+says "Maximum object size exceeded". Keep at most four `matrix-ci.yml` calls
+in one workflow file and put further calls in a second file.
+
 ## pr-gate.yml
 
 Workflow: `.github/workflows/pr-gate.yml`
@@ -2456,16 +2463,17 @@ jobs:
 ```
 
 A caller of `node.yml`, `react.yml`, `python.yml`, `go.yml`, `rust.yml`,
-`java.yml` or `csharp.yml` sets `coverage_upload: true` on the preset
-instead: the preset saves the artifact and calls this workflow. See
-[Coverage upload](presets.md#coverage-upload).
+`java.yml` or `csharp.yml` calls the coverage preset of the same name
+instead (`node-coverage.yml` and the others): it saves the artifact and
+calls this workflow. See [Coverage upload](presets.md#coverage-upload).
 
 ## ci-coverage.yml
 
 Workflow: `.github/workflows/ci-coverage.yml`
 
-Purpose: the CI engine a language preset calls in place of `ci.yml` when
-its caller sets `coverage_upload: true`. It runs the same command steps in
+Purpose: the CI engine the coverage presets (`node-coverage.yml` and the
+others, see [Coverage upload](presets.md#coverage-upload)) call where the
+plain presets call `ci.yml`. It runs the same command steps in
 the same order (install, lint, test, build, Docker, E2E, extra) and then
 saves the coverage reports named by `coverage_files` as an artifact for
 [`coverage-upload.yml`](#coverage-uploadyml).
@@ -2509,8 +2517,8 @@ checkout. Only the named files are copied, with `cp -P`, to a directory
 outside the checkout, which must hold regular files and directories only
 afterwards. That copy passes the publication check and is uploaded with `retention-days: 1`.
 
-Example (the engine and the upload called directly; a preset with
-`coverage_upload: true` does the same):
+Example (the engine and the upload called directly; a coverage preset
+does the same):
 
 ```yaml
 jobs:
@@ -2555,12 +2563,12 @@ Three jobs:
 
 Inputs:
 
-- `docforge_ref` (string, default `""`) - empty: the docforge release pinned in `toolchain-pins.env`. Otherwise a full commit id of the docforge repository, 40 lower-case hex digits. A tag, a branch name and a short id are refused
+- `docforge_ref` (string, default `""`) - empty: the docforge release pinned in `toolchain-pins.env`. Otherwise a full commit id of the docforge repository, 40 lower-case hex digits. A tag, a branch name and a short id are refused, and so is a commit in the history of no tag and not of the default branch of that repository
 - `checkout_ref` (string, default `""`) - the commit, branch or tag of the calling repository to document. Empty: the commit of the event
 - `fetch_depth` (number, default `50`) - history for the checkout; docforge reads the last 30 commit subjects
 - `source_dirs` (string, default `.`) - directories to document, one per line, relative to the repository root. docforge runs once per line
 - `output_dirs` (string, default `docs`) - where the generated files go in the target repository, one directory per line. Line N belongs to line N of `source_dirs`; `.` is the repository root
-- `config` (string, default `""`) - the docforge config file, relative to each source directory. Empty: docforge reads `.docforge.yml` there, and its defaults without one
+- `config` (string, default `""`) - the docforge config file, relative to each source directory. Empty: the first of `.docforge.yml`, `.docforge.yaml`, `docforge.yml` and `docforge.yaml` there, and docforge's defaults without one
 - `only` (string, default `""`) - `developer`, `user` or `both`. Empty: `output.generate` of the config
 - `allow_custom_endpoint` (boolean, default `false`) - `true` lets the config name any `ai.provider` and `ai.base_url`, so whoever can change the config chooses where the provider key goes
 - `include` (string, default `""`) - glob patterns, one per line, matched against `<output dir>/<file>`; `*` also matches `/`. Empty: every generated file
@@ -2594,15 +2602,24 @@ docforge is fetched with git at the commit pinned in `toolchain-pins.env`
 `scripts/docforge/requirements.txt`, each checked against its sha256,
 wheels only (`scripts/install_docforge.sh`). A commit named in
 `docforge_ref` is fetched the same way, runs with the same pinned
-packages, and is the caller's to vouch for: GitHub also serves a commit
-that exists only in a fork of the repository.
+packages, and is the caller's to vouch for. Either commit must be in the
+history of a tag or of the default branch of the docforge repository:
+GitHub also serves a commit that exists only in a fork, and that one is
+refused.
 
 For each line of `source_dirs` the workflow runs, from the repository
 root:
 
 ```text
-generate.py --repo-path <source dir> --output-dir <a directory outside the checkout> [--config <config>] [--only <only>]
+generate.py --repo-path <source dir> --output-dir <a directory outside the checkout> [--config <absolute path of the config>] [--only <only>]
 ```
+
+The config is `config` in the source directory, or without the input the
+first of `.docforge.yml`, `.docforge.yaml`, `docforge.yml` and
+`docforge.yaml` there. It is resolved once to its real path inside the
+checkout: the check below reads that file and docforge gets the same
+path, so a config of the same name elsewhere in the checkout is not read.
+A source directory with none of the four runs on docforge's defaults.
 
 docforge reads its settings from the config file: the provider and the
 model (`ai`), the context sections it collects (`context.sections`) and
@@ -2625,6 +2642,17 @@ The config file is part of the tree docforge reads, and its `ai.base_url`
 decides which host receives the key. Before docforge starts, each source
 directory is checked (`scripts/docforge/check_source.py`):
 
+- the config may hold only the keys docforge 0.1.0 reads: `project`
+  (`name`, `description`, `language`), `ai` (`provider`, `model`,
+  `max_tokens`, `base_url`, `aws_region`, `aws_profile`), `context`
+  (`max_context_kb`, `sections`), `output` (`dir`, `generate`,
+  `notebooklm`), `prompts` (`developer`, `enduser`) and
+  `notebooklm_upload`. Any other key, at the top level or in a section,
+  is refused, as is a value of another type, a `context.sections` entry
+  that is not one of docforge's ten section names, and
+  `notebooklm_upload.enabled` other than `false`. `output.dir` must be
+  relative, without `..`, and is never used: the workflow passes
+  `--output-dir`.
 - `ai.provider` must be `github`, `groq`, `anthropic`, `together` or
   `openrouter`, and `ai.base_url` empty or that provider's own host.
   `openai_compat`, `ollama` and any other host need
@@ -2676,7 +2704,8 @@ library.
 | `source_dirs` and `output_dirs` have different line counts, or two lines of `output_dirs` are equal | `gate` |
 | No `docforge_api_key`, a key the provider refuses, or a provider the runner cannot reach | `generate`, in docforge, with its message |
 | A `config` that is not in the source directory | `generate`, before docforge starts |
-| A config that sends the key to another host, a `prompts` path outside the checkout, or a symlink to a directory or out of the source directory | `generate`, before docforge starts |
+| A config with a key docforge 0.1.0 does not read, one that sends the key to another host, a `prompts` path outside the checkout, or a symlink to a directory or out of the source directory | `generate`, before docforge starts |
+| A `docforge_ref`, or a pin, that is in the history of no tag and not of the default branch of the docforge repository | `generate`, before docforge is checked out |
 | docforge writes nothing, or something that is not a plain `.md` file | `generate` |
 | `target_repository` is another repository and `target_token` is not passed | `publish`, before any checkout |
 | `include` and `exclude` leave no file to publish | `publish` |

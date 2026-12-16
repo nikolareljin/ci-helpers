@@ -1,0 +1,150 @@
+name: preset-node-coverage
+# node.yml with the coverage reports sent to Codecov: the same inputs, plus
+# `coverage_files`, the secret `codecov_token` and the output
+# `coverage_uploaded`.
+#   - `ci` runs the commands in ci-coverage.yml: ci.yml's steps with every
+#     dependency cache off, because the next job holds the Codecov token and
+#     a job that feeds one restores no cache. The check is `ci / ci`, as
+#     with node.yml. The job holds no secret.
+#   - the reports named by `coverage_files` are saved as an artifact for one
+#     day, and `coverage` sends them through coverage-upload.yml with the
+#     pinned Codecov CLI. The token reaches that job only.
+#   - with no `codecov_token` (a pull request from a fork, a Dependabot run)
+#     `coverage` writes a notice and passes.
+# The default commands write no coverage report: set `test_command` to one
+# that does.
+#
+# A preset of its own and not an input of node.yml: GitHub loads the workflow
+# behind every job before a run starts, a skipped job too, so a switch on
+# node.yml would have every caller of it load ci-coverage.yml and
+# coverage-upload.yml.
+#
+# The inputs up to `coverage_files` are node.yml's, with its defaults; the
+# comments on them are there. tests/preset_coverage_upload_test.py compares
+# the two files.
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        default: ubuntu-latest
+      working_directory:
+        type: string
+        default: "."
+      concurrency_key:
+        type: string
+        default: ""
+      fetch_depth:
+        type: number
+        default: 0
+      submodules:
+        type: string
+        default: "false"
+      # Not read: every dependency cache is off in this preset. Declared so
+      # that a caller of node.yml changes `uses:` and nothing in `with:`.
+      cache:
+        type: boolean
+        default: true
+      node_version:
+        type: string
+        default: "22"
+      install_command:
+        type: string
+        default: ""
+      lint_command:
+        type: string
+        default: "npm ci && npm run --if-present lint"
+      test_command:
+        type: string
+        default: "npm ci && npm test"
+      build_command:
+        type: string
+        default: "npm run build"
+      e2e_command:
+        type: string
+        default: ""
+      docker_command:
+        type: string
+        default: ""
+      extra_command:
+        type: string
+        default: ""
+      timeout_minutes:
+        type: number
+        default: 20
+      run_audit:
+        type: boolean
+        default: false
+      # The reports the commands write, relative to working_directory, one
+      # per line or comma-separated, such as coverage/lcov.info:
+      # letters, digits, `.`, `_`, `/` and `-`. Each is a path, not a glob and
+      # not shell: absolute paths, `..` and symlinks are refused, and a report
+      # that was not written fails the job. At least one, at most 50.
+      coverage_files:
+        type: string
+        required: true
+    secrets:
+      codecov_token:
+        description: >
+          The repository upload token from Codecov. Pass it by name, never
+          with `secrets: inherit`. Not required: when it is unset or empty
+          the coverage job writes a notice and passes without uploading
+          anything.
+        required: false
+    outputs:
+      coverage_uploaded:
+        description: "`true` when Codecov took the coverage upload, else `false`."
+        value: ${{ jobs.coverage.outputs.uploaded || 'false' }}
+
+jobs:
+  # The commands, in the engine without caches, which saves the reports as
+  # an artifact. The job id is `ci`, so the check is `ci / ci`. No secret.
+  ci:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci-coverage.yml
+    with:
+      runner: ${{ inputs.runner }}
+      working_directory: ${{ inputs.working_directory }}
+      concurrency_key: ${{ inputs.concurrency_key }}
+      fetch_depth: ${{ inputs.fetch_depth }}
+      node_version: ${{ inputs.node_version }}
+      install_command: ${{ inputs.install_command }}
+      lint_command: ${{ inputs.lint_command }}
+      test_command: ${{ inputs.test_command }}
+      build_command: ${{ inputs.build_command }}
+      e2e_command: ${{ inputs.e2e_command }}
+      docker_command: ${{ inputs.docker_command }}
+      extra_command: ${{ inputs.extra_command }}
+      timeout_minutes: ${{ inputs.timeout_minutes }}
+      submodules: ${{ inputs.submodules }}
+      coverage_files: ${{ inputs.coverage_files }}
+
+  # The one job that holds the Codecov token. It checks out nothing of the
+  # caller's and runs none of its code: the reports are data from the
+  # artifact. No token: a notice, and the job passes.
+  coverage:
+    needs: ci
+    permissions:
+      contents: read
+    uses: ./.github/workflows/coverage-upload.yml
+    with:
+      artifact_name: ${{ needs.ci.outputs.artifact }}
+      files: ${{ inputs.coverage_files }}
+    secrets:
+      codecov_token: ${{ secrets.codecov_token }}
+
+  audit:
+    if: ${{ inputs.run_audit }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/node-scan.yml
+    with:
+      runner: ${{ inputs.runner }}
+      working_directory: ${{ inputs.working_directory }}
+      fetch_depth: ${{ inputs.fetch_depth }}
+      node_version: ${{ inputs.node_version }}
+      install_command: ""
+      lint_command: ""
+      test_command: ""
+      build_command: ""

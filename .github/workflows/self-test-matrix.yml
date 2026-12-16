@@ -1,0 +1,144 @@
+# REPO-LOCAL. Not a reusable workflow.
+#
+# The matrix-ci.yml legs, in a file of their own. Every call of a reusable
+# workflow loads another copy of it and of each workflow it calls, and one
+# matrix-ci.yml call loads five presets with their engines. In one file with
+# the compiled presets the run failed to start: "Maximum object size
+# exceeded". tests/workflow_object_size_test.py measures each file. The java
+# leg is with the JVM presets in self-test-compiled.yml: five legs in one file
+# leave no room under that test's budget.
+#
+# Calls this repository's own presets by RELATIVE path against committed
+# fixtures, so a pull request editing a preset runs the edited file rather than
+# whatever @production happens to hold. Same reasoning as docs-site.yml, which
+# publishes this repository's site through its own pages preset.
+#
+# No `paths:` filter, deliberately: a filter that never matches the files under
+# test reports green without having run.
+name: self-test (matrix)
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels that pull request's older run. Push and
+# dispatch runs key on run_id, so a run on main is never cancelled. The prefix
+# keeps this clear of the called presets' own `ci-helpers-*` groups.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # matrix-ci.yml on a real two-version matrix. concurrency_key is set, so the
+  # legs only survive if each gets its own group; one cancelled leg fails this
+  # run. The check job then asserts both versions ran.
+  matrix-ci-runs-each-version:
+    uses: ./.github/workflows/matrix-ci.yml
+    with:
+      language: go
+      versions: '["1.26", "1.27"]'
+      working_directory: tests/fixtures/go-new
+      concurrency_key: matrix-ci-runs-each-version
+      extra_command: >-
+        go env GOVERSION | grep -E '^go1[.]2[67]([.]|$)'
+
+  matrix-ci-ran-both-versions:
+    needs: matrix-ci-runs-each-version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          VERSIONS: ${{ needs.matrix-ci-runs-each-version.outputs.versions }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$VERSIONS" = '["1.26","1.27"]' || { echo "::error::matrix ran ${VERSIONS}"; exit 1; }
+          echo "matrix-ci ran 1.26 and 1.27"
+
+  # The node and python jobs, each on two versions with the presets'
+  # defaults, so the `||` fallbacks run too. extra_command checks the leg got
+  # one of the listed versions. The node leg also passes fail_fast: true.
+  matrix-ci-node:
+    uses: ./.github/workflows/matrix-ci.yml
+    with:
+      language: node
+      versions: '["24", "26"]'
+      fail_fast: true
+      working_directory: tests/fixtures/node-app
+      concurrency_key: matrix-ci-node
+      extra_command: >-
+        node --version | grep -E '^v(24|26)[.]'
+
+  matrix-ci-python:
+    uses: ./.github/workflows/matrix-ci.yml
+    with:
+      language: python
+      versions: '["3.13", "3.15"]'
+      working_directory: tests/fixtures/python-install
+      concurrency_key: matrix-ci-python
+      extra_command: >-
+        python -c 'import sys, six; print(sys.version)' | grep -E '^3[.](13|15)[.]'
+
+  # A caller test_command takes the go-custom-test job. The marker shows the
+  # caller's command ran instead of go.yml's default.
+  matrix-ci-go-custom-test:
+    uses: ./.github/workflows/matrix-ci.yml
+    with:
+      language: go
+      versions: '["1.27"]'
+      working_directory: tests/fixtures/go-new
+      concurrency_key: matrix-ci-go-custom-test
+      test_command: go test ./... && touch custom-test-ran
+      extra_command: >-
+        test -f custom-test-ran && go env GOVERSION | grep -E '^go1[.]27([.]|$)'
+
+  assert-ran:
+    needs:
+      - matrix-ci-runs-each-version
+      - matrix-ci-ran-both-versions
+      - matrix-ci-node
+      - matrix-ci-python
+      - matrix-ci-go-custom-test
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: A skipped leg is not a pass
+        # `needs` itself, not a hand-written list of the same job names. The
+        # two drifted the moment a job was added: the laravel legs were in
+        # `needs` and absent from the list, so this step reported success
+        # while one of them had been cancelled. toJSON(needs) cannot fall
+        # behind what the job actually waits on.
+        env:
+          RESULTS_JSON: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          failed=0
+          count=0
+          while IFS=$'\t' read -r leg result; do
+            count=$((count + 1))
+            case "$result" in
+              success) echo "$leg passed" ;;
+              skipped) echo "::error::$leg was skipped; a skip is not a pass"; failed=1 ;;
+              *)       echo "::error::$leg result: $result"; failed=1 ;;
+            esac
+          done < <(jq -r 'to_entries[] | "\(.key)\t\(.value.result)"' <<<"$RESULTS_JSON")
+          # Zero legs examined is the failure this gate is most likely to have:
+          # a malformed object loops no times and reports success having checked
+          # nothing.
+          #
+          # Zero, not a floor of ten. A floor is a second copy of how many legs
+          # the file holds, and the suite was split into three files of 12, 19
+          # and 21 -- the next move of a leg between them would have made this
+          # fail on a correct suite, which is the false alarm this repository
+          # keeps removing elsewhere.
+          if (( count == 0 )); then
+            echo "::error::no legs examined; needs is not being read"
+            failed=1
+          fi
+          exit "$failed"
