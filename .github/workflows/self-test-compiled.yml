@@ -1,9 +1,9 @@
 # REPO-LOCAL. Not a reusable workflow.
 #
-# The JVM, .NET, Go and Godot presets. Split out of self-test.yml: GitHub allows
-# a workflow to call at most 20 unique reusable workflows, and one file holding
-# every preset reached that limit -- which surfaces as a startup failure with no
-# annotation, not as an error naming the limit.
+# The JVM, .NET, Go and Godot presets, in a file of their own: a workflow
+# that loads too much through its reusable workflow calls fails to start, with
+# no annotation on the pull request. The run page names the cause, "Maximum
+# object size exceeded". tests/workflow_object_size_test.py measures each file.
 #
 # Calls this repository's own presets by RELATIVE path against committed
 # fixtures, so a pull request editing a preset runs the edited file rather than
@@ -112,56 +112,8 @@ jobs:
           done
           echo "guard accepts real paths and refuses the rest"
 
-  # matrix-ci.yml on a real two-version matrix. concurrency_key is set, so the
-  # legs only survive if each gets its own group; one cancelled leg fails this
-  # run. The check job then asserts both versions ran.
-  matrix-ci-runs-each-version:
-    uses: ./.github/workflows/matrix-ci.yml
-    with:
-      language: go
-      versions: '["1.26", "1.27"]'
-      working_directory: tests/fixtures/go-new
-      concurrency_key: matrix-ci-runs-each-version
-      extra_command: >-
-        go env GOVERSION | grep -E '^go1[.]2[67]([.]|$)'
-
-  matrix-ci-ran-both-versions:
-    needs: matrix-ci-runs-each-version
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - env:
-          VERSIONS: ${{ needs.matrix-ci-runs-each-version.outputs.versions }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$VERSIONS" = '["1.26","1.27"]' || { echo "::error::matrix ran ${VERSIONS}"; exit 1; }
-          echo "matrix-ci ran 1.26 and 1.27"
-
-  # The node, python and java jobs, each on two versions with the presets'
-  # defaults, so the `||` fallbacks run too. extra_command checks the leg got
-  # one of the listed versions. The node leg also passes fail_fast: true.
-  matrix-ci-node:
-    uses: ./.github/workflows/matrix-ci.yml
-    with:
-      language: node
-      versions: '["24", "26"]'
-      fail_fast: true
-      working_directory: tests/fixtures/node-app
-      concurrency_key: matrix-ci-node
-      extra_command: >-
-        node --version | grep -E '^v(24|26)[.]'
-
-  matrix-ci-python:
-    uses: ./.github/workflows/matrix-ci.yml
-    with:
-      language: python
-      versions: '["3.13", "3.15"]'
-      working_directory: tests/fixtures/python-install
-      concurrency_key: matrix-ci-python
-      extra_command: >-
-        python -c 'import sys, six; print(sys.version)' | grep -E '^3[.](13|15)[.]'
-
+  # matrix-ci.yml's java job on two versions with the preset's defaults. The
+  # other matrix-ci.yml legs are in self-test-matrix.yml.
   matrix-ci-java:
     uses: ./.github/workflows/matrix-ci.yml
     with:
@@ -172,19 +124,6 @@ jobs:
       extra_command: >-
         test -f target/jvm-maven-fixture-0.0.1.jar
         && java -version 2>&1 | grep -E 'version "(17|25)[".]'
-
-  # A caller test_command takes the go-custom-test job. The marker shows the
-  # caller's command ran instead of go.yml's default.
-  matrix-ci-go-custom-test:
-    uses: ./.github/workflows/matrix-ci.yml
-    with:
-      language: go
-      versions: '["1.27"]'
-      working_directory: tests/fixtures/go-new
-      concurrency_key: matrix-ci-go-custom-test
-      test_command: go test ./... && touch custom-test-ran
-      extra_command: >-
-        test -f custom-test-ran && go env GOVERSION | grep -E '^go1[.]27([.]|$)'
 
   # The anti-drift gate, driven against a tree built to be broken. A gate whose
   # failing direction is never exercised is the same shape as the C# preset that
@@ -443,10 +382,20 @@ jobs:
           resolve() {
             local out="${RUNNER_TEMP}/resolve-out"
             : > "$out"
-            MODULES="$1" WORKDIR="${2:-.}" GITHUB_OUTPUT="$out" \
-              bash "$script" >/dev/null 2>&1 || return 1
+            MODULES="$1" WORKDIR="${2:-.}" COVERAGE_UPLOAD="${3:-false}" \
+              GITHUB_OUTPUT="$out" bash "$script" >/dev/null 2>&1 || return 1
             sed -n 's/^modules=//p' "$out"
           }
+
+          # coverage_upload with modules is refused, for a value that resolves
+          # without it. The first call fails this step if the resolver stops
+          # for any other reason, such as a variable the step no longer sets.
+          test "$(resolve '["api"]' . false)" = '["api"]' || {
+            echo "::error::resolver refused [\"api\"] with coverage_upload off"; exit 1
+          }
+          if resolve '["api"]' . true >/dev/null 2>&1; then
+            echo "::error::resolver accepted modules with coverage_upload"; exit 1
+          fi
 
           # Each of these must fail loudly. A value that resolved to nothing
           # would expand to a zero-leg matrix, which reports as a skipped job,
@@ -1714,12 +1663,7 @@ jobs:
       - java-gradle-defaults-can-pass
       - java-defaults-can-pass
       - jvm-refuses-what-it-must
-      - matrix-ci-runs-each-version
-      - matrix-ci-ran-both-versions
-      - matrix-ci-node
-      - matrix-ci-python
       - matrix-ci-java
-      - matrix-ci-go-custom-test
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

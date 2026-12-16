@@ -199,6 +199,13 @@ name. `run_audit`, `e2e_command`, `docker_command` and Go's `modules` are not
 forwarded, as they do not depend on the version; call the preset directly for
 those.
 
+GitHub loads every reusable workflow a workflow file calls before the first job
+starts, a copy per call, skipped jobs included. One `matrix-ci.yml` call loads
+all five preset jobs with the workflows they call, whichever `language` runs.
+A file that loads too much ends in `startup_failure` with no job; the run page
+says "Maximum object size exceeded". Keep at most four `matrix-ci.yml` calls
+in one workflow file and put further calls in a second file.
+
 ## pr-gate.yml
 
 Workflow: `.github/workflows/pr-gate.yml`
