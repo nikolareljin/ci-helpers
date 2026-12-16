@@ -28,7 +28,7 @@ reusable workflow is measured as part of each of those that calls it.
 A caller's workflow is held to the same limit, and what it loads from here
 is not this repository's to see. So each plain language preset, and
 matrix-ci.yml, which calls five of them, has a ceiling of its own: CEILINGS,
-the SIZE each loaded at 01ea08d, with MARGIN on top. A job added to one of
+the SIZE each has in release 1.4.0, with MARGIN on top. A job added to one of
 them that calls another reusable workflow is loaded by every caller on every
 run, whether the job runs or is skipped: it belongs in a preset of its own,
 as the coverage upload is in <name>-coverage.yml.
@@ -42,7 +42,7 @@ from pathlib import Path
 import yaml
 
 BUDGET = 2_280_000
-# SIZE at 01ea08d, for the presets a caller's own workflow loads most.
+# SIZE in release 1.4.0, for the presets a caller's own workflow loads most.
 CEILINGS = {
     "node.yml": 37_494,
     "react.yml": 37_495,
