@@ -252,6 +252,14 @@ workflow or action that:
   "$run_lib/scripts/publication_guard.sh"` in a library step whose isolate
   step ran with `--vendor`, or runs any step before it but library
   checkouts and isolate steps;
+- changes the guard step: its `run:` is fixed text (`GUARD_STEP` in the
+  gate), it sets only `name`, `id`, `shell`, `env` and `run` (an `if:` skips
+  it, `continue-on-error` lets the job go on without it), its `env:` holds
+  only `LIB`, `LIB_HASH` and the blanks, and no job or workflow `env:` sets
+  a name the guard reads from the runner (`GITLEAKS_BIN`, `RUNNER_TEMP`,
+  `GITHUB_ENV` and the like);
+- compares the copy's hash on a line that does not stop the step (a
+  comment, `|| true`), or reads `"$run_lib"/...` before that line;
 - runs a step that holds a secret without `lib_path.sh secret`;
 - passes a secret to `env`, or to the command `env` starts, as an
   argument (`"$SECRET"`, where `SECRET` is a step, job or workflow `env:`

@@ -14,7 +14,10 @@ GUARD_RUN = '/bin/bash "$run_lib/scripts/publication_guard.sh"'
 
 def is_guard(step):
     """The outbound guard: the library step that runs it from the verified
-    copy, or the publication-guard action."""
+    copy, or the publication-guard action. A step that can be skipped, or
+    whose failure the job ignores, is no guard."""
+    if "if" in step or "continue-on-error" in step:
+        return False
     if "publication-guard" in str(step.get("uses", "")):
         return True
     return any(line.strip() == GUARD_RUN for line in str(step.get("run", "")).splitlines())

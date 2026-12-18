@@ -28,8 +28,8 @@ with PyYAML. In every job, and in a composite action:
              env: of the step, as `${{ steps.<id>.outputs.lib }}` and
              `${{ steps.<id>.outputs.hash }}` of an isolate step earlier in
              the same job; read `$LIB` only to copy it to a fresh
-             `$run_lib`; compare that copy's hash to LIB_HASH before it
-             uses a file there; run a shell script as `/bin/bash` and a
+             `$run_lib`; compare that copy's hash to LIB_HASH, on a line
+             of its own that exits 1, before it uses a file there; run a shell script as `/bin/bash` and a
              Python one as `/usr/bin/python3 -I`;
   blanks     the isolate, library and release steps set BLANKS below to ""
              in their env:, which wins over GITHUB_ENV before any shell
@@ -78,7 +78,11 @@ with PyYAML. In every job, and in a composite action:
              runs with -NoProfile;
   guard      the publication guard runs only as `/bin/bash
              "$run_lib/scripts/publication_guard.sh"` in a library step
-             whose isolate step ran with --vendor; only library checkouts
+             whose isolate step ran with --vendor; that step's run: is the
+             fixed text in GUARD_STEP, it sets nothing but name, id, shell,
+             env and run (no if:, no continue-on-error), its env: holds
+             only LIB, LIB_HASH and the blanks, and no job or workflow env:
+             sets a name in GUARD_RUNNER; only library checkouts
              and isolate steps come before it in the job; and `uses:
              ./.ci-helpers-*/.github/actions/publication-guard` fails, since
              that runs the workspace checkout's files;
@@ -176,12 +180,14 @@ OUTER_BLANKS = tuple(k for k in BLANKS if not k.startswith("GIT_"))
 BASH_C = "/bin/bash --noprofile --norc -euo pipefail -c \"$(/bin/cat <<'CI_HELPERS_RUN'"
 CHECKOUT_FILE = re.compile(r"\.ci-helpers-[a-z]+/(?!\.github/)[A-Za-z0-9_]")
 LIB_USE = re.compile(r"\$\{?LIB\}?/")
-HASH_CHECK = re.compile(r'\[\[ "\$now" == "\$LIB_HASH" \]\]')
+# A line of its own that stops the step: not a comment, and no `|| true`.
+HASH_CHECK = re.compile(r'^[ \t]*\[\[ "\$now" == "\$LIB_HASH" \]\] \|\| '
+                        r'(?:exit 1|\{ echo "[^"\n]*"; exit 1; \})[ \t]*$', re.M)
 GIT_LINE = re.compile(r"(?:^|[;&|(\s])git(?:\s|$)")
 MOUNT = re.compile(r"(?:\s-v\s|--volume|--mount)")
 MOUNT_TARGET = re.compile(r"\$\{?LIB\b|ci-helpers-lib|\.ci-helpers-[a-z]+")
 COPY_LINE = '/bin/cp -RP "$LIB/." "$run_lib/"'
-RUN_USE = re.compile(r'\$\{?run_lib\}?/(?:scripts/|vendor/|[a-z-]+pins\.env)')
+RUN_USE = re.compile(r'\$\{?run_lib\}?"?/(?:scripts/|vendor/|[a-z-]+pins\.env)')
 STEP_REF = re.compile(r"^\$\{\{\s*steps\.([A-Za-z0-9_-]+)\.outputs\.(lib|hash)\s*\}\}$")
 # The runner looks a bare shell name up on PATH with the GITHUB_PATH
 # entries first, so `sh` or `bash` can be a caller's file. An absolute path
@@ -219,6 +225,41 @@ LOCAL_ACTION = re.compile(r"^\./(\.ci-helpers-[a-z]+)/")
 MIGRATED_ACTION = re.compile(r"^\./\.ci-helpers-[a-z]+/\.github/actions/(publication-guard)/?$")
 GUARD_SCRIPT = re.compile(r"publication_guard\.sh")
 GUARD_RUN = '/bin/bash "$run_lib/scripts/publication_guard.sh"'
+# The guard step's whole run:, line by line. Any other text could skip the
+# installer (`exit 0` above it, an `if false`, a heredoc around the line)
+# and still hold GUARD_RUN.
+GUARD_STEP = (
+    "set +xv",
+    GUARD,
+    EXEC_PREFIX + 'STEP_PATH="$PATH" LIB="$LIB" LIB_HASH="$LIB_HASH" CI="$CI" '
+    'GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_ENV="$GITHUB_ENV" GITHUB_PATH="$GITHUB_PATH" '
+    'RUNNER_TEMP="$RUNNER_TEMP" GITLEAKS_BIN="$GITLEAKS_BIN" XDG_CACHE_HOME="$XDG_CACHE_HOME" \\',
+    BASH_C,
+    '[[ "$LIB_HASH" =~ ^[0-9a-f]{64}$ && -d "$LIB" ]] || { echo "::error::no verified library copy to run from."; exit 1; }',
+    '[[ -z "$(/usr/bin/find "$LIB" -type f -perm -u+w -print -quit)" ]] || '
+    '{ echo "::error::the library copy is writable again; nothing runs from it."; exit 1; }',
+    'run_lib="$(/usr/bin/mktemp -d "$LIB.run.XXXXXX")"',
+    """trap '/bin/chmod -R u+w "$run_lib"; /bin/rm -rf -- "$run_lib"' EXIT""",
+    COPY_LINE,
+    '[[ -z "$(cd "$run_lib" && /usr/bin/find . ! -type f ! -type d -print)" ]] || '
+    '{ echo "::error::the library copy holds something other than files and directories."; exit 1; }',
+    'if [[ -x /usr/bin/sha256sum ]]; then h=(/usr/bin/sha256sum); else h=(/usr/bin/shasum -a 256); fi',
+    'now="$(cd "$run_lib" && export LC_ALL=C && { /usr/bin/find . -type d -print0 | /usr/bin/sort -z | '
+    """/usr/bin/xargs -0 /usr/bin/printf 'd %s\\n'; /usr/bin/find . -type f -print0 | /usr/bin/sort -z | """
+    """/usr/bin/xargs -0 "${h[@]}"; } | "${h[@]}" | /usr/bin/cut -d' ' -f1)\"""",
+    '[[ "$now" == "$LIB_HASH" ]] || '
+    '{ echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }',
+    LIB_PATH_LINE,
+    GUARD_RUN,
+    "CI_HELPERS_RUN",
+    ')"',
+)
+# What the guard step may set: anything else could skip it or fail it open.
+GUARD_KEYS = {"name", "id", "shell", "env", "run"}
+# Names the guard reads from the runner. One set in a job's or workflow's
+# env: would point the installer at a caller's gitleaks or files.
+GUARD_RUNNER = ("PATH", "HOME", "CI", "GITHUB_ACTIONS", "GITHUB_ENV", "GITHUB_PATH", "RUNNER_TEMP",
+                "GITLEAKS_BIN", "XDG_CACHE_HOME")
 PINNED = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$")
 
 
@@ -1283,6 +1324,21 @@ def check_steps(where: str, steps: list, container: dict | None, windows: bool =
             code = [ln.strip() for ln in logical_lines(body or "") if GUARD_SCRIPT.search(ln)]
             if "LIB" not in env or not code or any(ln != GUARD_RUN for ln in code):
                 errors.append(f"{name}: the publication guard runs only as `{GUARD_RUN}` in a library step")
+            if tuple(ln.strip() for ln in run.strip().split("\n")) != GUARD_STEP:
+                errors.append(f"{name}: the guard step's run: is not the fixed text (GUARD_STEP in "
+                              f"scripts/check_lib_isolation.py); copy the step from another writer job")
+            extra = sorted(set(step) - GUARD_KEYS)
+            if extra:
+                errors.append(f"{name}: the guard step sets {', '.join(extra)}; it runs every time and its "
+                              f"failure stops the job, so it holds only name, id, shell, env and run")
+            extra = sorted(set(env) - {"LIB", "LIB_HASH"} - set(BLANKS))
+            if extra:
+                errors.append(f"{name}: the guard step's env: sets {', '.join(extra)}; it holds only LIB, "
+                              f"LIB_HASH and the blanks")
+            outer = sorted(set(outer_env or {}) & set(GUARD_RUNNER))
+            if outer:
+                errors.append(f"{name}: the job's or workflow's env: sets {', '.join(outer)}, which the "
+                              f"publication guard reads from the runner")
             m = STEP_REF.match(str(env.get("LIB") or "").strip())
             if m and m.group(1) in isolates and m.group(1) not in with_vendor:
                 errors.append(f"{name}: steps.{m.group(1)} must isolate with --vendor for the publication guard")
