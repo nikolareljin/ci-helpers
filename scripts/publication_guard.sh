@@ -6,6 +6,7 @@
 #              (lib_isolate.sh --vendor). The installer stages its own files
 #              under RUNNER_TEMP, so the hooks outlive the step's run_lib.
 # USAGE: /bin/bash "$run_lib/scripts/publication_guard.sh"
+#        publication_guard.sh -h|--help prints this text.
 #        In a library step, after the hash check and lib_path.sh, before
 #        any other step of the job but the library checkout and its isolate
 #        step (the lib-isolation gate enforces the order).
@@ -39,6 +40,10 @@ set -euo pipefail
 unset -v dir installer
 
 fail() { echo "::error::publication_guard.sh: $*"; exit 1; }
+
+case "${1:-}" in
+  -h|--help) /usr/bin/sed -n '2,/^# -----/{/^# -----/d;s/^# \{0,1\}//;p;}' "${BASH_SOURCE[0]}"; exit 0 ;;
+esac
 
 [[ -n "${STEP_PATH:-}" ]] || fail "no STEP_PATH."
 [[ -n "${CI:-}" && -n "${RUNNER_TEMP:-}" && -n "${GITHUB_ENV:-}" && -n "${GITHUB_PATH:-}" ]] \

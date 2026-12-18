@@ -19,6 +19,7 @@
 # USAGE: /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" WF_SHA=<40 hex> \
 #          RUNNER_TEMP=... GITHUB_OUTPUT=... /bin/bash --noprofile --norc \
 #          .ci-helpers-scripts/scripts/lib_isolate.sh [<dir>] [--keep] [--vendor]
+#        lib_isolate.sh -h|--help prints this text.
 #        Run from the workspace root, in the step right after the checkout.
 #        <dir> is the checkout (default .ci-helpers-scripts). --keep leaves
 #        it in place, for a checkout that also holds a composite action the
@@ -63,6 +64,7 @@ for arg in "$@"; do
   case "$arg" in
     --keep) keep=1 ;;
     --vendor) vendor=1 ;;
+    -h|--help) /usr/bin/sed -n '2,/^# -----/{/^# -----/d;s/^# \{0,1\}//;p;}' "${BASH_SOURCE[0]}"; exit 0 ;;
     .ci-helpers-[a-z]*) src="$arg" ;;
     *) fail "lib_isolate.sh: unknown argument '$arg'" ;;
   esac

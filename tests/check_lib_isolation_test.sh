@@ -1477,6 +1477,9 @@ if run_vendor "$sha"; then
 else
   echo "FAIL isolate without --vendor:"; cat "$work/iso.out"; fail=1
 fi
+bash "$iso" --help 2>/dev/null | grep -q -- '--vendor' || { echo "FAIL lib_isolate.sh --help prints no usage"; fail=1; }
+bash "$root/scripts/publication_guard.sh" --help 2>/dev/null | grep -q 'publication_guard.sh' \
+  || { echo "FAIL publication_guard.sh --help prints no usage"; fail=1; }
 sha="$(mk_vendor novendor)"
 run_vendor "$sha" vendor && { echo "FAIL isolate --vendor accepted a checkout with no vendor/script-helpers"; fail=1; }
 sha="$(mk_vendor link)"
