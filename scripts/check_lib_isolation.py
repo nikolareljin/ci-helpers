@@ -29,8 +29,9 @@ with PyYAML. In every job, and in a composite action:
              `${{ steps.<id>.outputs.hash }}` of an isolate step earlier in
              the same job; read `$LIB` only to copy it to a fresh
              `$run_lib`; compare that copy's hash to LIB_HASH, on a line
-             of its own that exits 1, before it uses a file there; run a shell script as `/bin/bash` and a
-             Python one as `/usr/bin/python3 -I`;
+             of its own that exits 1, before it uses a file there; run a
+             shell script as `/bin/bash` and a Python one as
+             `/usr/bin/python3 -I`;
   blanks     the isolate, library and release steps set BLANKS below to ""
              in their env:, which wins over GITHUB_ENV before any shell
              starts;
