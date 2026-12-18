@@ -19,7 +19,8 @@ with PyYAML. In every job, and in a composite action:
              checkout other than under .github/ (a pins file read later, a
              `hashFiles()` cache key);
   isolate    the isolate step runs exactly `/bin/bash --noprofile --norc
-             <checkout>/scripts/lib_isolate.sh [<checkout>] [--keep]`
+             <checkout>/scripts/lib_isolate.sh [<checkout>] [--keep]
+             [--vendor]`
              and is the step right after that checkout, or right after a
              step named `Verify ...` that follows it. It carries the
              checkout's `if:`;
@@ -75,6 +76,12 @@ with PyYAML. In every job, and in a composite action:
              every composite step sets OUTER_BLANKS, names its shell by
              absolute path, calls no bare `bash "..."`, and PowerShell there
              runs with -NoProfile;
+  guard      the publication guard runs only as `/bin/bash
+             "$run_lib/scripts/publication_guard.sh"` in a library step
+             whose isolate step ran with --vendor; only library checkouts
+             and isolate steps come before it in the job; and `uses:
+             ./.ci-helpers-*/.github/actions/publication-guard` fails, since
+             that runs the workspace checkout's files;
   workdir    in a job whose defaults.run.working-directory (its own or the
              workflow's) is anything but `${{ github.workspace }}`, a run:
              that names a library checkout (`.ci-helpers-*`) sets
@@ -113,7 +120,7 @@ EXEC_FROM_CHECKOUT = re.compile(
     r"\.ci-helpers-[a-z]+/(?:scripts|vendor)/|RUNNER_TEMP\}?/ci-helpers-[a-z]+")
 ISOLATE = re.compile(
     r"^/bin/bash --noprofile --norc (\.ci-helpers-[a-z]+)/scripts/lib_isolate\.sh"
-    r"(?: (\.ci-helpers-[a-z]+))?(?: --keep)?$")
+    r"(?: (\.ci-helpers-[a-z]+))?(?: --keep)?( --vendor)?$")
 GUARD = ('case "$(/usr/bin/env)" in *BASH_FUNC_*) echo "::error::an exported shell function '
          'is in the environment; nothing runs."; exit 1 ;; esac')
 EXEC_PREFIX = 'exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 '
@@ -174,7 +181,7 @@ GIT_LINE = re.compile(r"(?:^|[;&|(\s])git(?:\s|$)")
 MOUNT = re.compile(r"(?:\s-v\s|--volume|--mount)")
 MOUNT_TARGET = re.compile(r"\$\{?LIB\b|ci-helpers-lib|\.ci-helpers-[a-z]+")
 COPY_LINE = '/bin/cp -RP "$LIB/." "$run_lib/"'
-RUN_USE = re.compile(r'\$\{?run_lib\}?/(?:scripts/|[a-z-]+pins\.env)')
+RUN_USE = re.compile(r'\$\{?run_lib\}?/(?:scripts/|vendor/|[a-z-]+pins\.env)')
 STEP_REF = re.compile(r"^\$\{\{\s*steps\.([A-Za-z0-9_-]+)\.outputs\.(lib|hash)\s*\}\}$")
 # The runner looks a bare shell name up on PATH with the GITHUB_PATH
 # entries first, so `sh` or `bash` can be a caller's file. An absolute path
@@ -207,6 +214,11 @@ CROSS_PLATFORM = {"gitleaks-scan", "gitleaks-diff", "foxguard-scan", "foxguard-d
                   "semver-compare", "windows-sign"}
 PWSH = "pwsh -NoProfile -NonInteractive -Command \". '{0}'\""
 LOCAL_ACTION = re.compile(r"^\./(\.ci-helpers-[a-z]+)/")
+# Actions a library step replaces: their script runs from the verified
+# copy, so `uses:` of one from a library checkout fails.
+MIGRATED_ACTION = re.compile(r"^\./\.ci-helpers-[a-z]+/\.github/actions/(publication-guard)/?$")
+GUARD_SCRIPT = re.compile(r"publication_guard\.sh")
+GUARD_RUN = '/bin/bash "$run_lib/scripts/publication_guard.sh"'
 PINNED = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$")
 
 
@@ -1133,6 +1145,7 @@ def check_steps(where: str, steps: list, container: dict | None, windows: bool =
     errors: list[str] = []
     checkouts: dict[int, str] = {}
     isolates: dict[str, int] = {}
+    with_vendor: set[str] = set()
     for i, step in enumerate(steps):
         if not isinstance(step, dict):
             continue
@@ -1214,6 +1227,8 @@ def check_steps(where: str, steps: list, container: dict | None, windows: bool =
                 errors.append(f"{name}: the isolate step must carry its checkout's if:")
             if step.get("id"):
                 isolates[str(step["id"])] = i
+                if iso.group(3):
+                    with_vendor.add(str(step["id"]))
             else:
                 errors.append(f"{name}: the isolate step needs an id: for LIB and LIB_HASH")
             continue
@@ -1257,6 +1272,27 @@ def check_steps(where: str, steps: list, container: dict | None, windows: bool =
         # An action from a library checkout runs from the workspace: nothing
         # but the checkout's own checks, library steps and pinned actions
         # may run between the checkout and the action.
+        mig = MIGRATED_ACTION.match(uses)
+        if mig:
+            errors.append(f"{name}: {mig.group(1)} runs from the workspace checkout; run `{GUARD_RUN}` "
+                          f"in a library step instead")
+
+        # The publication guard: from the verified copy, and first in the
+        # job, so no other step has touched PATH, GITHUB_ENV or the copy.
+        if GUARD_SCRIPT.search(run):
+            code = [ln.strip() for ln in logical_lines(body or "") if GUARD_SCRIPT.search(ln)]
+            if "LIB" not in env or not code or any(ln != GUARD_RUN for ln in code):
+                errors.append(f"{name}: the publication guard runs only as `{GUARD_RUN}` in a library step")
+            m = STEP_REF.match(str(env.get("LIB") or "").strip())
+            if m and m.group(1) in isolates and m.group(1) not in with_vendor:
+                errors.append(f"{name}: steps.{m.group(1)} must isolate with --vendor for the publication guard")
+            for k in range(i):
+                st = steps[k]
+                if not isinstance(st, dict) or k in checkouts or k in isolates.values():
+                    continue
+                errors.append(f"{name}: step {k + 1} ({st.get('name') or st.get('uses') or 'run'}) runs before "
+                              f"the publication guard; its checkout and isolate step come first in the job")
+
         la = LOCAL_ACTION.match(uses)
         if la:
             errors += outer_blanks(name, env)

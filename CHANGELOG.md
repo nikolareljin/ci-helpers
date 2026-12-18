@@ -1,3 +1,10 @@
+## Unreleased
+
+### Changed
+
+- **The publication guard runs from the read-only library copy.** The 21 writer jobs (in `auto-tag.yml`, `create-github-release.yml`, `deb-build.yml`, `dependabot-automerge.yml`, `docs-refresh.yml`, `fpc-release.yml`, `go-release.yml`, `homebrew-package.yml`, `homebrew-tap-publish.yml`, `manifest-version.yml`, `production-branch.yml`, `release-build.yml`, `release-upload.yml`, `rust-release-tarballs.yml`, `rust-release.yml`, `tauri-release.yml`, `update-production.yml`, `wp-pot.yml`, `wp-release-zip.yml` and the self-test) no longer use the `publication-guard` action from the `.ci-helpers-security` checkout. They check out `scripts/` and `vendor/script-helpers` there, isolate it with `scripts/lib_isolate.sh .ci-helpers-security --vendor` (new flag: the copy and its hash cover `vendor/script-helpers`), and a library step runs the new `scripts/publication_guard.sh` after the `LIB_HASH` check. The hooks, the `gh` wrapper and the `GITHUB_ENV` entries are the same. One difference: the installer starts in the clean environment, so a `GIT_CONFIG_COUNT` set in a self-hosted runner's own environment is not added to (the hooks are config entry 0), and proxy variables set there do not reach the pinned gitleaks download. The `publication-guard` action stays for workflows that use it directly.
+- **`scripts/check_lib_isolation.py`**: fails a `uses: ./.ci-helpers-*/.github/actions/publication-guard` step, a `publication_guard.sh` run outside a library step or from a copy isolated without `--vendor`, and any step before the guard other than library checkouts and isolate steps. `scripts/check_scan_publication.py` counts the library step as a writer job's guard.
+
 ## 2026-12-15 — v1.5.0
 
 ### Added

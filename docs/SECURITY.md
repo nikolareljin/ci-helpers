@@ -102,14 +102,15 @@ job with caller code. The control is the second part of this work: publish,
 sign and login steps move to jobs with no caller code, and that change
 follows this one. A workflow that runs one of the library's scripts
 checks the library out at `job.workflow_sha` into `.ci-helpers-scripts` (or
-reads `scripts/` from the `.ci-helpers-publication` or `.ci-helpers-actions`
-checkout it already has), and the step right after it runs
+reads `scripts/` from the `.ci-helpers-publication`, `.ci-helpers-actions`
+or `.ci-helpers-security` checkout it already has), and the step right after
+it runs
 `scripts/lib_isolate.sh`:
 
 | What | How |
 |---|---|
 | commit | the checkout's `.git/HEAD` must be a regular file holding exactly `job.workflow_sha` (a detached checkout); no git binary runs, so no hook, fsmonitor or config can act, and the step works under `env -i` on Windows too |
-| copy | `scripts/`, `toolchain-pins.env` and `scanner-pins.env` go to a fresh `mktemp -d` under `RUNNER_TEMP`; anything other than a regular file or a directory is refused |
+| copy | `scripts/`, `toolchain-pins.env` and `scanner-pins.env` go to a fresh `mktemp -d` under `RUNNER_TEMP`, and `vendor/script-helpers` with `--vendor`; anything other than a regular file or a directory is refused |
 | hash | sha256 over every directory path and every file's content and path, recorded as the step output `hash`, with `lib` (the copy) and `pins` (sha256 of `toolchain-pins.env`, for cache keys) |
 | mode | files and directories read-only; the job's last step, `if: always()`, makes them writable again so a self-hosted runner can clear its `_temp` |
 | checkout | removed from the workspace; kept only with `--keep`, for a checkout that also holds a composite action the job uses next |
@@ -186,8 +187,24 @@ add `.exe`). `genv` is
 not start without the Windows environment, it is `/usr/bin/env` with each
 `GIT_*` variable that points git elsewhere unset.
 
+The publication guard runs from the read-only copy, as the first thing a
+writer job does. The job checks out `scripts/` and `vendor/script-helpers`
+at `job.workflow_sha` into `.ci-helpers-security`; the isolate step runs
+`lib_isolate.sh .ci-helpers-security --vendor`, so the copy and its hash
+cover `vendor/script-helpers` and the checkout leaves the workspace; and a
+library step runs `scripts/publication_guard.sh` after the hash check. That
+script starts the vendored `install-publication-hooks.sh --ci`, which
+stages the hooks and a `gh` wrapper under `RUNNER_TEMP` and writes
+`core.hooksPath` to `GITHUB_ENV`. Only library checkouts and isolate steps
+come before the guard, so no `GITHUB_PATH` entry exists yet and the
+installer runs with the step's `PATH`: it records where `gh` is for its
+wrapper, and a link under the step's own copy is gone when the step ends.
+The installer starts in the clean environment: a `GIT_CONFIG_COUNT` or a
+proxy variable from the runner's own environment does not reach it, and the
+hooks are git's config entry 0.
+
 A composite or node action from a library checkout (`publication-check`,
-`publication-guard`, `macos-sign`, `windows-sign` and the scan actions)
+`macos-sign`, `windows-sign` and the scan actions)
 runs from the workspace through `uses:`, so it cannot run from the copy.
 Instead:
 
@@ -230,6 +247,11 @@ workflow or action that:
 - runs a step between a library checkout and an action from it, or uses
   such an action without the blanks; or has a composite step without
   them, under a shell named without its path, or calling `bash` by name;
+- uses the `publication-guard` action from a library checkout, runs
+  `publication_guard.sh` other than as `/bin/bash
+  "$run_lib/scripts/publication_guard.sh"` in a library step whose isolate
+  step ran with `--vendor`, or runs any step before it but library
+  checkouts and isolate steps;
 - runs a step that holds a secret without `lib_path.sh secret`;
 - passes a secret to `env`, or to the command `env` starts, as an
   argument (`"$SECRET"`, where `SECRET` is a step, job or workflow `env:`

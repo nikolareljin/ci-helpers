@@ -2691,7 +2691,7 @@ checks do not run on that pull request; pass a `target_token` of an app
 or a user when they must.
 
 The push goes through the library's outbound publication guard
-(`.github/actions/publication-guard`), like every other push of this
+(`scripts/publication_guard.sh`), like every other push of this
 library.
 
 ### Failure modes

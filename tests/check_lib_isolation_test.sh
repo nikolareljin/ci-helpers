@@ -1362,5 +1362,126 @@ mv "$work/ws/.ci-helpers-scripts" "$work/ws/.ci-helpers-publication"
 [[ -d "$work/ws/.ci-helpers-publication" ]] || { echo "FAIL isolate --keep removed the checkout"; fail=1; }
 grep -q '^pins=[0-9a-f]\{64\}$' "$work/gh_out" || { echo "FAIL isolate wrote no pins hash"; fail=1; }
 
+# The publication guard runs from the verified copy, first in the job. The
+# action from a library checkout is refused wherever it stands.
+secco="${checkout/.ci-helpers-scripts/.ci-helpers-security}"
+seciso="${isolate/.ci-helpers-scripts\/scripts\/lib_isolate.sh/.ci-helpers-security\/scripts\/lib_isolate.sh .ci-helpers-security --vendor}"
+guard="${use/name: Setup/name: Guard outbound Git writes}"
+guard="${guard/setup_rust.sh/publication_guard.sh}"
+[[ "$secco" != "$checkout" && "$seciso" != "$isolate" && "$guard" == *'/bin/bash "$run_lib/scripts/publication_guard.sh"'* ]] \
+  || { echo "FAIL premise: the publication guard fixtures did not change"; fail=1; }
+blanks='        env:
+          BASH_ENV: ""
+          ENV: ""
+          SHELLOPTS: ""
+          BASHOPTS: ""
+          PS4: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
+          DYLD_INSERT_LIBRARIES: ""
+          DYLD_LIBRARY_PATH: ""
+          DYLD_FRAMEWORK_PATH: ""
+          PYTHONPATH: ""
+          PYTHONSTARTUP: ""
+          PERL5LIB: ""
+          PERL5OPT: ""
+          RUBYOPT: ""
+          NODE_OPTIONS: ""'
+guard_action="      - name: Guard outbound Git writes
+        uses: ./.ci-helpers-security/.github/actions/publication-guard
+$blanks"
+expect_msg() {  # expect_msg <name> <text the gate must print> <yaml>
+  expect "$1" 1 "$3"
+  grep -q -F -- "$2" "$work/out" || { echo "FAIL $1: the gate did not print '$2'"; cat "$work/out"; fail=1; }
+}
+expect "publication guard from the copy, first in the job" 0 "$(wf "$secco" "$seciso" "$guard" "$build")"
+expect "publication guard, then a second isolate and a library step" 0 \
+  "$(wf "$secco" "$seciso" "$guard" "$build" "$checkout" "${isolate/id: ci_lib/id: ci_lib_two}" "${use//steps.ci_lib./steps.ci_lib_two.}" \
+     | sed 's/^          LIB_0: .*/&\n          LIB_1: ${{ steps.ci_lib_two.outputs.lib }}/; s|/bin/chmod -R u+w "$LIB_0"|/bin/chmod -R u+w "$LIB_0" "$LIB_1"|')"
+expect_msg "publication-guard action after a caller step" "publication-guard runs from the workspace checkout" \
+  "$(wf_raw "$build" "$secco" "$guard_action")"
+expect_msg "publication-guard action right after its checkout" "publication-guard runs from the workspace checkout" \
+  "$(wf_raw "$secco" "$guard_action")"
+expect_msg "publication-guard action with a trailing slash" "publication-guard runs from the workspace checkout" \
+  "$(wf_raw "$secco" "${guard_action/publication-guard/publication-guard\/}")"
+expect "the repository's own publication-guard action, not from a checkout" 0 \
+  "$(wf_raw "${guard_action/.\/.ci-helpers-security\/.github/.\/.github}")"
+expect_msg "caller step before the guard's checkout" "runs before the publication guard" \
+  "$(wf "$build" "$secco" "$seciso" "$guard")"
+expect_msg "caller step between the isolate step and the guard" "runs before the publication guard" \
+  "$(wf "$secco" "$seciso" "$build" "$guard")"
+expect_msg "pinned action before the guard" "runs before the publication guard" \
+  "$(wf "$secco" "$seciso" '      - uses: actions/setup-node@0000000000000000000000000000000000000000' "$guard")"
+expect_msg "guard from a copy isolated without --vendor" "must isolate with --vendor" \
+  "$(wf "$secco" "${seciso/ --vendor/}" "$guard")"
+expect_msg "guard through a bare bash" "the publication guard runs only as" \
+  "$(wf "$secco" "$seciso" "${guard/\/bin\/bash \"\$run_lib\/scripts\/publication_guard.sh\"/bash \"\$run_lib\/scripts\/publication_guard.sh\"}")"
+expect_msg "guard with an argument" "the publication guard runs only as" \
+  "$(wf "$secco" "$seciso" "${guard/publication_guard.sh\"/publication_guard.sh\" --x}")"
+expect_msg "guard outside a library step" "the publication guard runs only as" \
+  "$(wf "$secco" "$seciso" '      - run: /bin/bash "$run_lib/scripts/publication_guard.sh"')"
+expect_msg "guard from the workspace checkout" "the publication guard runs only as" \
+  "$(wf_raw "$secco" '      - run: /bin/bash .ci-helpers-security/scripts/publication_guard.sh')"
+expect "--vendor on an isolate step no guard reads" 0 \
+  "$(wf "$checkout" "${isolate/lib_isolate.sh/lib_isolate.sh .ci-helpers-scripts --vendor}" "$build" "$use")"
+# The vendored tree is part of the copy: nothing reads it before the hash check.
+early="${guard/          now=x/          /bin/cat \"\$run_lib\/vendor\/script-helpers\/VERSION\"
+          now=x}"
+[[ "$early" != "$guard" ]] || { echo "FAIL premise: the early vendor read fixture did not change"; fail=1; }
+expect_msg "vendored file read before the hash check" "uses run_lib before comparing its hash" \
+  "$(wf "$secco" "$seciso" "$early")"
+late="${guard/          . \"\$run_lib\/scripts\/lib_path.sh\"/          /bin/cat \"\$run_lib\/vendor\/script-helpers\/VERSION\"
+          . \"\$run_lib\/scripts\/lib_path.sh\"}"
+[[ "$late" != "$guard" ]] || { echo "FAIL premise: the late vendor read fixture did not change"; fail=1; }
+expect "vendored file read after the hash check" 0 "$(wf "$secco" "$seciso" "$late")"
+expect "--vendor before --keep" 1 \
+  "$(wf "$checkout" "${isolate/lib_isolate.sh/lib_isolate.sh .ci-helpers-scripts --vendor --keep}" "$build" "$use")"
+
+# lib_isolate.sh --vendor: vendor/script-helpers joins the copy and its hash.
+mk_vendor() {  # mk_vendor [novendor|link] -> sha
+  rm -rf "$work/ws"; mkdir -p "$work/ws/.ci-helpers-security/scripts" "$work/ws/.ci-helpers-security/.git" "$work/tmp" "$work/elsewhere/scripts"
+  cp "$iso" "$work/ws/.ci-helpers-security/scripts/"
+  printf 'echo x\n' > "$work/elsewhere/scripts/install-publication-hooks.sh"
+  case "${1:-}" in
+    novendor) ;;
+    link) mkdir "$work/ws/.ci-helpers-security/vendor"; ln -s "$work/elsewhere" "$work/ws/.ci-helpers-security/vendor/script-helpers" ;;
+    *) mkdir -p "$work/ws/.ci-helpers-security/vendor"; cp -R "$work/elsewhere" "$work/ws/.ci-helpers-security/vendor/script-helpers" ;;
+  esac
+  printf '%s\n' 1111111111111111111111111111111111111111 > "$work/ws/.ci-helpers-security/.git/HEAD"
+  echo 1111111111111111111111111111111111111111
+}
+run_vendor() {  # run_vendor <sha> [vendor] -> rc
+  local sha="$1" flag=()
+  [[ "${2:-}" != vendor ]] || flag=(--vendor)
+  : > "$work/gh_out"
+  (cd "$work/ws" && WF_SHA="$sha" RUNNER_TEMP="$work/tmp" GITHUB_OUTPUT="$work/gh_out" \
+    bash .ci-helpers-security/scripts/lib_isolate.sh .ci-helpers-security ${flag[@]+"${flag[@]}"}) > "$work/iso.out" 2>&1
+}
+sha="$(mk_vendor)"
+if run_vendor "$sha" vendor; then
+  lib="$(sed -n 's/^lib=//p' "$work/gh_out")"; hash="$(sed -n 's/^hash=//p' "$work/gh_out")"
+  [[ -f "$lib/vendor/script-helpers/scripts/install-publication-hooks.sh" ]] || { echo "FAIL isolate --vendor: no vendor/script-helpers in the copy"; fail=1; }
+  [[ ! -w "$lib/vendor/script-helpers/scripts" ]] || { echo "FAIL isolate --vendor: the vendored copy is writable"; fail=1; }
+  [[ ! -e "$work/ws/.ci-helpers-security" ]] || { echo "FAIL isolate --vendor: checkout left in the workspace"; fail=1; }
+  chmod u+w "$lib/vendor/script-helpers/scripts/install-publication-hooks.sh"
+  echo 'echo pwned' >> "$lib/vendor/script-helpers/scripts/install-publication-hooks.sh"
+  [[ "$(lib_hash "$lib")" != "$hash" ]] || { echo "FAIL isolate --vendor: a rewritten vendored script keeps the hash"; fail=1; }
+else
+  echo "FAIL isolate --vendor on a good checkout:"; cat "$work/iso.out"; fail=1
+fi
+sha="$(mk_vendor)"
+if run_vendor "$sha"; then
+  lib="$(sed -n 's/^lib=//p' "$work/gh_out")"
+  [[ ! -e "$lib/vendor" ]] || { echo "FAIL isolate without --vendor copied vendor/"; fail=1; }
+else
+  echo "FAIL isolate without --vendor:"; cat "$work/iso.out"; fail=1
+fi
+sha="$(mk_vendor novendor)"
+run_vendor "$sha" vendor && { echo "FAIL isolate --vendor accepted a checkout with no vendor/script-helpers"; fail=1; }
+sha="$(mk_vendor link)"
+run_vendor "$sha" vendor && { echo "FAIL isolate --vendor accepted a symlinked vendor/script-helpers"; fail=1; }
+
+
 [[ "$fail" == 0 ]] && echo "ok: library scripts run only from a verified copy; check_lib_isolation.py and lib_isolate.sh hold it"
 exit "$fail"

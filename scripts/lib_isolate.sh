@@ -7,8 +7,9 @@
 #              reaches it, and every tool here is called by absolute path.
 #              Checks the checkout is at job.workflow_sha by reading its
 #              .git/HEAD (no git binary runs, so no hook, fsmonitor or config),
-#              copies scripts/ and the pins files to a fresh directory under
-#              RUNNER_TEMP, refuses anything that is not a regular file or a
+#              copies scripts/ and the pins files (and, with --vendor,
+#              vendor/script-helpers) to a fresh directory under RUNNER_TEMP,
+#              refuses anything that is not a regular file or a
 #              directory, records a sha256 over the listing and the content,
 #              makes files and directories read-only, and removes the
 #              checkout. Later steps copy the copy to a fresh directory, hash
@@ -17,11 +18,13 @@
 #              a secret or a write token runs in a job with no caller step.
 # USAGE: /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" WF_SHA=<40 hex> \
 #          RUNNER_TEMP=... GITHUB_OUTPUT=... /bin/bash --noprofile --norc \
-#          .ci-helpers-scripts/scripts/lib_isolate.sh [<dir> --keep]
+#          .ci-helpers-scripts/scripts/lib_isolate.sh [<dir>] [--keep] [--vendor]
 #        Run from the workspace root, in the step right after the checkout.
 #        <dir> is the checkout (default .ci-helpers-scripts). --keep leaves
 #        it in place, for a checkout that also holds a composite action the
-#        job uses next (`uses:` only reads the workspace).
+#        job uses next (`uses:` only reads the workspace). --vendor copies
+#        vendor/script-helpers too, for scripts/publication_guard.sh; the
+#        checkout must hold it.
 # ENVIRONMENT:
 #   WF_SHA         job.workflow_sha (required).
 #   RUNNER_TEMP    Parent of the copy (required).
@@ -46,7 +49,7 @@ set -euo pipefail
 
 # This script's own variables first: one the caller exported under the same
 # name would stay exported and hand its value to every child.
-unset -v arg f got h hash head keep lib pins src tmp_root
+unset -v arg f got h hash head keep lib pins src tmp_root vendor
 unset -v LC_ALL
 
 export LC_ALL=C
@@ -55,9 +58,11 @@ fail() { echo "::error::$*"; exit 1; }
 
 src=".ci-helpers-scripts"
 keep=0
+vendor=0
 for arg in "$@"; do
   case "$arg" in
     --keep) keep=1 ;;
+    --vendor) vendor=1 ;;
     .ci-helpers-[a-z]*) src="$arg" ;;
     *) fail "lib_isolate.sh: unknown argument '$arg'" ;;
   esac
@@ -91,6 +96,12 @@ for f in toolchain-pins.env scanner-pins.env; do
     /bin/cp "$src/$f" "$lib/$f"
   fi
 done
+if [[ "$vendor" == 1 ]]; then
+  [[ -d "$src/vendor/script-helpers" && ! -L "$src/vendor" && ! -L "$src/vendor/script-helpers" ]] \
+    || fail "$src/vendor/script-helpers is missing or a symlink."
+  /bin/mkdir "$lib/vendor"
+  /bin/cp -RP "$src/vendor/script-helpers" "$lib/vendor/script-helpers"
+fi
 if [[ "$keep" == 0 ]]; then
   /bin/rm -rf -- "${PWD:?}/$src"
 fi
