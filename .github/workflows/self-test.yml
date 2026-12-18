@@ -1304,8 +1304,9 @@ jobs:
             if [ -n "$d" ] && [ -d "$d" ]; then /bin/chmod -R u+w "$d"; /bin/rm -rf -- "$d"; fi
           done
 
-  # No reusable workflow uses the publication-guard action any more; a
-  # caller's workflow can. The action as shipped, on each OS it supports.
+  # The reusable workflows run the guard from the library copy; a caller's
+  # workflow can use the publication-guard action. The action as shipped,
+  # on each OS it supports.
   publication-guard-action-installs:
     strategy:
       fail-fast: false
