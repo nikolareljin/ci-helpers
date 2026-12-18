@@ -1448,14 +1448,18 @@ late="${use/          . \"\$run_lib\/scripts\/lib_path.sh\"/          /bin/cat \
 expect "vendored file read after the hash check" 0 "$(wf "$secco" "$seciso" "$guard" "$late")"
 # A hash check that cannot stop the step is none.
 hc='[[ "$now" == "$LIB_HASH" ]] || exit 1'
+hc_line="          $hc"
 for bad in "# $hc" "$hc || true" "${hc/exit 1/echo changed}" "$hc; exit 0"; do
-  cut_use="${use/"          $hc"/          $bad}"
+  bad_line="          $bad"
+  cut_use="${use/"$hc_line"/"$bad_line"}"
   [[ "$cut_use" != "$use" ]] || { echo "FAIL premise: the hash check fixture did not change ($bad)"; fail=1; }
   expect_msg "hash check written as '$bad'" "does not copy \$LIB to run_lib and compare its hash" \
     "$(wf "$checkout" "$isolate" "$cut_use")"
 done
-expect "hash check with the workflows' error text" 0 \
-  "$(wf "$checkout" "$isolate" "${use/"          $hc"/          [[ \"\$now\" == \"\$LIB_HASH\" ]] || \{ echo \"::error::the library copy changed since it was verified; nothing runs from it.\"; exit 1; \}}")"
+long_line='          [[ "$now" == "$LIB_HASH" ]] || { echo "::error::the library copy changed since it was verified; nothing runs from it."; exit 1; }'
+long_use="${use/"$hc_line"/"$long_line"}"
+[[ "$long_use" != "$use" ]] || { echo "FAIL premise: the long hash check fixture did not change"; fail=1; }
+expect "hash check with the workflows' error text" 0 "$(wf "$checkout" "$isolate" "$long_use")"
 
 # The guard step cannot be skipped, cannot fail open and cannot be pointed
 # elsewhere: its run: is the fixed text and it sets nothing else.
