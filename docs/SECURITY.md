@@ -229,7 +229,7 @@ writer too, with read-only permissions:
 | A secret other than `secrets.GITHUB_TOKEN` as `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN` or `GITHUB_ENTERPRISE_TOKEN` in a step's, the job's or the workflow's `env:` | `GH_TOKEN: ${{ secrets.GH_PAT \|\| github.token }}` |
 | The same as `token`, `github-token`, `github_token` or `repo-token` in a step's `with:` | `token: ${{ secrets.GH_PAT }}` |
 | `create-github-app-token` | `uses: actions/create-github-app-token@<sha>` |
-| A command that publishes | `gh pr\|issue\|release\|gist create\|edit\|comment\|upload\|review\|merge`; `gh api` with `-X`/`--method` `POST`, `PATCH`, `PUT` or `DELETE`, or with `-f`, `-F`, `--field`, `--raw-field` or `--input`; `wingetcreate submit` or `--submit` |
+| A command that publishes | `gh pr\|issue\|release\|gist create\|edit\|comment\|upload\|review\|merge`; `gh api` with a `-X`/`--method` other than `GET`, or with none and `-f`, `-F`, `--field`, `--raw-field` or `--input`; `wingetcreate submit` or `--submit` |
 | `--token` in a `run:` of a job that holds a secret in `env:` | `tool publish --token "$T"` |
 
 `secrets.GITHUB_TOKEN` and `github.token` are the job's own token, which

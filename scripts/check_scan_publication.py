@@ -21,16 +21,20 @@ NOT_PUBLISHING = {
 # `permissions` already bounds, so it is not counted here.
 TOKEN_ENV = {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}
 TOKEN_WITH = {"token", "github-token", "github_token", "repo-token"}
-OWN_SECRET = re.compile(r"secrets\.(?!GITHUB_TOKEN\b)|secrets\[")
+OWN_SECRET = re.compile(r"secrets\.(?!GITHUB_TOKEN\b)|secrets\[", re.I)
 APP_TOKEN = re.compile(r"(?:^|/)create-github-app-token(?:@|$)")
 # A command that publishes to GitHub with whatever token it is handed.
 PUBLISH_CLI = re.compile(
     r"\bgh(?:\.exe)?\s+(?:pr|issue|release|gist)\s+(?:create|edit|comment|upload|review|merge)\b"
-    r"|\bgh(?:\.exe)?\s+api\b[^\n|;&]*?\s(?:-X\s*|--method[= ]\s*)[\"']?(?:POST|PATCH|PUT|DELETE)\b"
-    r"|\bgh(?:\.exe)?\s+api\b[^\n|;&]*?\s(?:-f|-F|--field|--raw-field|--input)\b"
     r"|\bwingetcreate(?:\.exe)?\s+submit\b",
     re.I,
 )
+# One `gh api` command, to the end of the line or the next pipe or list
+# operator. With a method it writes unless the method is GET; with none, gh
+# sends POST as soon as a field or a body is given.
+GH_API = re.compile(r"\bgh(?:\.exe)?\s+api\b([^\n|;&]*)", re.I)
+GH_API_METHOD = re.compile(r"\s(?:-X\s*|--method(?:=|\s+))[\"']?([A-Za-z]+)")
+GH_API_FIELD = re.compile(r"\s(?:-f|-F|--field|--raw-field|--input)(?:[\s=]|$)")
 WINGET = re.compile(r"\bwingetcreate(?:\.exe)?\b", re.I)
 
 def is_guard(step):
@@ -64,6 +68,13 @@ def write_grants(job, doc):
                   if level == "write" and scope not in NOT_PUBLISHING)
 
 
+def gh_api_writes(arguments):
+    method = GH_API_METHOD.search(arguments)
+    if method:
+        return method.group(1).upper() != "GET"
+    return GH_API_FIELD.search(arguments) is not None
+
+
 def token_writer(job, doc):
     """Why a job writes with a token `permissions` does not bound, or runs a
     command that publishes to GitHub; empty for neither."""
@@ -86,7 +97,7 @@ def token_writer(job, doc):
             why.append("create-github-app-token")
         # A backslash or backtick line continuation is one command.
         run = re.sub(r"[\\`][ \t]*\n\s*", " ", str(step.get("run", "")))
-        if PUBLISH_CLI.search(run):
+        if PUBLISH_CLI.search(run) or any(gh_api_writes(m.group(1)) for m in GH_API.finditer(run)):
             why.append("a publishing command")
         elif WINGET.search(run) and re.search(r"--submit\b", run):
             why.append("wingetcreate --submit")

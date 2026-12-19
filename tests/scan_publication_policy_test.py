@@ -112,7 +112,7 @@ class PolicyTests(unittest.TestCase):
     def test_token_from_a_secret_is_a_writer(self):
         run = {"run": 'gh api "repos/$REPO/environments/$NAME"'}
         for value in ("${{ secrets.GH_PAT }}", "${{ secrets.GH_PAT || github.token }}", "${{ secrets['GH_PAT'] }}",
-                      "${{ secrets.read_token || secrets.GITHUB_TOKEN }}"):
+                      "${{ secrets.read_token || secrets.GITHUB_TOKEN }}", "${{ SECRETS.GITHUB_TOKEN_2 }}"):
             for name in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "gh_token"):
                 step = {**run, "env": {name: value}}
                 self.assertIn(self.WRITER, self.job(self.READ, [step]), (name, value))
@@ -128,6 +128,7 @@ class PolicyTests(unittest.TestCase):
         # The job's own token is what `permissions` bounds; another secret
         # under another name is not a GitHub token by its name.
         for env in ({"GH_TOKEN": "${{ github.token }}"}, {"GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}"},
+                    {"GH_TOKEN": "${{ secrets.github_token }}"},
                     {"NPM_TOKEN": "${{ secrets.npm_token }}"}, {"HAVE_TOKEN": "${{ secrets.x != '' }}"}):
             self.assertFalse(self.job(self.READ, [{**run, "env": env}]), env)
         step = {"uses": "actions/checkout@fixture", "with": {"token": "${{ github.token }}"}}
@@ -142,7 +143,8 @@ class PolicyTests(unittest.TestCase):
     def test_publishing_command_is_a_writer(self):
         for run in ('gh api -X POST "repos/$REPO/issues" -f title=t',
                     'gh api --method PATCH "repos/$REPO/issues/1"',
-                    'gh api --method=PUT "repos/$REPO/contents/x"',
+                    'gh api --method=PUT "repos/$REPO/contents/x"', 'gh api -XDELETE "repos/$REPO/git/refs/x"',
+                    'gh api --method post "repos/$REPO/issues"', 'gh api graphql -F query=@q.graphql',
                     'gh api "repos/$REPO/issues" \\\n  -X POST',
                     'gh api "repos/$REPO/issues" -f title=t',
                     'gh api "repos/$REPO/git/refs" --input ref.json',
@@ -154,7 +156,9 @@ class PolicyTests(unittest.TestCase):
             self.assertFalse(self.job(self.READ, [self.GUARD, {"run": run}]), run)
         for run in ('gh api "repos/$REPO/pulls/1" --jq .merged_at', 'gh pr list --state open', 'gh issue view 1',
                     'gh release download 1.0.0', 'gh workflow run x.yml', 'wingetcreate update Pkg.Id --version 1',
-                    'echo "gh pr createx"', 'x=1 # no -X POST here; gh api "repos/$REPO"'):
+                    'echo "gh pr createx"', 'x=1 # no -X POST here; gh api "repos/$REPO"',
+                    'gh api -X GET "search/issues" -f q=x', 'gh api --method get "repos/$REPO/issues" -F per_page=5',
+                    'gh api "repos/$REPO" | jq -f filter.jq', 'gh api "repos/$REPO/files" --jq .[0].filename'):
             self.assertFalse(self.job(self.READ, [{"run": run}]), run)
         # --token names a token only where the step can hold a secret.
         token = {"run": 'tool publish --token "$T"'}
