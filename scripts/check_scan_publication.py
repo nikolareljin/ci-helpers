@@ -16,28 +16,51 @@ GUARD_RUN = '/bin/bash "$run_lib/scripts/publication_guard.sh"'
 NOT_PUBLISHING = {
     "id-token": "mints an OIDC token for another service; it grants no write on GitHub",
 }
-# A token from a secret writes whatever `permissions` says: a PAT or an app
-# token has its own scopes. secrets.GITHUB_TOKEN is the job's token, which
-# `permissions` already bounds, so it is not counted here.
+# A token that is not the job's own writes whatever `permissions` says: a
+# PAT, an app token, a deploy key, a token from an input or another step's
+# output. secrets.GITHUB_TOKEN and github.token are the job's token, which
+# `permissions` already bounds, so they are not counted here.
 TOKEN_ENV = {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}
-TOKEN_WITH = {"token", "github-token", "github_token", "repo-token"}
+TOKEN_WITH = {
+    "token", "github-token", "github_token", "gh-token", "gh_token", "repo-token", "repo_token",
+    "access-token", "access_token", "personal-access-token", "personal_access_token", "pat",
+    "ssh-key", "ssh_key", "deploy-key", "deploy_key",
+}
+JOB_TOKEN = re.compile(r"\$\{\{\s*(?:github\.token|secrets\.GITHUB_TOKEN)\s*\}\}", re.I)
 # Any use of the secrets context but exactly secrets.GITHUB_TOKEN:
 # secrets.X, secrets['X'], toJSON(secrets).
 OWN_SECRET = re.compile(r"\bsecrets\b(?!\.GITHUB_TOKEN\b)", re.I)
+# The same inside an expression written into a run: text.
+RUN_SECRET = re.compile(r"\$\{\{(?:(?!\}\}).)*?\bsecrets\b(?!\.GITHUB_TOKEN\b)", re.I | re.S)
 APP_TOKEN = re.compile(r"(?:^|/)create-github-app-token(?:@|$)")
 # A command that publishes to GitHub with whatever token it is handed.
+# Options may stand between the two words: `gh pr -R owner/repo create`.
 PUBLISH_CLI = re.compile(
-    r"\bgh(?:\.exe)?\s+(?:pr|issue|release|gist)\s+(?:create|edit|comment|upload|review|merge)\b"
+    r"(?<![\w.-])gh(?:\.exe)?\s+(?:pr|issue|release|gist)(?:\s+--?[\w-]+(?:=\S+|[ \t]+[^\s-]\S*)?)*?"
+    r"\s+(?:create|edit|comment|upload|review|merge)\b"
     r"|\bwingetcreate(?:\.exe)?\s+submit\b",
     re.I,
 )
 # One `gh api` command, to the end of the line or the next pipe or list
-# operator. With a method it writes unless the method is GET; with none, gh
-# sends POST as soon as a field or a body is given.
-GH_API = re.compile(r"\bgh(?:\.exe)?\s+api\b([^\n|;&]*)", re.I)
-GH_API_METHOD = re.compile(r"\s(?:-X\s*|--method(?:=|\s+))[\"']?([A-Za-z]+)")
-GH_API_FIELD = re.compile(r"\s(?:-f|-F|--field|--raw-field|--input)(?:[\s=]|$)")
+# operator outside quotes. It writes with a method that is not the literal
+# GET (a variable is not), with no method and a field or a body (gh then
+# sends POST), and with arguments from an array or `$@`, which can hold either.
+GH_API = re.compile(r"(?<![\w.-])gh(?:\.exe)?\s+api\b((?:\"[^\"]*\"|'[^']*'|[^\n|;&\"'])*)", re.I)
+GH_API_METHOD = re.compile(r"\s(?:-X\s*=?\s*|--method(?:=|\s+))([^\s]*)")
+GH_API_FIELD = re.compile(r"\s(?:-[fF]|--field|--raw-field|--input)")
+GH_API_SPLAT = re.compile(r"\[[@*]\]|\$[@*]")
+GH_API_PWSH_SPLAT = re.compile(r"\s@\w")
+QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'")
 WINGET = re.compile(r"\bwingetcreate(?:\.exe)?\b", re.I)
+# How a secret under another name reaches GitHub: a token variable gh and
+# git read, named in the run: text (`GH_TOKEN="$PAT" gh ...`), `gh auth`,
+# or the API hosts.
+GITHUB_CLIENT = re.compile(
+    r"\b(?:GH|GITHUB)(?:_ENTERPRISE)?_TOKEN\b"
+    r"|(?<![\w.-])gh(?:\.exe)?\s+auth\b"
+    r"|\b(?:api|uploads)\.github\.com\b|\bGITHUB_(?:API|GRAPHQL)_URL\b",
+    re.I,
+)
 
 
 def is_guard(step):
@@ -68,14 +91,21 @@ def write_grants(job, doc):
     if not isinstance(permissions, dict):
         return [str(permissions)]
     return sorted(str(scope) for scope, level in permissions.items()
-                  if level == "write" and scope not in NOT_PUBLISHING)
+                  if level not in ("read", "none") and scope not in NOT_PUBLISHING)
+
+
+def foreign_token(value):
+    """A token value that is not exactly the job's own token, or empty."""
+    value = str("" if value is None else value).strip()
+    return bool(value) and not JOB_TOKEN.fullmatch(value)
 
 
 def gh_api_writes(arguments):
     method = GH_API_METHOD.search(arguments)
     if method:
-        return method.group(1).upper() != "GET"
-    return GH_API_FIELD.search(arguments) is not None
+        return method.group(1).strip("\"'").upper() != "GET"
+    return bool(GH_API_FIELD.search(arguments) or GH_API_SPLAT.search(arguments)
+                or GH_API_PWSH_SPLAT.search(QUOTED.sub(" q", arguments)))
 
 
 def token_writer(job, doc):
@@ -84,18 +114,19 @@ def token_writer(job, doc):
     why = []
     steps = [s for s in job.get("steps") or [] if isinstance(s, dict)]
     envs = [doc.get("env"), job.get("env")] + [s.get("env") for s in steps]
-    secret_env = False
+    # A secret in an env: of the job, or written into a run: text.
+    secret_env = any(RUN_SECRET.search(str(s.get("run", ""))) for s in steps)
     for env in envs:
         for name, value in (env or {}).items() if isinstance(env, dict) else ():
             if OWN_SECRET.search(str(value)):
                 secret_env = True
-                if str(name).upper() in TOKEN_ENV:
-                    why.append("%s from a secret" % name)
+            if str(name).upper() in TOKEN_ENV and foreign_token(value):
+                why.append("%s is not the job's token" % name)
     for step in steps:
         options = step.get("with")
         for name, value in (options or {}).items() if isinstance(options, dict) else ():
-            if str(name).lower() in TOKEN_WITH and OWN_SECRET.search(str(value)):
-                why.append("with.%s from a secret" % name)
+            if str(name).lower() in TOKEN_WITH and foreign_token(value):
+                why.append("with.%s is not the job's token" % name)
         if APP_TOKEN.search(str(step.get("uses", "")).lower()):
             why.append("create-github-app-token")
         # Matched as written and with comment-only lines dropped, and a
@@ -112,6 +143,8 @@ def token_writer(job, doc):
                 why.append("wingetcreate --submit")
             elif secret_env and re.search(r"(?<![\w-])--token\b", run):
                 why.append("--token with a secret in env")
+            elif secret_env and GITHUB_CLIENT.search(run):
+                why.append("a token variable, gh auth or the API with a secret in env")
     return why
 
 

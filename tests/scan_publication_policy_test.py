@@ -135,6 +135,74 @@ class PolicyTests(unittest.TestCase):
         step = {"uses": "actions/checkout@fixture", "with": {"token": "${{ github.token }}"}}
         self.assertFalse(self.job(self.READ, [step]))
 
+    def test_token_that_is_not_the_jobs_is_a_writer(self):
+        # An app token from another action, a token handed in by an input or
+        # another job: none is a secret by name, none is bounded by `permissions`.
+        run = {"run": "gh workflow run release.yml"}
+        for value in ("${{ steps.app.outputs.token }}", "${{ inputs.token }}", "${{ needs.mint.outputs.token }}",
+                      "${{ github.token || inputs.token }}", "${{ vars.TOKEN }}", "ghp_literal"):
+            self.assertIn(self.WRITER, self.job(self.READ, [{**run, "env": {"GH_TOKEN": value}}]), value)
+            self.assertFalse(self.job(self.READ, [self.GUARD, {**run, "env": {"GH_TOKEN": value}}]), value)
+            step = {"uses": "actions/github-script@fixture", "with": {"github-token": value}}
+            self.assertIn(self.WRITER, self.job(self.READ, [step]), value)
+        for name in ("gh_token", "gh-token", "repo_token", "access-token", "access_token", "personal-access-token",
+                     "personal_access_token", "PAT", "ssh-key", "ssh_key", "deploy-key", "deploy_key"):
+            step = {"uses": "actions/checkout@fixture", "with": {name: "${{ secrets.DEPLOY }}"}}
+            self.assertIn(self.WRITER, self.job(self.READ, [step]), name)
+            self.assertFalse(self.job(self.READ, [self.GUARD, step]), name)
+        for value in ("${{ github.token }}", "${{secrets.GITHUB_TOKEN}}", "", None):
+            self.assertFalse(self.job(self.READ, [{**run, "env": {"GH_TOKEN": value}}]), value)
+            self.assertFalse(self.job(self.READ, [{"uses": "actions/checkout@fixture", "with": {"token": value}}]), value)
+
+    def test_secret_under_another_name_handed_to_github_is_a_writer(self):
+        secret = {"env": {"PAT": "${{ secrets.GH_PAT }}"}}
+        for run in ('GH_TOKEN="$PAT" gh workflow run release.yml', 'export GITHUB_TOKEN="$PAT"\ngh repo edit --description d',
+                    '$env:GH_TOKEN = $env:PAT\ngh workflow run release.yml', 'echo "$PAT" | gh auth login --with-token',
+                    'curl -H "Authorization: Bearer $PAT" https://api.github.com/repos/o/r/dispatches -d @b.json',
+                    'curl -H "Authorization: Bearer $PAT" "$GITHUB_API_URL/repos/o/r/dispatches" -d @b.json',
+                    'curl -T asset.zip "https://uploads.github.com/repos/o/r/releases/1/assets?name=a"'):
+            self.assertIn(self.WRITER, self.job(self.READ, [{"run": run, **secret}]), run)
+            self.assertFalse(self.job(self.READ, [self.GUARD, {"run": run, **secret}]), run)
+            # With no secret in the job the token is the job's own.
+            self.assertFalse(self.job(self.READ, [{"run": run}]), run)
+        # The secret in another step's env, the job's, or written into the run: text.
+        run = {"run": 'GH_TOKEN="$PAT" gh workflow run release.yml'}
+        self.assertIn(self.WRITER, self.job(self.READ, [{"run": "echo ok", **secret}, run]))
+        doc = {"permissions": self.READ, "jobs": {"j": {**secret, "steps": [run]}}}
+        self.assertIn(self.WRITER, policy.violations(doc))
+        self.assertIn(self.WRITER, self.job(self.READ, [{"run": "GH_TOKEN=${{ secrets.GH_PAT }} gh workflow run x.yml"}]))
+        # The word in a comment or a string is no secret; the job's own token in an expression is none either.
+        for text in ('# the secrets stay in the store\nGH_TOKEN="$T" gh workflow run x.yml', 'tool --token "$(cat secrets)"',
+                     "GH_TOKEN=${{ secrets.GITHUB_TOKEN }} gh workflow run x.yml"):
+            self.assertFalse(self.job(self.READ, [{"run": text}]), text)
+        # A secret beside gh is not a token for gh by being there.
+        for text in ('gh api "repos/$REPO/pulls/1" --jq .merged_at', "gh pr list", "npm publish", "ghcr_login.sh", "gh-pages"):
+            self.assertFalse(self.job(self.READ, [{"run": text, **secret}]), text)
+
+    def test_permission_level_that_is_not_read_or_none_is_a_writer(self):
+        step = {"run": "echo ok"}
+        for level in ("write", "WRITE", "${{ matrix.level }}", "admin", True, None):
+            self.assertIn(self.WRITER, self.job({"contents": "read", "issues": level}, [step]), level)
+            self.assertFalse(self.job({"contents": "read", "issues": level}, [self.GUARD, step]), level)
+        self.assertFalse(self.job({"contents": "read", "issues": "none", "actions": "read"}, [step]))
+        self.assertFalse(self.job({"contents": "read", "id-token": "${{ matrix.level }}"}, [step]))
+
+    def test_gh_command_forms(self):
+        for run in ('gh pr -R o/r create --title t --body b', 'gh issue --repo o/r comment 1 --body b',
+                    'gh release --repo=o/r upload 1.0.0 a.zip', 'gh api "repos/o/r/issues?q=a|b" -X POST',
+                    "gh api repos/o/r/issues --jq '.a; .b' -f title=t", 'gh api repos/o/r/issues -ftitle=t',
+                    'gh api repos/o/r/issues -Fbody=@b.md', 'gh api --method "$METHOD" repos/o/r/issues',
+                    'gh api -X $METHOD repos/o/r/issues', 'gh api -X ${METHOD} repos/o/r/issues',
+                    'args=(-X POST)\ngh api repos/o/r/issues "${args[@]}"', 'gh api repos/o/r/issues "$@"',
+                    'gh api "repos/$(echo o | tr o p)/issues" -X POST', '$a = @("-X", "POST")\ngh api repos/o/r/issues @a'):
+            self.assertIn(self.WRITER, self.job(self.READ, [{"run": run}]), run)
+            self.assertFalse(self.job(self.READ, [self.GUARD, {"run": run}]), run)
+        for run in ('gh pr list --repo o/r --json number', 'gh pr view 1 --json title --jq .title; echo create',
+                    'gh api repos/o/r/pulls --jq ".[] | @text"', "gh api repos/o/r/pulls --jq '.[] | @csv'",
+                    'gh api -X "GET" repos/o/r/pulls -F per_page=5', "gh api --method='get' search/issues -f q=x",
+                    'gh api repos/o/r | jq -r "$@"', 'gh-pages api -X POST', 'x.gh api -X POST'):
+            self.assertFalse(self.job(self.READ, [{"run": run}]), run)
+
     def test_app_token_is_a_writer(self):
         for uses in ("actions/create-github-app-token@fixture", "Actions/Create-GitHub-App-Token@fixture"):
             self.assertIn(self.WRITER, self.job(self.READ, [{"uses": uses}]), uses)
