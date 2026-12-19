@@ -210,22 +210,38 @@ and so does a job with no `permissions` block at either level: its token is
 the repository default. `scripts/check_scan_publication.py` fails a writer
 job without the guard, so a job that writes through `gh` or the API with
 `pull-requests: write` or `issues: write` installs it like one that pushes.
-Two permissions make no writer, since neither puts text in the repository,
-an issue or a pull request (`NOT_PUBLISHING` in the gate):
+One permission makes no writer (`NOT_PUBLISHING` in the gate):
 
 | Permission | Why it is not a writer |
 |---|---|
 | `id-token: write` | Mints an OIDC token for another service; it grants no write on GitHub. |
-| `packages: write` | Pushes go to the package registry from its own client; the API only deletes and restores. |
 
 Every other scope counts, one GitHub adds later included: `actions`,
 `attestations`, `checks`, `pages`, `security-events` and `statuses` each
-put text on a run, a commit, a pull request or a site. The guard covers git
-and `gh`. A write an action makes through the API (`actions/github-script`,
-`github/codeql-action/upload-sarif`, `actions/deploy-pages`) does not pass
-through it, and files are checked by the `publication-check` action. The
-guard needs `gh`, `git` and `python3` on the runner and fails the job without
-them.
+put text on a run, a commit, a pull request or a site, and `packages`
+pushes an image or a package that can carry any file.
+
+A token from a secret writes whatever `permissions` says, so these make a
+writer too, with read-only permissions:
+
+| In the job | Example |
+|---|---|
+| A secret other than `secrets.GITHUB_TOKEN` as `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN` or `GITHUB_ENTERPRISE_TOKEN` in a step's, the job's or the workflow's `env:` | `GH_TOKEN: ${{ secrets.GH_PAT \|\| github.token }}` |
+| The same as `token`, `github-token`, `github_token` or `repo-token` in a step's `with:` | `token: ${{ secrets.GH_PAT }}` |
+| `create-github-app-token` | `uses: actions/create-github-app-token@<sha>` |
+| A command that publishes | `gh pr\|issue\|release\|gist create\|edit\|comment\|upload\|review\|merge`; `gh api` with `-X`/`--method` `POST`, `PATCH`, `PUT` or `DELETE`, or with `-f`, `-F`, `--field`, `--raw-field` or `--input`; `wingetcreate submit` or `--submit` |
+| `--token` in a `run:` of a job that holds a secret in `env:` | `tool publish --token "$T"` |
+
+`secrets.GITHUB_TOKEN` and `github.token` are the job's own token, which
+`permissions` bounds. A secret under another name (`NPM_TOKEN`, a registry
+password) is not counted by its name.
+
+The guard covers git and `gh`. A write an action or another program makes
+through the API (`actions/github-script`,
+`github/codeql-action/upload-sarif`, `actions/deploy-pages`, `docker push`,
+`wingetcreate`) does not pass through it, and files are checked by the
+`publication-check` action. The guard needs `gh`, `git` and `python3` on the
+runner and fails the job without them.
 
 A composite or node action from a library checkout (`publication-check`,
 `macos-sign`, `windows-sign` and the scan actions)

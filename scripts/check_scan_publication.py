@@ -11,13 +11,27 @@ import yaml
 RELEASE_SCRIPT = re.compile(r"scripts/github_release\.sh")
 GUARD_RUN = '/bin/bash "$run_lib/scripts/publication_guard.sh"'
 # Every `write` permission makes a job a writer, a scope GitHub adds later
-# included. These are the only exceptions: a write that puts no text in the
-# repository, an issue, a pull request or anything shown on one.
+# included. This is the only exception: a write that puts nothing in the
+# repository, an issue, a pull request, a package or anything shown on one.
 NOT_PUBLISHING = {
     "id-token": "mints an OIDC token for another service; it grants no write on GitHub",
-    "packages": "pushes go to the package registry from its own client; the API only deletes and restores",
 }
-
+# A token from a secret writes whatever `permissions` says: a PAT or an app
+# token has its own scopes. secrets.GITHUB_TOKEN is the job's token, which
+# `permissions` already bounds, so it is not counted here.
+TOKEN_ENV = {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}
+TOKEN_WITH = {"token", "github-token", "github_token", "repo-token"}
+OWN_SECRET = re.compile(r"secrets\.(?!GITHUB_TOKEN\b)|secrets\[")
+APP_TOKEN = re.compile(r"(?:^|/)create-github-app-token(?:@|$)")
+# A command that publishes to GitHub with whatever token it is handed.
+PUBLISH_CLI = re.compile(
+    r"\bgh(?:\.exe)?\s+(?:pr|issue|release|gist)\s+(?:create|edit|comment|upload|review|merge)\b"
+    r"|\bgh(?:\.exe)?\s+api\b[^\n|;&]*?\s(?:-X\s*|--method[= ]\s*)[\"']?(?:POST|PATCH|PUT|DELETE)\b"
+    r"|\bgh(?:\.exe)?\s+api\b[^\n|;&]*?\s(?:-f|-F|--field|--raw-field|--input)\b"
+    r"|\bwingetcreate(?:\.exe)?\s+submit\b",
+    re.I,
+)
+WINGET = re.compile(r"\bwingetcreate(?:\.exe)?\b", re.I)
 
 def is_guard(step):
     """The outbound guard: the library step that runs it from the verified
@@ -48,6 +62,37 @@ def write_grants(job, doc):
         return [str(permissions)]
     return sorted(str(scope) for scope, level in permissions.items()
                   if level == "write" and scope not in NOT_PUBLISHING)
+
+
+def token_writer(job, doc):
+    """Why a job writes with a token `permissions` does not bound, or runs a
+    command that publishes to GitHub; empty for neither."""
+    why = []
+    steps = [s for s in job.get("steps") or [] if isinstance(s, dict)]
+    envs = [doc.get("env"), job.get("env")] + [s.get("env") for s in steps]
+    secret_env = False
+    for env in envs:
+        for name, value in (env or {}).items() if isinstance(env, dict) else ():
+            if OWN_SECRET.search(str(value)):
+                secret_env = True
+                if str(name).upper() in TOKEN_ENV:
+                    why.append("%s from a secret" % name)
+    for step in steps:
+        options = step.get("with")
+        for name, value in (options or {}).items() if isinstance(options, dict) else ():
+            if str(name).lower() in TOKEN_WITH and OWN_SECRET.search(str(value)):
+                why.append("with.%s from a secret" % name)
+        if APP_TOKEN.search(str(step.get("uses", "")).lower()):
+            why.append("create-github-app-token")
+        # A backslash or backtick line continuation is one command.
+        run = re.sub(r"[\\`][ \t]*\n\s*", " ", str(step.get("run", "")))
+        if PUBLISH_CLI.search(run):
+            why.append("a publishing command")
+        elif WINGET.search(run) and re.search(r"--submit\b", run):
+            why.append("wingetcreate --submit")
+        elif secret_env and re.search(r"(?<![\w-])--token\b", run):
+            why.append("--token with a secret in env")
+    return why
 
 
 def mandatory_outcome(condition, key):
@@ -141,7 +186,7 @@ def violations(doc):
             for step in steps:
                 if re.search(r"upload-artifact|upload-sarif", str(step.get("uses", ""))):
                     problems.append("scanner job publishes diagnostics")
-        writer = bool(write_grants(job, doc))
+        writer = bool(write_grants(job, doc)) or bool(token_writer(job, doc))
         writer = writer or bool(re.search(r"git (?:[^\n]* )?push|create_production\.sh|publish_homebrew\.sh", yaml.safe_dump(job)))
         if writer and steps and not any(is_guard(s) for s in steps):
             problems.append("outbound writer lacks guard")

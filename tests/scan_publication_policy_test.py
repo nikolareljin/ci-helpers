@@ -89,17 +89,78 @@ class PolicyTests(unittest.TestCase):
         self.assertFalse(policy.violations({"jobs": {"call": {"permissions": {"issues": "write"}, "uses": "./x.yml"}}}))
 
     def test_exclusions_are_exactly_these(self):
-        self.assertEqual(sorted(policy.NOT_PUBLISHING), ["id-token", "packages"])
+        self.assertEqual(sorted(policy.NOT_PUBLISHING), ["id-token"])
         for scope, reason in policy.NOT_PUBLISHING.items():
             self.assertTrue(reason.strip() and "\n" not in reason, scope)
         step = {"run": "echo ok"}
-        for scope in policy.NOT_PUBLISHING:
-            self.assertFalse(self.job({"contents": "read", scope: "write"}, [step]), scope)
-            # With another write beside it the job is a writer again.
-            self.assertIn(self.WRITER, self.job({scope: "write", "issues": "write"}, [step]), scope)
-        self.assertFalse(self.job({"id-token": "write", "packages": "write"}, [step]))
+        self.assertFalse(self.job({"contents": "read", "id-token": "write"}, [step]))
+        # With another write beside it the job is a writer again.
+        self.assertIn(self.WRITER, self.job({"id-token": "write", "issues": "write"}, [step]))
         # A push makes a writer whatever the permissions say.
         self.assertIn(self.WRITER, self.job({"id-token": "write"}, [{"run": "git push origin HEAD"}]))
+
+    def test_packages_write_is_a_writer(self):
+        # An image or a package can carry scanner output like any other file.
+        step = {"run": 'docker buildx imagetools create --tag "$IMAGE" "$SOURCE"'}
+        self.assertIn(self.WRITER, self.job({"packages": "write"}, [step]))
+        self.assertIn(self.WRITER, self.job({"contents": "read", "packages": "write", "id-token": "write"}, [step]))
+        self.assertFalse(self.job({"packages": "write"}, [self.GUARD, step]))
+        self.assertFalse(self.job({"packages": "read"}, [step]))
+
+    READ = {"contents": "read"}
+
+    def test_token_from_a_secret_is_a_writer(self):
+        run = {"run": 'gh api "repos/$REPO/environments/$NAME"'}
+        for value in ("${{ secrets.GH_PAT }}", "${{ secrets.GH_PAT || github.token }}", "${{ secrets['GH_PAT'] }}",
+                      "${{ secrets.read_token || secrets.GITHUB_TOKEN }}"):
+            for name in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "gh_token"):
+                step = {**run, "env": {name: value}}
+                self.assertIn(self.WRITER, self.job(self.READ, [step]), (name, value))
+                self.assertFalse(self.job(self.READ, [self.GUARD, step]), (name, value))
+            for name in ("token", "github-token", "github_token", "repo-token"):
+                step = {"uses": "actions/checkout@fixture", "with": {name: value}}
+                self.assertIn(self.WRITER, self.job(self.READ, [step]), (name, value))
+        # In the job's env: or the workflow's.
+        doc = {"permissions": self.READ, "jobs": {"j": {"env": {"GH_TOKEN": "${{ secrets.GH_PAT }}"}, "steps": [run]}}}
+        self.assertIn(self.WRITER, policy.violations(doc))
+        doc = {"permissions": self.READ, "env": {"GH_TOKEN": "${{ secrets.GH_PAT }}"}, "jobs": {"j": {"steps": [run]}}}
+        self.assertIn(self.WRITER, policy.violations(doc))
+        # The job's own token is what `permissions` bounds; another secret
+        # under another name is not a GitHub token by its name.
+        for env in ({"GH_TOKEN": "${{ github.token }}"}, {"GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}"},
+                    {"NPM_TOKEN": "${{ secrets.npm_token }}"}, {"HAVE_TOKEN": "${{ secrets.x != '' }}"}):
+            self.assertFalse(self.job(self.READ, [{**run, "env": env}]), env)
+        step = {"uses": "actions/checkout@fixture", "with": {"token": "${{ github.token }}"}}
+        self.assertFalse(self.job(self.READ, [step]))
+
+    def test_app_token_is_a_writer(self):
+        for uses in ("actions/create-github-app-token@fixture", "Actions/Create-GitHub-App-Token@fixture"):
+            self.assertIn(self.WRITER, self.job(self.READ, [{"uses": uses}]), uses)
+            self.assertFalse(self.job(self.READ, [self.GUARD, {"uses": uses}]), uses)
+        self.assertFalse(self.job(self.READ, [{"uses": "actions/checkout@fixture"}]))
+
+    def test_publishing_command_is_a_writer(self):
+        for run in ('gh api -X POST "repos/$REPO/issues" -f title=t',
+                    'gh api --method PATCH "repos/$REPO/issues/1"',
+                    'gh api --method=PUT "repos/$REPO/contents/x"',
+                    'gh api "repos/$REPO/issues" \\\n  -X POST',
+                    'gh api "repos/$REPO/issues" -f title=t',
+                    'gh api "repos/$REPO/git/refs" --input ref.json',
+                    'gh pr create --title t --body b', 'gh issue comment 1 --body b', 'gh release edit 1.0.0 --notes n',
+                    'gh issue create \\\n  --title t --body b', 'gh release create 1.0.0', 'gh pr merge 1',
+                    'wingetcreate submit manifests/', 'wingetcreate update Pkg.Id --version 1 --submit',
+                    '$a = @("update", $env:PKG_ID,\n  "--submit")\nwingetcreate @a'):
+            self.assertIn(self.WRITER, self.job(self.READ, [{"run": run}]), run)
+            self.assertFalse(self.job(self.READ, [self.GUARD, {"run": run}]), run)
+        for run in ('gh api "repos/$REPO/pulls/1" --jq .merged_at', 'gh pr list --state open', 'gh issue view 1',
+                    'gh release download 1.0.0', 'gh workflow run x.yml', 'wingetcreate update Pkg.Id --version 1',
+                    'echo "gh pr createx"', 'x=1 # no -X POST here; gh api "repos/$REPO"'):
+            self.assertFalse(self.job(self.READ, [{"run": run}]), run)
+        # --token names a token only where the step can hold a secret.
+        token = {"run": 'tool publish --token "$T"'}
+        self.assertFalse(self.job(self.READ, [token]))
+        self.assertIn(self.WRITER, self.job(self.READ, [{**token, "env": {"T": "${{ secrets.pat }}"}}]))
+        self.assertFalse(self.job(self.READ, [{"run": "tool --tokenize", "env": {"T": "${{ secrets.pat }}"}}]))
 
     def test_workflows_here_pass(self):
         root = Path(__file__).resolve().parents[1]
@@ -108,11 +169,14 @@ class PolicyTests(unittest.TestCase):
         for path in files:
             doc = yaml.safe_load(path.read_text())
             self.assertEqual(policy.violations(doc), [], path.name)
-        # The two jobs that wrote through the API with no guard.
-        for name, job in (("release-rc-pr.yml", "open_pr"), ("security-weekly.yml", "issue-on-failure")):
+        # Jobs that wrote with no guard: through the API, to a registry, with a secret token.
+        for name, job in (("release-rc-pr.yml", "open_pr"), ("security-weekly.yml", "issue-on-failure"),
+                          ("docker-multiarch.yml", "push"), ("approval-gate.yml", "check"),
+                          ("winget-submit.yml", "submit")):
             doc = yaml.safe_load((root / ".github/workflows" / name).read_text())
             steps = doc["jobs"][job]["steps"]
-            self.assertTrue(policy.write_grants(doc["jobs"][job], doc), name)
+            grants = policy.write_grants(doc["jobs"][job], doc) + policy.token_writer(doc["jobs"][job], doc)
+            self.assertTrue(grants, name)
             self.assertEqual([policy.is_guard(s) for s in steps[:3]], [False, False, True], name)
 
     def test_guard_after_transport_refused(self):
