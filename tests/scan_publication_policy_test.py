@@ -112,7 +112,8 @@ class PolicyTests(unittest.TestCase):
     def test_token_from_a_secret_is_a_writer(self):
         run = {"run": 'gh api "repos/$REPO/environments/$NAME"'}
         for value in ("${{ secrets.GH_PAT }}", "${{ secrets.GH_PAT || github.token }}", "${{ secrets['GH_PAT'] }}",
-                      "${{ secrets.read_token || secrets.GITHUB_TOKEN }}", "${{ SECRETS.GITHUB_TOKEN_2 }}"):
+                      "${{ secrets.read_token || secrets.GITHUB_TOKEN }}", "${{ SECRETS.GITHUB_TOKEN_2 }}",
+                      "${{ fromJSON(toJSON(secrets)).GH_PAT }}", "${{ secrets [ 'GH_PAT' ] }}"):
             for name in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "gh_token"):
                 step = {**run, "env": {name: value}}
                 self.assertIn(self.WRITER, self.job(self.READ, [step]), (name, value))
@@ -148,7 +149,7 @@ class PolicyTests(unittest.TestCase):
                     'gh api "repos/$REPO/issues" \\\n  -X POST',
                     'gh api "repos/$REPO/issues" -f title=t',
                     'gh api "repos/$REPO/git/refs" --input ref.json',
-                    'gh pr create --title t --body b', 'gh issue comment 1 --body b', 'gh release edit 1.0.0 --notes n',
+                    'gh pr create --title t --body b', '# open it\ngh pr create --title t --body b', 'gh issue comment 1 --body b', 'gh release edit 1.0.0 --notes n',
                     'gh issue create \\\n  --title t --body b', 'gh release create 1.0.0', 'gh pr merge 1',
                     'wingetcreate submit manifests/', 'wingetcreate update Pkg.Id --version 1 --submit',
                     '$a = @("update", $env:PKG_ID,\n  "--submit")\nwingetcreate @a'):
@@ -156,7 +157,8 @@ class PolicyTests(unittest.TestCase):
             self.assertFalse(self.job(self.READ, [self.GUARD, {"run": run}]), run)
         for run in ('gh api "repos/$REPO/pulls/1" --jq .merged_at', 'gh pr list --state open', 'gh issue view 1',
                     'gh release download 1.0.0', 'gh workflow run x.yml', 'wingetcreate update Pkg.Id --version 1',
-                    'echo "gh pr createx"', 'x=1 # no -X POST here; gh api "repos/$REPO"',
+                    'echo "gh pr createx"', '# gh pr create runs in the next job\necho ok',
+                    '  # wingetcreate update Pkg.Id --submit\nWrite-Output ok', 'x=1 # no -X POST here; gh api "repos/$REPO"',
                     'gh api -X GET "search/issues" -f q=x', 'gh api --method get "repos/$REPO/issues" -F per_page=5',
                     'gh api "repos/$REPO" | jq -f filter.jq', 'gh api "repos/$REPO/files" --jq .[0].filename'):
             self.assertFalse(self.job(self.READ, [{"run": run}]), run)

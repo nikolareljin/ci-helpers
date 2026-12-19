@@ -21,7 +21,9 @@ NOT_PUBLISHING = {
 # `permissions` already bounds, so it is not counted here.
 TOKEN_ENV = {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}
 TOKEN_WITH = {"token", "github-token", "github_token", "repo-token"}
-OWN_SECRET = re.compile(r"secrets\.(?!GITHUB_TOKEN\b)|secrets\[", re.I)
+# Any use of the secrets context but exactly secrets.GITHUB_TOKEN:
+# secrets.X, secrets['X'], toJSON(secrets).
+OWN_SECRET = re.compile(r"\bsecrets\b(?!\.GITHUB_TOKEN\b)", re.I)
 APP_TOKEN = re.compile(r"(?:^|/)create-github-app-token(?:@|$)")
 # A command that publishes to GitHub with whatever token it is handed.
 PUBLISH_CLI = re.compile(
@@ -36,6 +38,7 @@ GH_API = re.compile(r"\bgh(?:\.exe)?\s+api\b([^\n|;&]*)", re.I)
 GH_API_METHOD = re.compile(r"\s(?:-X\s*|--method(?:=|\s+))[\"']?([A-Za-z]+)")
 GH_API_FIELD = re.compile(r"\s(?:-f|-F|--field|--raw-field|--input)(?:[\s=]|$)")
 WINGET = re.compile(r"\bwingetcreate(?:\.exe)?\b", re.I)
+
 
 def is_guard(step):
     """The outbound guard: the library step that runs it from the verified
@@ -95,8 +98,10 @@ def token_writer(job, doc):
                 why.append("with.%s from a secret" % name)
         if APP_TOKEN.search(str(step.get("uses", "")).lower()):
             why.append("create-github-app-token")
-        # A backslash or backtick line continuation is one command.
-        run = re.sub(r"[\\`][ \t]*\n\s*", " ", str(step.get("run", "")))
+        # A line that is only a comment runs nothing; a backslash or
+        # backtick line continuation is one command.
+        run = re.sub(r"(?m)^[ \t]*#.*$", "", str(step.get("run", "")))
+        run = re.sub(r"[\\`][ \t]*\n\s*", " ", run)
         if PUBLISH_CLI.search(run) or any(gh_api_writes(m.group(1)) for m in GH_API.finditer(run)):
             why.append("a publishing command")
         elif WINGET.search(run) and re.search(r"--submit\b", run):
