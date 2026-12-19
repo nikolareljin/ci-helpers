@@ -389,16 +389,20 @@ fi
 # ---- docker-multiarch.yml: the runtime token reaches the build step only ----
 # The cache token is a job credential. Exported to GITHUB_ENV it would reach
 # every later step (the scan, the logout, the cleanup); passed by `env:` it
-# reaches the one step that hands it to buildx.
+# reaches the one step that hands it to buildx. The publication guard is the
+# one step that writes GITHUB_ENV: it is first in its job, its text is fixed
+# (GUARD_STEP in scripts/check_lib_isolation.py) and it names no token.
 name="the Actions runtime token reaches only the build step"
 if ! python3 - "$root/.github/workflows/docker-multiarch.yml" <<'PY'
 import sys, yaml
 wf = yaml.safe_load(open(sys.argv[1]))
+GUARD = '/bin/bash "$run_lib/scripts/publication_guard.sh"'
 bad = []
 for job in wf["jobs"].values():
     for step in job.get("steps", []):
         text = yaml.safe_dump(step)
-        if "exportVariable" in text or "GITHUB_ENV" in text:
+        guard = GUARD in str(step.get("run", "")).splitlines()
+        if "exportVariable" in text or ("GITHUB_ENV" in text and not guard):
             bad.append("%s writes the job environment" % step.get("name"))
         if "ACTIONS_RUNTIME_TOKEN" in yaml.safe_dump(step.get("env", {})) and step.get("id") != "build":
             bad.append("%s gets the runtime token" % step.get("name"))
