@@ -1,7 +1,8 @@
 name: preset-pages-deploy
 #
 # Deploys the `github-pages` artifact that pages-build.yml uploaded earlier in
-# the same run. It builds nothing and checks out nothing, so the only place
+# the same run. It builds nothing and checks out nothing of the caller's (the
+# publication guard comes from this library's own commit), so the only place
 # `pages: write` and `id-token: write` are ever live is a job that runs no
 # third-party code.
 #
