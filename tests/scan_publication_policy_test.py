@@ -157,11 +157,26 @@ class PolicyTests(unittest.TestCase):
             self.assertFalse(self.job(self.READ, [self.GUARD, {"run": run}]), run)
         for run in ('gh api "repos/$REPO/pulls/1" --jq .merged_at', 'gh pr list --state open', 'gh issue view 1',
                     'gh release download 1.0.0', 'gh workflow run x.yml', 'wingetcreate update Pkg.Id --version 1',
-                    'echo "gh pr createx"', '# gh pr create runs in the next job\necho ok',
-                    '  # wingetcreate update Pkg.Id --submit\nWrite-Output ok', 'x=1 # no -X POST here; gh api "repos/$REPO"',
+                    'echo "gh pr createx"', 'x=1 # no -X POST here; gh api "repos/$REPO"',
                     'gh api -X GET "search/issues" -f q=x', 'gh api --method get "repos/$REPO/issues" -F per_page=5',
                     'gh api "repos/$REPO" | jq -f filter.jq', 'gh api "repos/$REPO/files" --jq .[0].filename'):
             self.assertFalse(self.job(self.READ, [{"run": run}]), run)
+        # A line that starts with `#` is not always a comment: it runs in a
+        # heredoc fed to a shell, in a quoted string, and after a PowerShell
+        # block comment. A comment line inside a continued command hides it
+        # from a match on the text as written. Each is a writer.
+        for run in ("sed 's/^# //' <<EOF | sh\n# gh release create 1.0.0 --notes n\nEOF",
+                    'bash <<EOF\n#!/bin/sh\n# x\nEOF\nsh -c "\n# gh pr create --title t --body b\n"',
+                    'python3 - <<PY | sh\nprint("""\n# gh issue comment 1 --body b\n""".replace("# ", ""))\nPY',
+                    '<# notes\n#> gh release create 1.0.0 --notes n',
+                    '<#\n  header\n#> wingetcreate update Pkg.Id --version 1 --submit',
+                    '<#\n#> gh api -X POST "repos/$REPO/issues"',
+                    'gh pr \\\n# the title\n  create --title t --body b',
+                    '# gh pr create runs in the next job\necho ok'):
+            self.assertIn(self.WRITER, self.job(self.READ, [{"run": run}]), run)
+            self.assertFalse(self.job(self.READ, [self.GUARD, {"run": run}]), run)
+        secret = {"env": {"T": "${{ secrets.pat }}"}}
+        self.assertIn(self.WRITER, self.job(self.READ, [{"run": '<# x\n#> tool publish --token "$T"', **secret}]))
         # --token names a token only where the step can hold a secret.
         token = {"run": 'tool publish --token "$T"'}
         self.assertFalse(self.job(self.READ, [token]))

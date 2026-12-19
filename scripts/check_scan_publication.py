@@ -98,16 +98,20 @@ def token_writer(job, doc):
                 why.append("with.%s from a secret" % name)
         if APP_TOKEN.search(str(step.get("uses", "")).lower()):
             why.append("create-github-app-token")
-        # A line that is only a comment runs nothing; a backslash or
-        # backtick line continuation is one command.
-        run = re.sub(r"(?m)^[ \t]*#.*$", "", str(step.get("run", "")))
-        run = re.sub(r"[\\`][ \t]*\n\s*", " ", run)
-        if PUBLISH_CLI.search(run) or any(gh_api_writes(m.group(1)) for m in GH_API.finditer(run)):
-            why.append("a publishing command")
-        elif WINGET.search(run) and re.search(r"--submit\b", run):
-            why.append("wingetcreate --submit")
-        elif secret_env and re.search(r"(?<![\w-])--token\b", run):
-            why.append("--token with a secret in env")
+        # Matched as written and with comment-only lines dropped, and a
+        # match in either counts: a line that starts with `#` still runs in
+        # a heredoc, a quoted string or after a PowerShell `<# #>` block,
+        # and a comment line inside a continued command hides it otherwise.
+        # A backslash or backtick line continuation is one command.
+        text = str(step.get("run", ""))
+        for run in (text, re.sub(r"(?m)^[ \t]*#.*$", "", text)):
+            run = re.sub(r"[\\`][ \t]*\n\s*", " ", run)
+            if PUBLISH_CLI.search(run) or any(gh_api_writes(m.group(1)) for m in GH_API.finditer(run)):
+                why.append("a publishing command")
+            elif WINGET.search(run) and re.search(r"--submit\b", run):
+                why.append("wingetcreate --submit")
+            elif secret_env and re.search(r"(?<![\w-])--token\b", run):
+                why.append("--token with a secret in env")
     return why
 
 
