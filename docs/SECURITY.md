@@ -203,6 +203,55 @@ The installer starts in the clean environment: a `GIT_CONFIG_COUNT` or a
 proxy variable from the runner's own environment does not reach it, and the
 hooks are git's config entry 0.
 
+A writer job is a job with steps that holds any `write` permission, its own
+or the workflow's when it declares none (a job's `permissions` block
+replaces the workflow's whole), or that runs `git push`. `write-all` counts,
+and so does a job with no `permissions` block at either level: its token is
+the repository default. A level that is neither `read` nor `none` counts as
+`write`. `scripts/check_scan_publication.py` fails a writer
+job without the guard, so a job that writes through `gh` or the API with
+`pull-requests: write` or `issues: write` installs it like one that pushes.
+One permission makes no writer (`NOT_PUBLISHING` in the gate):
+
+| Permission | Why it is not a writer |
+|---|---|
+| `id-token: write` | Mints an OIDC token for another service; it grants no write on GitHub. |
+
+Every other scope counts, one GitHub adds later included: `actions`,
+`attestations`, `checks`, `pages`, `security-events` and `statuses` each
+put text on a run, a commit, a pull request or a site, and `packages`
+pushes an image or a package that can carry any file.
+
+A token that is not the job's own writes whatever `permissions` says, so
+these make a writer too, with read-only permissions:
+
+| In the job | Example |
+|---|---|
+| `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN` or `GITHUB_ENTERPRISE_TOKEN` in a step's, the job's or the workflow's `env:` with a value other than `${{ github.token }}` or `${{ secrets.GITHUB_TOKEN }}` | `GH_TOKEN: ${{ secrets.GH_PAT \|\| github.token }}`, `GH_TOKEN: ${{ steps.app.outputs.token }}` |
+| The same in a step's `with:` as `token`, `github-token`, `gh-token`, `repo-token`, `access-token`, `personal-access-token`, `pat`, `ssh-key` or `deploy-key` (hyphen or underscore) | `token: ${{ secrets.GH_PAT }}`, `ssh-key: ${{ secrets.DEPLOY_KEY }}` |
+| `create-github-app-token` | `uses: actions/create-github-app-token@<sha>` |
+| A command that publishes | `gh pr\|issue\|release\|gist create\|edit\|comment\|upload\|review\|merge`, options between the two words included; `gh api` with a `-X`/`--method` other than the literal `GET`, with none and `-f`, `-F`, `--field`, `--raw-field` or `--input`, or with arguments from an array or `$@`; `wingetcreate submit` or `--submit` |
+| A secret in the job's `env:` or in a `run:` text, and a `run:` that names `--token`, one of the four token variables, `gh auth`, `api.github.com`, `uploads.github.com`, `GITHUB_API_URL` or `GITHUB_GRAPHQL_URL` | `GH_TOKEN="$PAT" gh workflow run release.yml`, `tool publish --token "$T"` |
+
+`secrets.GITHUB_TOKEN` and `github.token` are the job's own token, which
+`permissions` bounds. A secret under another name (`NPM_TOKEN`, a registry
+password) is not counted by its name.
+
+The gate reads the workflow text. A command counts wherever it stands in a
+`run:`, a comment or a quoted string included. A command a script file
+runs, or one a shell builds at run time (an alias, `eval`), is not seen:
+the permission and token rows above are what catch that job.
+
+The guard covers git commits and pushes, `gh api`, and
+`gh pr|issue|release|gist` with `create`, `edit`, `comment`, `review` or
+`upload` as the next word. Another `gh` command (`gh pr merge --body`,
+`gh workflow run -f`, `gh pr -R owner/repo comment`) runs unchecked, and so
+does a write an action or another program makes through the API
+(`actions/github-script`, `github/codeql-action/upload-sarif`,
+`actions/deploy-pages`, `docker push`, `wingetcreate`); files are checked by
+the `publication-check` action. The guard needs `gh`, `git` and `python3` on
+the runner and fails the job without them.
+
 A composite or node action from a library checkout (`publication-check`,
 `macos-sign`, `windows-sign` and the scan actions)
 runs from the workspace through `uses:`, so it cannot run from the copy.

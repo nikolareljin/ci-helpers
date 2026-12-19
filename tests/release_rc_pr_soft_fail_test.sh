@@ -11,7 +11,10 @@ trap 'rm -rf "$work"' EXIT
 python3 - "$ROOT_DIR/.github/workflows/release-rc-pr.yml" > "$work/script.js" <<'PY'
 import sys, yaml
 wf = yaml.safe_load(open(sys.argv[1]))
-print(wf["jobs"]["open_pr"]["steps"][0]["with"]["script"])
+# By name: the publication guard's steps come first in the job.
+steps = [s for s in wf["jobs"]["open_pr"]["steps"] if s.get("name") == "Create PR to default branch"]
+assert len(steps) == 1, "open_pr has no single 'Create PR to default branch' step"
+print(steps[0]["with"]["script"])
 PY
 
 cat > "$work/run.js" <<'JS'

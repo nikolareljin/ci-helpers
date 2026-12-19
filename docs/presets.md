@@ -1581,8 +1581,10 @@ Minimum grants, both measured against a real run rather than inferred:
   Turn it on for the deploying run of a generator that builds absolute links
 
 `pages-deploy.yml` takes `runner`, `timeout_minutes` and `concurrency_key`, and
-outputs `page_url`. It checks out nothing and builds nothing: the write scopes
-are only ever live in a job that runs no third-party code.
+outputs `page_url`. It builds nothing and checks out nothing of the caller's;
+its first steps install the library's publication guard from the library's own
+commit. The write scopes are only ever live in a job that runs no third-party
+code.
 
 ```yaml
 name: Docs
