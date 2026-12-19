@@ -203,6 +203,30 @@ The installer starts in the clean environment: a `GIT_CONFIG_COUNT` or a
 proxy variable from the runner's own environment does not reach it, and the
 hooks are git's config entry 0.
 
+A writer job is a job with steps that holds any `write` permission, its own
+or the workflow's when it declares none (a job's `permissions` block
+replaces the workflow's whole), or that runs `git push`. `write-all` counts,
+and so does a job with no `permissions` block at either level: its token is
+the repository default. `scripts/check_scan_publication.py` fails a writer
+job without the guard, so a job that writes through `gh` or the API with
+`pull-requests: write` or `issues: write` installs it like one that pushes.
+Two permissions make no writer, since neither puts text in the repository,
+an issue or a pull request (`NOT_PUBLISHING` in the gate):
+
+| Permission | Why it is not a writer |
+|---|---|
+| `id-token: write` | Mints an OIDC token for another service; it grants no write on GitHub. |
+| `packages: write` | Pushes go to the package registry from its own client; the API only deletes and restores. |
+
+Every other scope counts, one GitHub adds later included: `actions`,
+`attestations`, `checks`, `pages`, `security-events` and `statuses` each
+put text on a run, a commit, a pull request or a site. The guard covers git
+and `gh`. A write an action makes through the API (`actions/github-script`,
+`github/codeql-action/upload-sarif`, `actions/deploy-pages`) does not pass
+through it, and files are checked by the `publication-check` action. The
+guard needs `gh`, `git` and `python3` on the runner and fails the job without
+them.
+
 A composite or node action from a library checkout (`publication-check`,
 `macos-sign`, `windows-sign` and the scan actions)
 runs from the workspace through `uses:`, so it cannot run from the copy.

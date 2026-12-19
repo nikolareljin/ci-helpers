@@ -10,6 +10,13 @@ import yaml
 
 RELEASE_SCRIPT = re.compile(r"scripts/github_release\.sh")
 GUARD_RUN = '/bin/bash "$run_lib/scripts/publication_guard.sh"'
+# Every `write` permission makes a job a writer, a scope GitHub adds later
+# included. These are the only exceptions: a write that puts no text in the
+# repository, an issue, a pull request or anything shown on one.
+NOT_PUBLISHING = {
+    "id-token": "mints an OIDC token for another service; it grants no write on GitHub",
+    "packages": "pushes go to the package registry from its own client; the API only deletes and restores",
+}
 
 
 def is_guard(step):
@@ -21,6 +28,26 @@ def is_guard(step):
     if "publication-guard" in str(step.get("uses", "")):
         return True
     return any(line.strip() == GUARD_RUN for line in str(step.get("run", "")).splitlines())
+
+
+def write_grants(job, doc):
+    """The write permissions that make a job a writer, empty for none. They
+    are the job's `permissions`, else the workflow's: a job's own block
+    replaces the workflow's whole. `write-all` counts. So does a job with no
+    block at either level, whose token is the repository default and may be
+    read and write, and a value that is neither a mapping nor `read-all`."""
+    if "permissions" in job:
+        permissions = job["permissions"]
+    elif "permissions" in doc:
+        permissions = doc["permissions"]
+    else:
+        return ["default"]
+    if permissions == "read-all":
+        return []
+    if not isinstance(permissions, dict):
+        return [str(permissions)]
+    return sorted(str(scope) for scope, level in permissions.items()
+                  if level == "write" and scope not in NOT_PUBLISHING)
 
 
 def mandatory_outcome(condition, key):
@@ -114,8 +141,7 @@ def violations(doc):
             for step in steps:
                 if re.search(r"upload-artifact|upload-sarif", str(step.get("uses", ""))):
                     problems.append("scanner job publishes diagnostics")
-        permissions = job.get("permissions", doc.get("permissions", {}))
-        writer = permissions == "write-all" or isinstance(permissions, dict) and permissions.get("contents") == "write"
+        writer = bool(write_grants(job, doc))
         writer = writer or bool(re.search(r"git (?:[^\n]* )?push|create_production\.sh|publish_homebrew\.sh", yaml.safe_dump(job)))
         if writer and steps and not any(is_guard(s) for s in steps):
             problems.append("outbound writer lacks guard")

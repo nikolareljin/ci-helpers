@@ -4,6 +4,8 @@ import importlib.util
 from pathlib import Path
 import unittest
 
+import yaml
+
 
 spec = importlib.util.spec_from_file_location("policy", Path(__file__).resolve().parents[1] / "scripts/check_scan_publication.py")
 policy = importlib.util.module_from_spec(spec)
@@ -11,8 +13,10 @@ spec.loader.exec_module(policy)
 
 
 class PolicyTests(unittest.TestCase):
+    # A job that declares no permissions has the repository's default token,
+    # so every fixture states them.
     def check(self, steps):
-        return policy.violations({"jobs": {"scan": {"steps": steps}}})
+        return policy.violations({"permissions": {"contents": "read"}, "jobs": {"scan": {"steps": steps}}})
 
     def test_scanner_upload_opt_in_refused(self):
         for tool, option in (("gitleaks", "upload_artifact"), ("foxguard", "upload-sarif")):
@@ -31,6 +35,85 @@ class PolicyTests(unittest.TestCase):
 
     def test_writer_without_guard_refused(self):
         self.assertTrue(policy.violations({"jobs": {"write": {"permissions": {"contents": "write"}, "steps": [{"run": "git push origin HEAD"}]}}}))
+
+    GUARD = {"run": 'set +xv\n/bin/bash "$run_lib/scripts/publication_guard.sh"\n'}
+    WRITER = "outbound writer lacks guard"
+
+    def job(self, permissions, steps, workflow=None):
+        doc = {"jobs": {"write": {"steps": steps}}}
+        if permissions is not None:
+            doc["jobs"]["write"]["permissions"] = permissions
+        if workflow is not None:
+            doc["permissions"] = workflow
+        return policy.violations(doc)
+
+    def test_pull_requests_write_without_guard_refused(self):
+        step = {"uses": "actions/github-script@fixture", "with": {"script": "github.rest.pulls.create({})"}}
+        self.assertIn(self.WRITER, self.job({"pull-requests": "write"}, [step]))
+        self.assertIn(self.WRITER, self.job(None, [step], workflow={"contents": "read", "pull-requests": "write"}))
+        self.assertFalse(self.job({"pull-requests": "write"}, [self.GUARD, step]))
+
+    def test_issues_write_without_guard_refused(self):
+        step = {"run": 'gh issue create --title t --body "$body"'}
+        self.assertIn(self.WRITER, self.job({"issues": "write"}, [step]))
+        self.assertFalse(self.job({"issues": "write"}, [self.GUARD, step]))
+        self.assertIn("writer publishes before its guard", self.job({"issues": "write"}, [step, self.GUARD]))
+
+    def test_every_write_permission_is_a_writer(self):
+        step = {"run": "echo ok"}
+        for scope in ("actions", "attestations", "checks", "contents", "deployments", "discussions", "issues",
+                      "pages", "pull-requests", "repository-projects", "security-events", "statuses",
+                      "a-scope-added-later"):
+            self.assertIn(self.WRITER, self.job({"contents": "read", scope: "write"}, [step]), scope)
+            self.assertFalse(self.job({"contents": "read", scope: "write"}, [self.GUARD, step]), scope)
+            self.assertFalse(self.job({scope: "read"}, [step]), scope)
+
+    def test_inherited_and_whole_token_permissions(self):
+        step = {"run": "echo ok"}
+        # The workflow's block reaches a job with none of its own.
+        self.assertIn(self.WRITER, self.job(None, [step], workflow={"issues": "write"}))
+        self.assertIn(self.WRITER, self.job(None, [step], workflow="write-all"))
+        self.assertIn(self.WRITER, self.job("write-all", [step], workflow={"contents": "read"}))
+        # A job's own block replaces the workflow's whole.
+        self.assertFalse(self.job({"contents": "read"}, [step], workflow={"issues": "write"}))
+        self.assertFalse(self.job({}, [step], workflow="write-all"))
+        self.assertFalse(self.job("read-all", [step], workflow="write-all"))
+        self.assertFalse(self.job(None, [step], workflow="read-all"))
+        self.assertFalse(self.job(None, [step], workflow={}))
+        # No block at either level is the repository's default token; a
+        # value that is no block at all is not read as "none".
+        self.assertIn(self.WRITER, self.job(None, [step]))
+        self.assertIn(self.WRITER, policy.violations({"permissions": None, "jobs": {"write": {"steps": [step]}}}))
+        self.assertIn(self.WRITER, self.job(["issues"], [step]))
+        # A job that calls a reusable workflow has no steps to guard.
+        self.assertFalse(policy.violations({"jobs": {"call": {"permissions": {"issues": "write"}, "uses": "./x.yml"}}}))
+
+    def test_exclusions_are_exactly_these(self):
+        self.assertEqual(sorted(policy.NOT_PUBLISHING), ["id-token", "packages"])
+        for scope, reason in policy.NOT_PUBLISHING.items():
+            self.assertTrue(reason.strip() and "\n" not in reason, scope)
+        step = {"run": "echo ok"}
+        for scope in policy.NOT_PUBLISHING:
+            self.assertFalse(self.job({"contents": "read", scope: "write"}, [step]), scope)
+            # With another write beside it the job is a writer again.
+            self.assertIn(self.WRITER, self.job({scope: "write", "issues": "write"}, [step]), scope)
+        self.assertFalse(self.job({"id-token": "write", "packages": "write"}, [step]))
+        # A push makes a writer whatever the permissions say.
+        self.assertIn(self.WRITER, self.job({"id-token": "write"}, [{"run": "git push origin HEAD"}]))
+
+    def test_workflows_here_pass(self):
+        root = Path(__file__).resolve().parents[1]
+        files = sorted((root / ".github/workflows").glob("*.yml"))
+        self.assertTrue(files)
+        for path in files:
+            doc = yaml.safe_load(path.read_text())
+            self.assertEqual(policy.violations(doc), [], path.name)
+        # The two jobs that wrote through the API with no guard.
+        for name, job in (("release-rc-pr.yml", "open_pr"), ("security-weekly.yml", "issue-on-failure")):
+            doc = yaml.safe_load((root / ".github/workflows" / name).read_text())
+            steps = doc["jobs"][job]["steps"]
+            self.assertTrue(policy.write_grants(doc["jobs"][job], doc), name)
+            self.assertEqual([policy.is_guard(s) for s in steps[:3]], [False, False, True], name)
 
     def test_guard_after_transport_refused(self):
         self.assertTrue(policy.violations({"jobs": {"write": {"permissions": {"contents": "write"}, "steps": [
