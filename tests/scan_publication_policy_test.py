@@ -37,6 +37,21 @@ class PolicyTests(unittest.TestCase):
             {"run": "git push origin HEAD"}, {"uses": "./publication-guard"},
         ]}}}))
 
+    def test_library_step_guard_counts(self):
+        guard = {"run": 'set +xv\n/bin/bash "$run_lib/scripts/publication_guard.sh"\n'}
+        push = {"run": "git push origin HEAD"}
+        job = {"permissions": {"contents": "write"}}
+        self.assertFalse(policy.violations({"jobs": {"write": {**job, "steps": [guard, push]}}}))
+        self.assertTrue(policy.violations({"jobs": {"write": {**job, "steps": [push, guard]}}}))
+        for run in ('# /bin/bash "$run_lib/scripts/publication_guard.sh"', "echo publication_guard.sh",
+                    'bash "$run_lib/scripts/publication_guard.sh"'):
+            self.assertTrue(policy.violations({"jobs": {"write": {**job, "steps": [{"run": run}, push]}}}), run)
+        # A guard that can be skipped, or whose failure the job ignores.
+        for extra in ({"if": "${{ inputs.guard }}"}, {"continue-on-error": True}):
+            self.assertTrue(policy.violations({"jobs": {"write": {**job, "steps": [{**guard, **extra}, push]}}}), extra)
+            action = {"uses": "./.github/actions/publication-guard", **extra}
+            self.assertTrue(policy.violations({"jobs": {"write": {**job, "steps": [action, push]}}}), extra)
+
     def test_artifact_action_without_payload_check_refused(self):
         self.assertTrue(self.check([{"uses": "actions/upload-artifact@fixture", "with": {"path": "dist/*"}}]))
 

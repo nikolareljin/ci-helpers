@@ -150,7 +150,7 @@ def check_shape():
         problems.append("approve step uses gh pr review, which approves whatever the head is")
     for step in job["steps"]:
         uses = step.get("uses")
-        if uses is None or uses == "./.ci-helpers-security/.github/actions/publication-guard":
+        if uses is None:
             continue
         w = step.get("with") or {}
         if not (uses.startswith("actions/checkout@") and w.get("repository") == "${{ job.workflow_repository }}"

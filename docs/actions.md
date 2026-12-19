@@ -762,6 +762,10 @@ content and scanner results before Git sends objects, even in secondary clones.
 Missing checkers or tools refuse publication. GitHub receives only a verdict;
 detailed diagnostics must be reproduced and examined locally.
 
+The action is for a workflow that uses it directly. The reusable workflows
+run the same installer from the verified library copy instead
+(`scripts/publication_guard.sh`, see [SECURITY.md](SECURITY.md)).
+
 ## publication-check
 
 Checks artifact and release files before an upload action runs. The reusable

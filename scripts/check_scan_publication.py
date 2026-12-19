@@ -9,6 +9,18 @@ import sys
 import yaml
 
 RELEASE_SCRIPT = re.compile(r"scripts/github_release\.sh")
+GUARD_RUN = '/bin/bash "$run_lib/scripts/publication_guard.sh"'
+
+
+def is_guard(step):
+    """The outbound guard: the library step that runs it from the verified
+    copy, or the publication-guard action. A step that can be skipped, or
+    whose failure the job ignores, is no guard."""
+    if "if" in step or "continue-on-error" in step:
+        return False
+    if "publication-guard" in str(step.get("uses", "")):
+        return True
+    return any(line.strip() == GUARD_RUN for line in str(step.get("run", "")).splitlines())
 
 
 def mandatory_outcome(condition, key):
@@ -105,11 +117,11 @@ def violations(doc):
         permissions = job.get("permissions", doc.get("permissions", {}))
         writer = permissions == "write-all" or isinstance(permissions, dict) and permissions.get("contents") == "write"
         writer = writer or bool(re.search(r"git (?:[^\n]* )?push|create_production\.sh|publish_homebrew\.sh", yaml.safe_dump(job)))
-        if writer and steps and not any("publication-guard" in str(s.get("uses", "")) for s in steps):
+        if writer and steps and not any(is_guard(s) for s in steps):
             problems.append("outbound writer lacks guard")
         if writer and steps:
             for step in steps:
-                if "publication-guard" in str(step.get("uses", "")):
+                if is_guard(step):
                     break
                 if re.search(r"git (?:[^\n]* )?push|gh (?:pr|issue|release|gist) (?:create|edit|comment|upload)|action-gh-release|upload-release-asset|github_release\.sh", yaml.safe_dump(step)):
                     problems.append("writer publishes before its guard")
