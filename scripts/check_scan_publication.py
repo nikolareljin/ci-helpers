@@ -26,7 +26,11 @@ TOKEN_WITH = {
     "access-token", "access_token", "personal-access-token", "personal_access_token", "pat",
     "ssh-key", "ssh_key", "deploy-key", "deploy_key",
 }
-JOB_TOKEN = re.compile(r"\$\{\{\s*(?:github\.token|secrets\.GITHUB_TOKEN)\s*\}\}", re.I)
+# The job's token alone, or one spelling of it falling back to the other.
+JOB_TOKEN = re.compile(
+    r"\$\{\{\s*(?:github\.token|secrets\.GITHUB_TOKEN)(?:\s*\|\|\s*(?:github\.token|secrets\.GITHUB_TOKEN))*\s*\}\}",
+    re.I,
+)
 # Any use of the secrets context but exactly secrets.GITHUB_TOKEN:
 # secrets.X, secrets['X'], toJSON(secrets).
 OWN_SECRET = re.compile(r"\bsecrets\b(?!\.GITHUB_TOKEN\b)", re.I)

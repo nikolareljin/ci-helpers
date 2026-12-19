@@ -150,7 +150,7 @@ class PolicyTests(unittest.TestCase):
             step = {"uses": "actions/checkout@fixture", "with": {name: "${{ secrets.DEPLOY }}"}}
             self.assertIn(self.WRITER, self.job(self.READ, [step]), name)
             self.assertFalse(self.job(self.READ, [self.GUARD, step]), name)
-        for value in ("${{ github.token }}", "${{secrets.GITHUB_TOKEN}}", "", None):
+        for value in ("${{ github.token }}", "${{secrets.GITHUB_TOKEN}}", "${{ secrets.GITHUB_TOKEN || github.token }}", "", None):
             self.assertFalse(self.job(self.READ, [{**run, "env": {"GH_TOKEN": value}}]), value)
             self.assertFalse(self.job(self.READ, [{"uses": "actions/checkout@fixture", "with": {"token": value}}]), value)
 
