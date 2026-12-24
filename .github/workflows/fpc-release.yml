@@ -920,7 +920,7 @@ jobs:
         with:
           persist-credentials: false
           repository: nikolareljin/script-helpers
-          ref: 2dbc5710a72c3f05febceae93c6291efbcc9cd7e # 0.68.1
+          ref: 6117493359282bb5e8dd4580d897c08d66c89be5 # 0.68.2
           path: .script-helpers
           fetch-depth: 1
 

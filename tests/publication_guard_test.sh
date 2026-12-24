@@ -60,7 +60,10 @@ PY
 
 # Stand-ins on the step's PATH. The installer records where gh is.
 mkdir -p "$work/bin"
-printf '#!/bin/sh\nexit 0\n' > "$work/bin/gh"; printf '#!/bin/sh\nexit 0\n' > "$work/bin/gitleaks"
+# gh records its arguments, so a test can tell a command that ran from one the
+# wrapper refused.
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/gh.log"\nexit 0\n' "$work" > "$work/bin/gh"
+printf '#!/bin/sh\nexit 0\n' > "$work/bin/gitleaks"
 chmod +x "$work/bin/gh" "$work/bin/gitleaks"
 
 mk() {  # a fresh workspace with the checkout, and empty runner files
@@ -98,6 +101,53 @@ if step "$work/iso.sh" && lib_of && step "$work/guard.sh" LIB="$LIB" LIB_HASH="$
   [[ -z "$(find "$stage" -type d ! -perm -u+w)" ]] || { echo "FAIL the stage holds a read-only directory; a runner cannot clear its _temp"; fail=1; }
   [[ -z "$(find "$LIB" -type f -perm -u+w)" ]] || { echo "FAIL the guard left the verified copy writable"; fail=1; }
   [[ "$fail" != 0 ]] || echo "ok   the guard installs from the verified copy and its hooks outlive the step"
+
+  # The installed wrapper, as a later step of the job runs it. A report in text
+  # gh would send is refused before gh starts, and so is a subcommand the
+  # wrapper does not list. script-helpers 0.68.1 ran every one of these but
+  # `issue comment`.
+  marker='SCRIPT_HELPERS_PRIVATE_'"SECURITY_REPORT_V1"
+  mkdir -p "$work/job"; echo notes > "$work/job/body.md"; echo asset > "$work/job/asset.txt"
+  wrapped() { : > "$work/gh.log"; (cd "$work/job" && PATH="$stage/bin:/usr/bin:/bin" gh "$@") > "$work/log" 2>&1 < /dev/null; }
+  gh_fail=0
+  refused() { if wrapped "$@" || [[ -s "$work/gh.log" ]]; then echo "FAIL the gh wrapper ran: gh $*"; gh_fail=1; fi; }
+  runs() {
+    if ! wrapped "$@" || [[ "$(wc -l < "$work/gh.log" | tr -d ' ')" != 1 ]]; then
+      echo "FAIL the gh wrapper refused: gh $*"; sed 's/^/     /' "$work/log"; gh_fail=1
+    fi
+  }
+  refused pr merge 5 --squash --body "$marker"
+  refused workflow run release.yml --ref 1.0 -f "note=$marker"
+  refused label create scan --description "$marker"
+  refused pr close 5 --comment "$marker"
+  refused issue comment 5 --repo o/r --body "$marker"
+  refused frobnicate now
+  # The forms the writer jobs and scripts/github_release.sh use still reach gh.
+  runs --version
+  runs auth status
+  runs pr list --repo o/r --head pot --state open --json url,baseRefName --jq '.[] | [.baseRefName, .url] | @tsv'
+  runs pr create --repo o/r --head pot --base main --title 'chore: update pot' --body-file body.md
+  runs pr merge --auto --squash --match-head-commit abc https://github.com/o/r/pull/5
+  runs api repos/o/r/pulls/5 --jq .head.sha
+  runs api --method POST repos/o/r/pulls/5/reviews -f commit_id=abc -f event=APPROVE --silent
+  runs api repos/o/r/releases/generate-notes --raw-field tag_name=1.0 --jq .body
+  runs api -X PATCH repos/o/r/releases/5 -f make_latest=legacy
+  runs api --paginate 'repos/o/r/releases?per_page=100' --jq '.[].tag_name'
+  runs workflow run release.yml --ref 1.0 -f release_tag=1.0
+  runs issue list --repo o/r --label security-weekly --state open --json number --jq '.[0].number // ""'
+  runs issue comment 5 --repo o/r --body 'the weekly scan failed'
+  runs issue create --repo o/r --title 'Weekly Security Check Failed' --body 'the weekly scan failed' --label security-weekly
+  runs label create security-weekly --repo o/r --color d93f0b --description 'Weekly security scan failure tracking'
+  runs release view 1.0 --repo o/r --json assets --jq '.assets[].name'
+  runs release create 1.0 --repo o/r --title 'Release 1.0' --latest=false --notes 'Installer bundles for 1.0.'
+  runs release download 1.0 -R o/r -p asset.txt -D published
+  runs release upload 1.0 -R o/r --clobber asset.txt
+  runs attestation verify asset.txt --repo o/r --signer-workflow o/r/.github/workflows/release.yml
+  # An uploaded file keeps its name: gh names the asset after it.
+  wrapped release upload 1.0 -R o/r asset.txt || gh_fail=1
+  grep -q -E '^release upload 1\.0 -R o/r (.*/)?asset\.txt$' "$work/gh.log" \
+    || { echo "FAIL the gh wrapper renamed an uploaded file:"; cat "$work/gh.log"; gh_fail=1; }
+  [[ "$gh_fail" == 0 ]] && echo "ok   the gh wrapper refuses six forms and runs the 21 forms the jobs use" || fail=1
 else
   echo "FAIL the isolate step or the guard failed on a good checkout:"; sed 's/^/     /' "$work/log"; fail=1
 fi
